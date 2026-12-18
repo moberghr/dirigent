@@ -1,6 +1,8 @@
+import { keyLabel, useKeymap, withKey } from '../../state/keyboard.js';
 import type { DashboardRoute } from '../../state/dashboard-route.js';
-import { ThemeToggle } from '../ThemeToggle.js';
+import { ThemeMenu } from '../ThemeMenu.js';
 import { Badge, Button, Tab } from '../../ui/index.js';
+import { Mark } from './Mark.js';
 
 interface Props {
   active: DashboardRoute['tab'];
@@ -27,7 +29,7 @@ interface Props {
   tasks?: React.ReactNode;
   /** Help: version, updates, what's new, shortcuts (HelpMenu). */
   help?: React.ReactNode;
-  /** Served by the dev server (`work web --dev`): DEV next to the brand. */
+  /** Served by the dev server (`dirigent web --dev`): DEV next to the brand. */
   dev?: boolean;
 }
 
@@ -58,7 +60,7 @@ const TAB_OF: Partial<Record<DashboardRoute['tab'], DashboardRoute['tab']>> = {
 
 /**
  * Top bar, kept short: brand, the tabs (Inbox, Sessions, Start, Jira), then Tasks, Ask, the background
- * jobs' dot, the version (Help: updates, what's new, shortcuts) and the theme toggle (shared, persisted preference — see
+ * jobs' dot, the version (Help: updates, what's new, shortcuts) and the theme menu (the app's theme, a setting — see
  * ThemeProvider). The session list is the rail beside every page; a
  * session's own page opens from it.
  */
@@ -78,6 +80,8 @@ export function TopNav({
   help,
   dev = false,
 }: Props) {
+  useKeymap(); // the Ask button names its key as bound (none: no hint)
+  const askKey = keyLabel('ask');
   const current = TAB_OF[active] ?? active;
   return (
     <nav className="wd-dash-topnav" role="navigation" aria-label="Dashboard">
@@ -92,11 +96,16 @@ export function TopNav({
           ☰
         </button>
       )}
-      <button type="button" className="wd-dash-brand" onClick={onHome} title="work — dashboard home">
-        work
+      <button type="button" className="wd-dash-brand" onClick={onHome} title="Dirigent — dashboard home">
+        <Mark size={18} />
+        {/* Its name gives way in a narrow window (dashboard.css); the mark stays. */}
+        <span className="wd-dash-brand-name">dirigent</span>
       </button>
       {dev && (
-        <span className="wd-dash-dev" title="This checkout's build on your real sessions (work web --dev), beside the installed work">
+        <span
+          className="wd-dash-dev"
+          title="This checkout's build on your real sessions (dirigent web --dev), beside the installed Dirigent"
+        >
           DEV
         </span>
       )}
@@ -115,8 +124,9 @@ export function TopNav({
                   {reviewsCount}
                 </Badge>
               )}
+              {/* What waits for you: the cue's coral, not a failure's red. */}
               {t.key === 'inbox' && inboxCount > 0 && (
-                <Badge kind="count" tone="danger" className="wd-dash-tab-badge" aria-label={`${inboxCount} need you`}>
+                <Badge kind="count" tone="cue" className="wd-dash-tab-badge" aria-label={`${inboxCount} need you`}>
                   {inboxCount}
                 </Badge>
               )}
@@ -131,16 +141,18 @@ export function TopNav({
           size="sm"
           className={'wd-assistant-toggle' + (assistantOpen ? ' wd-assistant-toggle-on' : '')}
           onClick={onAssistant}
+          data-tour="ask"
           aria-pressed={!!assistantOpen}
-          title="Ask Claude about your sessions (Ctrl+K)"
+          title={withKey('Ask Claude about your sessions', 'ask')}
         >
-          Ask <kbd>Ctrl K</kbd>
+          Ask
+          {askKey && <kbd>{askKey}</kbd>}
         </Button>
       )}
       {usage}
       {activity}
       {help}
-      <ThemeToggle />
+      <ThemeMenu onSettings={() => onSelect('settings')} />
     </nav>
   );
 }

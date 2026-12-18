@@ -5,7 +5,7 @@ import { programPath } from './program-path.js';
 import { timedSync } from './sync-work.js';
 
 /**
- * Process lifecycle rules for the long-lived pieces (work web, the PTY
+ * Process lifecycle rules for the long-lived pieces (dirigent web, the PTY
  * host), in one place — they differ on Windows in ways that bit us:
  *
  *   - Killing: process.kill on Windows is TerminateProcess of that one
@@ -15,7 +15,7 @@ import { timedSync } from './sync-work.js';
  *   - Liveness: `process.kill(pid, 0)` works on both, but a live PID is not
  *     proof it's OURS (Windows reuses PIDs fast) — callers that act on it
  *     must also verify identity (e.g. the host's /health token check).
- *   - Detached `work` children: `detached` + `windowsHide` so no console
+ *   - Detached `dirigent` children: `detached` + `windowsHide` so no console
  *     window flashes and the child outlives the parent's terminal; output
  *     goes to a log file, never the parent's stdio.
  *   - Anything else started in the background (an editor, a URL, a toast, a
@@ -44,8 +44,8 @@ export function isPidAlive(pid: number): boolean {
 /**
  * Exited, but not yet collected by its parent (a zombie): `kill(pid, 0)` still
  * succeeds, though nothing runs. A server started by a parent that never
- * waits for it — the desktop app's work web, or a test's child while the test
- * blocks in spawnSync — is one once it stops, and `work web --dev --stop`
+ * waits for it — the desktop app's dirigent web, or a test's child while the test
+ * blocks in spawnSync — is one once it stops, and `dirigent web --dev --stop`
  * waited for it to go, then said it didn't. Linux only (/proc/<pid>/stat: the
  * state letter after the command's closing parenthesis); elsewhere false.
  */
@@ -55,6 +55,30 @@ export function isZombie(pid: number, read: Pick<ProcReader, 'file'> = procFs, p
   // The state follows the command name, which is in parentheses and may hold some.
   const close = stat.lastIndexOf(')');
   return close >= 0 && stat[close + 2] === 'Z';
+}
+
+/**
+ * Still running, a zombie counted as gone on macOS too — for a wait on a process work asked to stop (`dirigent web
+ * --stop`, `--dev --stop`). macOS has no /proc, so it asks `ps` for the process's state (a `Z` first), which costs a
+ * process start: not for `isPidAlive`'s every caller, only these waits. Measured: the dev server stopped, left
+ * `<defunct>` under a parent that never collected it, and `--dev --stop` said it "did not stop".
+ */
+export function isPidRunning(
+  pid: number,
+  psState: (pid: number) => string | null = darwinState,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!isPidAlive(pid)) return false;
+  return platform !== 'darwin' || !(psState(pid) ?? '').trim().startsWith('Z');
+}
+
+function darwinState(pid: number): string | null {
+  try {
+    const r = spawnSync(programPath('ps'), ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf-8', timeout: 3000, windowsHide: true });
+    return r.status === 0 ? r.stdout : null;
+  } catch {
+    return null;
+  }
 }
 
 /** How /proc is read (tests pass a fake one). */

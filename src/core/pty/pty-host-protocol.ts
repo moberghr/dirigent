@@ -3,13 +3,15 @@ import path from 'node:path';
 import { getConfigDir } from '../platform/config.js';
 import type { AiToolSpec } from '../platform/ai-launcher.js';
 import { isEnvDelta, type EnvDelta } from '../platform/env-delta.js';
+import type { WindowsPty } from './terminal-size.js';
+import type { StreamSignal } from './stream-status.js';
 
 /**
- * Wire contract between the PTY host (`work pty-host`, the long-lived
- * process that owns every Claude PTY) and its clients (`work web`,
- * `work attach`). Bump PROTOCOL_VERSION on any incompatible change: a
+ * Wire contract between the PTY host (`dirigent pty-host`, the long-lived
+ * process that owns every Claude PTY) and its clients (`dirigent web`,
+ * `dirigent attach`). Bump PROTOCOL_VERSION on any incompatible change: a
  * client that finds an older host running tells the user to restart it
- * (`work pty-host --restart`) instead of silently misbehaving — the host
+ * (`dirigent pty-host --restart`) instead of silently misbehaving — the host
  * outlives rebuilds by design.
  *
  * 2: the restore list moved from pty-sessions.json into state.db. A v1 host
@@ -20,10 +22,12 @@ export const PROTOCOL_VERSION = 2;
 
 /**
  * What this host can do beyond PROTOCOL_VERSION, answered by `/health` (additive: a host from before answers none).
- * `agentEnv`: it applies a spawn's / restart's / resume's `agentEnv` (a session's Claude account); `halt`: halt / resume.
+ * `agentEnv`: it applies a spawn's / restart's / resume's `agentEnv` (a session's Claude account); `halt`: halt / resume;
+ * `type`: `POST /ptys/:id/type`, Dirigent's own typing, refused over your draft or while you type (prompt-gate.ts);
+ * `answer`: `POST /ptys/:id/answer`, a permission prompt / question menu answered behind the same gate (answer-keys.ts).
  * A client asks before sending something an older host would silently drop (pty-pool.ts).
  */
-export const HOST_FEATURES = ['agentEnv', 'halt', 'tickets'] as const;
+export const HOST_FEATURES = ['agentEnv', 'halt', 'tickets', 'type', 'answer'] as const;
 export type HostFeature = (typeof HOST_FEATURES)[number];
 
 /** Discovery file: where the running host listens and its auth token. */
@@ -41,6 +45,11 @@ export interface SpawnSpec {
   cwd: string;
   tool: AiToolSpec;
   port?: number;
+  /**
+   * The grid to start at: the terminal it is started for (a Terminal tab's, `dirigent attach`'s), or the one it was used at
+   * last (a restore). None: the last grid a client set in this host, else 120 × 32 (pty-registry.ts). Persisted with
+   * each restore-list entry (additive: a host from before writes none and starts a restore at 120 × 32).
+   */
   cols?: number;
   rows?: number;
   // No `unsafe` any more: every agent starts in its own permission mode. An older client may still send
@@ -53,6 +62,10 @@ export interface SpawnSpec {
   fresh?: boolean;
   /** `--prompt` / `--prompt-file` contents. First spawn only. */
   initialPrompt?: string;
+  /** Images pasted with the first prompt: their files (core/sessions/pasted-images.ts), pasted in before the prompt is
+   *  typed (pty-session.ts `pasteImagesThenType`). First spawn only, never persisted. Additive: a host from before
+   *  ignores it and starts with the text alone. */
+  pasteImages?: string[];
   /** The launching shell's environment. First spawn only and never
    *  persisted — it can hold secrets; a restore after reboot uses the
    *  host's own environment. */
@@ -61,7 +74,7 @@ export interface SpawnSpec {
    * What the agent's environment differs by for this session (its account's `CLAUDE_CONFIG_DIR`: set, or `null` = taken
    * out), applied over whatever environment the process starts with — the shell's, or the host's own. Persisted (a
    * folder path is no secret), so a restore keeps it. Additive, no PROTOCOL_VERSION bump: a host from before ignores
-   * it and starts the agent on the environment it inherits (`work pty-host --restart` after upgrading).
+   * it and starts the agent on the environment it inherits (`dirigent pty-host --restart` after upgrading).
    */
   agentEnv?: EnvDelta;
 }
@@ -122,24 +135,62 @@ export interface PtyInfo {
   /** Respawned by the host on startup from the persisted session list
    *  (after a crash, `--restart` or reboot), not by a client. */
   restored: boolean;
-  /** Clients attached right now (dashboard Terminal tabs, `work attach`).
+  /** Clients attached right now (dashboard Terminal tabs, `dirigent attach`).
    *  Additive: a host from before it sends none. */
   clients?: number;
   /** When the PTY last printed anything (ISO). Additive, like clients. */
   lastOutputAt?: string;
   /** The tool's binary (`claude`, `opencode`…). Additive, like clients. */
   tool?: string;
+  /** What its agent says about itself in its output: OSC 7501 program status, else OSC 9;4 progress (stream-status.ts).
+   *  Absent when it says nothing, and from a host from before. Additive, like clients. */
+  signal?: StreamSignal;
 }
 
 /** Client → host frames on the attach WebSocket (text, JSON). Host →
- *  client PTY output is sent as binary frames; control frames as text. */
-export type ClientFrame = { type: 'input'; data: string } | { type: 'resize'; cols: number; rows: number };
+ *  client PTY output is sent as binary frames; control frames as text.
+ *  `ack`: from a client that attached with `?flow=1` (flow-control.ts), the characters of output it finished drawing
+ *  since its last ack. Additive, no PROTOCOL_VERSION bump: an older host ignores the parameter and the frame. */
+export type ClientFrame =
+  | { type: 'input'; data: string }
+  | { type: 'resize'; cols: number; rows: number }
+  | { type: 'ack'; chars: number }
+  /** ⋯ → Reconnect terminal, after its replay: ask the agent to draw its screen again (registry.redraw). Additive: an older host drops it. */
+  | { type: 'redraw' };
 
 export type HostControlFrame =
-  /** Sent once, first, on attach: the serialized screen and the grid it was
+  /** Sent first on attach: the serialized screen and the grid it was
    *  drawn for. Clients draw it at exactly cols×rows, then resize to their
-   *  own size (which makes Claude redraw), and only then send input. */
-  { type: 'replay'; data: string; cols: number; rows: number } | { type: 'exit'; code: number } | { type: 'error'; message: string };
+   *  own size (which makes Claude redraw), and only then send input. A client
+   *  that stated its grid as it attached (terminal-size.ts) is sent it at that
+   *  grid already: its resize after it changes nothing.
+   *  A client that acks is sent one again mid-session when it fell behind and caught up (output-pacer.ts): it resets
+   *  its screen (scrollback too) and draws it, and nothing else — no resize, no focus, no input held for it. */
+  | {
+      type: 'replay';
+      data: string;
+      cols: number;
+      rows: number;
+      /** The host runs on Windows: its PTYs are ConPTY's, which reflows lines itself (terminal-size.ts). Additive. */
+      windowsPty?: WindowsPty;
+      /**
+       * The PTY's output stream and the offset this frame leaves the client at: the start of the live output that
+       * follows (resume.ts). Additive: a host from before sends neither, and its clients never ask to resume.
+       */
+      stream?: string;
+      offset?: number;
+      /**
+       * `data` is the output the client missed, to draw on its screen as it is — no reset, no resize — up to `offset`.
+       * Its queries were answered when they came: the client doesn't answer them again. Sent to a client that asked to
+       * resume (`?resume=…`), from where it said it stood; and mid-session to a paced client other than `dirigent attach`
+       * (`?flow=1`, no `catchup=screen`) that fell behind and caught up, from where its live output stopped. Also, mid-
+       * session, to such a client whose catch-up screen couldn't be taken: `data` '' and `stream` '' — it keeps its
+       * screen, and no longer knows where it stands (it never resumes from there).
+       */
+      resumed?: true;
+    }
+  | { type: 'exit'; code: number }
+  | { type: 'error'; message: string };
 
 export function hostInfoPath(): string {
   return path.join(getConfigDir(), 'pty-host.json');
@@ -147,7 +198,7 @@ export function hostInfoPath(): string {
 
 /** Held by a starting host from "is one running?" through writing its
  *  discovery file AND restoring the saved sessions — so two hosts can't
- *  both start, and a `work remove` racing a start waits for the restore
+ *  both start, and a `dirigent remove` racing a start waits for the restore
  *  instead of slipping between it (see stopSessionPty). */
 export function hostStartLockPath(): string {
   return path.join(getConfigDir(), 'pty-host.start.lock');

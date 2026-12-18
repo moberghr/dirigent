@@ -63,7 +63,7 @@ beforeEach(() => {
   fs.cpSync(fixture, path.join(tmp, 'src'), { recursive: true });
   config = configWith(true);
   saveConfig(config);
-  // A group summary as `work config group add` would have written it: never copied into a session folder.
+  // A group summary as `dirigent config group add` would have written it: never copied into a session folder.
   fs.mkdirSync(path.join(tmp, '.work'), { recursive: true });
   fs.writeFileSync(path.join(tmp, '.work', 'shop.claude.md'), 'GROUP SUMMARY\n');
   vi.mocked(runInternal).mockClear();
@@ -136,7 +136,7 @@ describe('sessionFolders on', () => {
     expect(fs.existsSync(made!.launchDir)).toBe(false);
   }, 60_000);
 
-  it('teardown as `work remove <alias> <branch>` calls it (the target resolved as a repo: not a group) removes the folder too', async () => {
+  it('teardown as `dirigent remove <alias> <branch>` calls it (the target resolved as a repo: not a group) removes the folder too', async () => {
     const made = await setupWorktree('api', 'feat/x', config, undefined, undefined, { pull: false });
     expect(teardownWorktree('api', false, 'feat/x', config, true, made!.paths)).toBe(true);
     expect(fs.existsSync(made!.paths[0])).toBe(false);
@@ -291,7 +291,7 @@ describe('sessionFolders off (the default)', () => {
       saveConfig(config);
       const made = await setupWorktree('api', 'feat/x', config, undefined, undefined, { pull: false });
       const wt = path.join(config.worktreesRoot, 'api-repo', 'feat-x');
-      expect(made).toEqual({ launchDir: wt, paths: [wt], isGroup: false, port: made!.port });
+      expect(made).toEqual({ launchDir: wt, paths: [wt], created: ['api'], isGroup: false, port: made!.port });
       expect(findSession(loadHistory(), 'api', 'feat/x')).toMatchObject({ target: 'api', isGroup: false, paths: [wt], repos: ['api'] });
       expect(fs.existsSync(path.join(config.worktreesRoot, 'api'))).toBe(false);
     },

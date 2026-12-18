@@ -86,7 +86,7 @@ function plainAgent(id: string): AgentAdapter {
   };
 }
 
-/** Every agent work has an adapter for (whose hooks work web installs, whose running processes it reads). */
+/** Every agent work has an adapter for (whose hooks dirigent web installs, whose running processes it reads). */
 export function knownAgents(): AgentAdapter[] {
   return [...ADAPTERS.values()];
 }
@@ -157,6 +157,18 @@ export function sessionToolFor(tool: AiToolSpec, o: { write?: boolean } = {}): A
   } catch (e) {
     logSwallowed(`prepare ${tool.cmd}'s hooks`, e);
     return tool;
+  }
+}
+
+/**
+ * Before Dirigent starts a session's agent in `cwd`: the folder trusted on its account (`AgentLaunch.trustFolder`). One that
+ * can't be written is said in the debug log and the agent starts anyway: at worst it asks, as it would have.
+ */
+export function trustAgentFolder(agent: AgentAdapter, session: Pick<WorktreeSession, 'account'> | null, cwd: string): void {
+  try {
+    agent.launch.trustFolder?.(session, cwd);
+  } catch (e) {
+    logSwallowed(`trust ${cwd} for ${agent.id}`, e);
   }
 }
 

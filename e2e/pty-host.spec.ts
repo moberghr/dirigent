@@ -38,12 +38,12 @@ test('dashboard lists the session and the browser terminal drives the PTY', asyn
 
   await typeLine(page, 'hello');
   await work.waitForScreen(id, 'echo:hello');
-  // Straight to the PTY host with a one-time ticket, not through work web's relay (reported: typing lagged through
+  // Straight to the PTY host with a one-time ticket, not through dirigent web's relay (reported: typing lagged through
   // it). The corner says which, once a keystroke came back.
   await expect(page.locator('.wd-pty-latency')).toHaveAttribute('title', /Connected straight to the PTY host/);
 });
 
-test('agents survive a work web restart (same PTY, screen replayed)', async ({ page, work }) => {
+test('agents survive a dirigent web restart (same PTY, screen replayed)', async ({ page, work }) => {
   work.setup(['feat/a']);
   await work.startWeb();
   const id = await openTerminal(page, work, 'feat/a');
@@ -67,7 +67,7 @@ test('agents survive a work web restart (same PTY, screen replayed)', async ({ p
   expect(screen).toContain('echo:hello');
 });
 
-test('after the PTY host dies (reboot), work web restores the session', async ({ page, work }) => {
+test('after the PTY host dies (reboot), dirigent web restores the session', async ({ page, work }) => {
   work.setup(['feat/a']);
   await work.startWeb();
   const id = await openTerminal(page, work, 'feat/a');
@@ -121,11 +121,11 @@ test('switching sessions marks the previous diff stale until the new one loads',
     await route.continue();
   });
 
-  // j/k walk to the next session keeping the tab (a rail click opens its terminal): whichever way feat/b is.
+  // Alt+J/K walk to the next session keeping the tab (a rail click opens its terminal): whichever way feat/b is.
   const names = await page.locator('.wd-dash-rail-item .wd-dash-rail-name').allTextContents();
   const down = names.findIndex((n) => n.includes('feat/b')) > names.findIndex((n) => n.includes('feat/a'));
   await page.locator('body').click({ position: { x: 5, y: 5 } });
-  await page.keyboard.press(down ? 'j' : 'k');
+  await page.keyboard.press(down ? 'Alt+j' : 'Alt+k');
   // The old diff stays on screen, dimmed and not clickable, with the bar under the toolbar running.
   await expect(main).toHaveClass(/wd-diff-stale/);
   await expect(main).toHaveAttribute('aria-busy', 'true');
@@ -149,7 +149,7 @@ test('attention inbox: blocked and finished sessions surface in order and clear 
   work.hook('status-prompt', { cwd: cwd('feat/c'), prompt: 'Write tests' });
   work.hook('status-stop', { cwd: cwd('feat/c') });
   // Their Claudes run (outside work, as in your own terminals): a session with no
-  // Claude can't stay working or waiting once work web has listed the processes.
+  // Claude can't stay working or waiting once dirigent web has listed the processes.
   work.fakeClaude('feat/a', 'busy');
   work.fakeClaude('feat/b', 'waiting');
 
@@ -161,25 +161,25 @@ test('attention inbox: blocked and finished sessions surface in order and clear 
   await expect(page.locator('.wd-inbox-rest')).toContainText('1 working');
   // Badge + browser tab title count the two that want you.
   await expect(page.locator('.wd-dash-tab-badge')).toHaveText('2');
-  await expect(page).toHaveTitle('(2) work');
+  await expect(page).toHaveTitle('(2) Dirigent');
   // The rail keeps a STABLE order (urgency ordering is the Inbox's and
-  // `n`'s job) but marks the blocked session.
+  // Alt+I's job) but marks the blocked session.
   await expect(page.locator('.wd-dash-rail-item', { hasText: 'feat/b' }).locator('.wd-rail-dot-needs_input')).toHaveCount(1);
 
-  // `n` jumps to the most urgent one, on its terminal.
-  await page.keyboard.press('n');
+  // Alt+I (next that wants you) jumps to the most urgent one, on its terminal.
+  await page.keyboard.press('Alt+i');
   await expect(page).toHaveURL(new RegExp(`#/s/${work.sessionId('app', 'feat/b')}/term$`));
 
   // Opening the finished one (from the inbox) marks it seen.
   await page.goto(`${work.url}#/inbox`);
   await page.locator('.wd-inbox-rank-1 .wd-inbox-row').click();
   await expect(page).toHaveURL(new RegExp(`#/s/${work.sessionId('app', 'feat/c')}/diff$`));
-  await expect(page).toHaveTitle('(1) work');
+  await expect(page).toHaveTitle('(1) Dirigent');
 
   // Answering the blocked one (a new prompt) clears it; a new hook event
   // reaches the open page live via SSE — no reload.
   work.hook('status-prompt', { cwd: cwd('feat/b'), prompt: 'yes, go ahead' });
-  await expect(page).toHaveTitle('work');
+  await expect(page).toHaveTitle('Dirigent');
   await expect(page.locator('.wd-dash-tab-badge')).toHaveCount(0);
 });
 

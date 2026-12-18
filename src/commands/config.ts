@@ -8,6 +8,7 @@ import { openInEditor } from '../core/platform/launch.js';
 import { enrollRepo, RepoAdminError, repoInventory } from '../core/worktree/repo-admin.js';
 import { scanForRepos } from '../core/worktree/repo-scan.js';
 import { loadHistory } from '../core/sessions/history.js';
+import { handleIgnoreOrRoot, handleRepoSettings } from './shared/config-repo.js';
 
 export const configCommand: CommandModule = {
   command: 'config <action>',
@@ -17,11 +18,14 @@ export const configCommand: CommandModule = {
       .showHelpOnFail(true)
       .positional('action', {
         describe: 'Config action to perform',
-        choices: ['add', 'remove', 'list', 'group', 'scan', 'show', 'edit'] as const,
+        choices: ['add', 'remove', 'list', 'group', 'scan', 'show', 'edit', 'repo', 'ignore', 'root'] as const,
         type: 'string',
         demandOption: true,
       })
       .option('json', { type: 'boolean', describe: 'scan: the inventory as JSON (the Repos page’s /api/repos)' })
+      .option('set', { type: 'array', string: true, describe: 'repo: change a setting, key=value (repeatable)' })
+      .option('unset', { type: 'array', string: true, describe: 'repo: take a setting out (repeatable)' })
+      .option('off', { type: 'boolean', describe: 'ignore / root: undo it (unignore; stop scanning that folder)' })
       .option('args', {
         type: 'array',
         string: true,
@@ -49,6 +53,17 @@ export const configCommand: CommandModule = {
       case 'group':
         handleGroup(extra);
         break;
+      case 'repo':
+        await handleRepoSettings(extra, {
+          set: (argv.set as string[] | undefined) ?? [],
+          unset: (argv.unset as string[] | undefined) ?? [],
+          json: argv.json === true,
+        });
+        break;
+      case 'ignore':
+      case 'root':
+        await handleIgnoreOrRoot(action, extra, argv.off === true);
+        break;
       case 'show':
         handleShow();
         break;
@@ -64,7 +79,7 @@ export const configCommand: CommandModule = {
 async function handleAdd(args: string[]): Promise<void> {
   const [alias, repoPath] = args;
   if (!alias || !repoPath) {
-    console.error('Usage: work config add <alias> <path>');
+    console.error('Usage: dirigent config add <alias> <path>');
     process.exitCode = 1;
     return;
   }
@@ -88,7 +103,7 @@ async function handleAdd(args: string[]): Promise<void> {
 }
 
 /**
- * `work config scan [folder] [--json]`: the git repos in your scanned
+ * `dirigent config scan [folder] [--json]`: the git repos in your scanned
  * folders (or in `folder`), enrolled or not — what the Repos page lists.
  */
 function handleScan(args: string[], json: boolean): void {
@@ -105,7 +120,7 @@ function handleScan(args: string[], json: boolean): void {
   const fresh = inv.repos.filter((r) => r.status === 'new');
   console.log(chalk.bold(`\nNot enrolled (${fresh.length})`));
   for (const r of fresh) {
-    const how = r.problem ? chalk.yellow(r.problem) : chalk.dim(`work config add ${r.suggestedAlias} "${r.path}"`);
+    const how = r.problem ? chalk.yellow(r.problem) : chalk.dim(`dirigent config add ${r.suggestedAlias} "${r.path}"`);
     console.log(`  ${r.folder.padEnd(28)} ${(r.origin ?? '').padEnd(32)} ${how}`);
   }
   const odd = inv.repos.filter((r) => r.status === 'missing' || r.sharedWith?.length);
@@ -124,7 +139,7 @@ function handleScan(args: string[], json: boolean): void {
 function handleRemove(args: string[]): void {
   const [alias] = args;
   if (!alias) {
-    console.error('Usage: work config remove <alias>');
+    console.error('Usage: dirigent config remove <alias>');
     process.exitCode = 1;
     return;
   }
@@ -145,7 +160,7 @@ function handleRemove(args: string[]): void {
 function handleList(): void {
   const config = loadConfig();
   if (!config) {
-    console.log(chalk.yellow('No configuration found. Run "work init" to set up.'));
+    console.log(chalk.yellow('No configuration found. Run "dirigent init" to set up.'));
     return;
   }
 
@@ -199,14 +214,14 @@ function handleGroup(args: string[]): void {
 function handleAddGroup(args: string[]): void {
   const [groupName, ...repoAliases] = args;
   if (!groupName) {
-    console.error('Usage: work config group add <name> <alias1> <alias2> [alias3...]');
+    console.error('Usage: dirigent config group add <name> <alias1> <alias2> [alias3...]');
     process.exitCode = 1;
     return;
   }
 
   if (repoAliases.length < 2) {
     console.error('A group must contain at least 2 repository aliases.');
-    console.log(chalk.yellow('Usage: work config group add <name> <alias1> <alias2> [alias3...]'));
+    console.log(chalk.yellow('Usage: dirigent config group add <name> <alias1> <alias2> [alias3...]'));
     process.exitCode = 1;
     return;
   }
@@ -249,7 +264,7 @@ function handleAddGroup(args: string[]): void {
 function handleRemoveGroup(args: string[]): void {
   const [groupName] = args;
   if (!groupName) {
-    console.error('Usage: work config group remove <name>');
+    console.error('Usage: dirigent config group remove <name>');
     process.exitCode = 1;
     return;
   }
@@ -278,7 +293,7 @@ function handleRemoveGroup(args: string[]): void {
 function handleRegenGroup(args: string[]): void {
   const [groupName] = args;
   if (!groupName) {
-    console.error('Usage: work config group regen <name>');
+    console.error('Usage: dirigent config group regen <name>');
     process.exitCode = 1;
     return;
   }
@@ -303,14 +318,14 @@ function handleShow(): void {
     const content = fs.readFileSync(configPath, 'utf-8');
     console.log(content);
   } else {
-    console.log(chalk.yellow('No configuration file found. Run "work init" to set up.'));
+    console.log(chalk.yellow('No configuration file found. Run "dirigent init" to set up.'));
   }
 }
 
 function handleEdit(): void {
   const configPath = getConfigPath();
   if (!fs.existsSync(configPath)) {
-    console.error('No configuration file found. Run "work init" first.');
+    console.error('No configuration file found. Run "dirigent init" first.');
     process.exitCode = 1;
     return;
   }
@@ -318,19 +333,24 @@ function handleEdit(): void {
 }
 
 function showConfigHelp(): void {
-  console.log(chalk.yellow('Usage: work config <action>'));
+  console.log(chalk.yellow('Usage: dirigent config <action>'));
   console.log('');
   console.log(chalk.green('Actions:'));
   console.log('  add <alias> <path>                    - Add a repository');
   console.log('  remove <alias>                        - Remove a repository');
   console.log('  list                                  - List all configured repositories and groups');
   console.log('  group <sub>                           - Manage groups (add, remove, regen)');
+  console.log(
+    "  repo <alias> [--set k=v] [--unset k]  - A repo's settings (devCommand, setupScript, archiveScript, requiredChecks, reviews, reviewFocus, planMode, planPaths, color)",
+  );
+  console.log("  ignore <folder> [--off]               - Leave a repo out of the Repos page's new repos (or take it back)");
+  console.log('  root <folder> [--off]                 - Scan a folder for repos (or stop)');
   console.log('  show                                  - Show configuration file contents');
   console.log('  edit                                  - Open configuration file in editor');
 }
 
 function showGroupHelp(): void {
-  console.log(chalk.yellow('Usage: work config group <action>'));
+  console.log(chalk.yellow('Usage: dirigent config group <action>'));
   console.log('');
   console.log(chalk.green('Actions:'));
   console.log('  add <name> <alias1> <alias2> [...]    - Create a repository group');

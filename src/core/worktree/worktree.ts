@@ -154,8 +154,11 @@ export function createSingleWorktree(
   pull = true,
   /** Its repo was fetched just now (a group fetches every repo at once first). */
   fetched = false,
-  /** Told which branch a new branch was made from when no base was given (the main checkout's), so the session can record it. */
-  created?: { from?: string },
+  /**
+   * Told which branch a new branch was made from when no base was given (the main checkout's), so the session can
+   * record it; and `made` when this call added the worktree — not when it was there already (its setup script runs).
+   */
+  created?: { from?: string; made?: boolean },
 ): boolean {
   debug('createSingleWorktree', { repoPath, worktreePath, branchName, baseBranch });
 
@@ -193,7 +196,7 @@ function makeSingleWorktree(
   baseBranch: string | undefined,
   pull: boolean,
   fetched: boolean,
-  created: { from?: string } | undefined,
+  created: { from?: string; made?: boolean } | undefined,
 ): boolean {
   // Check if the worktree already exists at the target path (idempotent re-run)
   if (fs.existsSync(worktreePath)) {
@@ -322,6 +325,7 @@ function makeSingleWorktree(
     }
     return false;
   }
+  if (created) created.made = true;
 
   // Copy configuration files from main repo
   if (config.copyFiles && config.copyFiles.length > 0) {
@@ -465,7 +469,7 @@ export function removeSingleWorktree(repoPath: string, worktreePath: string, bra
 export interface WorktreeSetupOptions {
   /**
    * Pull latest changes when switching into a worktree that already exists.
-   * Default true; `work tree --no-pull` turns it off.
+   * Default true; `dirigent tree --no-pull` turns it off.
    */
   pull?: boolean;
   /**
@@ -498,6 +502,11 @@ export interface WorktreeSetupResult {
   launchDir: string;
   /** All worktree paths created/found (for session tracking). */
   paths: string[];
+  /**
+   * The repos (aliases) whose worktree this call made — never one that was there already: their setup scripts
+   * run (repo-scripts.ts), started by whoever called (setup-child.ts, `dirigent tree`).
+   */
+  created: string[];
   /** Whether the target is a group. */
   isGroup: boolean;
   /** Stable dev-server port allocated to this worktree, if allocation succeeded. */
@@ -512,7 +521,7 @@ export function accountRefusal(account: string | undefined, config: WorkConfig):
   if (account === undefined) return null;
   const agent = agentFor(config);
   if (!agent.accounts) return account === DEFAULT_ACCOUNT ? null : `${agent.name} has no accounts: “${account}” can't be used`;
-  return agent.accounts.has(account) ? null : `Unknown ${agent.name} account: ${account} (see \`work account list\`)`;
+  return agent.accounts.has(account) ? null : `Unknown ${agent.name} account: ${account} (see \`dirigent account list\`)`;
 }
 
 /**
@@ -561,7 +570,7 @@ export async function setupWorktree(
     ? groupReposFor(sessionTarget, branchName, explicit?.repos ?? target.repoAliases, config)
     : target.repoAliases;
   if (asFolder && repoAliases.length === 0) {
-    report('error', `none of this session's repos are in your config: add them back (work config add) to open it`);
+    report('error', `none of this session's repos are in your config: add them back (dirigent config add) to open it`);
     return null;
   }
 
@@ -605,7 +614,7 @@ export async function setupWorktree(
 }
 
 /**
- * Whether a repo's session (`work tree <alias> <branch>`) is a session folder:
+ * Whether a repo's session (`dirigent tree <alias> <branch>`) is a session folder:
  * an existing session as it was made (a folder session records its repos and
  * `isGroup`; a single one keeps its layout whatever the switch says); a new one
  * when config `sessionFolders` is on — unless a worktree of the branch is there
@@ -684,8 +693,9 @@ function putBackLeftover(worktree: string, tip: string | undefined): void {
 
 /**
  * For each repo whose local branch archiving deleted (archive.json
- * `branchesDeleted`): recreate it at the recorded tip when neither a local
- * nor a remote branch of that name exists and the commit is still there.
+ * `branchesDeleted`): recreate it at the recorded tip (or, for one only a PR
+ * merged, at the commit its archive ref keeps) when neither a local nor a
+ * remote branch of that name exists and the commit is still there.
  * Returns the aliases it recreated the branch in.
  */
 export function recreateArchivedBranches(sessionTarget: string, branch: string, aliases: string[], config: WorkConfig): string[] {
@@ -701,8 +711,13 @@ export function recreateArchivedBranches(sessionTarget: string, branch: string, 
     const name = rec.heads?.[alias] ?? branch;
     if (!repo || !tip || !rec.branchesDeleted.includes(alias)) continue;
     if (localBranchExists(name, repo) || remoteBranchExists(name, repo)) continue;
-    if (git(['cat-file', '-e', `${tip}^{commit}`], repo).exitCode !== 0) continue;
-    if (git(['branch', name, tip], repo).exitCode === 0) done.push(alias);
+    // A branch only a PR merged (squash, rebase): its tip is kept under the archive's ref, so it is there however
+    // long ago it was archived (git's gc would have taken it otherwise).
+    const ref = rec.deletedBranches?.find((b) => b.repo === alias && b.branch === name && b.ref)?.ref;
+    const kept = ref ? git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], repo) : null;
+    const from = kept?.exitCode === 0 && kept.stdout.trim() ? kept.stdout.trim() : tip;
+    if (git(['cat-file', '-e', `${from}^{commit}`], repo).exitCode !== 0) continue;
+    if (git(['branch', name, from], repo).exitCode === 0) done.push(alias);
   }
   return done;
 }
@@ -787,6 +802,8 @@ async function setupGroupWorktree(
   }
 
   const createdWorktrees: Array<{ repoPath: string; worktreePath: string }> = [];
+  // The repos whose worktree this call added (not one that was there): their setup scripts run.
+  const made: string[] = [];
   // Per-repo fork point, keyed by worktree path (matches the session `paths`).
   const baseBranches: Record<string, string> = {};
 
@@ -814,7 +831,7 @@ async function setupGroupWorktree(
     const repoName = path.basename(repoPath);
     const subWorktreePath = path.join(groupWorktreePath, repoName);
     const repoBase = baseForAlias(spec, alias);
-    const created: { from?: string } = {};
+    const created: { from?: string; made?: boolean } = {};
 
     report('step', `[${alias}] (${repoName}):`);
     const success = createSingleWorktree(
@@ -830,6 +847,7 @@ async function setupGroupWorktree(
 
     if (success) {
       createdWorktrees.push({ repoPath, worktreePath: subWorktreePath });
+      if (created.made) made.push(alias);
       // No --base: where its new branch came from (the main checkout's branch), so "Since branch" needn't guess.
       const from = repoBase ?? created.from;
       if (from) baseBranches[subWorktreePath] = from;
@@ -894,7 +912,7 @@ async function setupGroupWorktree(
   } else {
     report('info', '');
     report('warn', `Warning: the group's ${instructionsFile} not found at ${claudeMdSrc}`);
-    report('warn', `Run 'work config group regen ${groupName}' to generate it.`);
+    report('warn', `Run 'dirigent config group regen ${groupName}' to generate it.`);
   }
 
   const allPaths = createdWorktrees.map((wt) => wt.worktreePath);
@@ -939,7 +957,7 @@ async function setupGroupWorktree(
   report('info', `Branch: ${branchName}`);
   if (port !== undefined) report('detail', `Dev-server port: ${port}`);
 
-  return { launchDir: groupWorktreePath, paths: allPaths, isGroup: true, port };
+  return { launchDir: groupWorktreePath, paths: allPaths, created: made, isGroup: true, port };
 }
 
 async function setupSingleWorktree(
@@ -962,8 +980,9 @@ async function setupSingleWorktree(
     return null;
   }
   const baseBranch = baseForAlias(spec, targetName);
-  // No --base: where a new branch came from (the main checkout's branch), recorded so "Since branch" needn't guess.
-  const created: { from?: string } = {};
+  // No --base: where a new branch came from (the main checkout's branch), recorded so "Since branch" needn't guess;
+  // and whether this call added the worktree (`made`), not found it there.
+  const created: { from?: string; made?: boolean } = {};
 
   if (!fs.existsSync(repoPath)) {
     report('error', `Repository path does not exist: ${repoPath}`);
@@ -1018,7 +1037,7 @@ async function setupSingleWorktree(
   report('info', `Branch: ${branchName}`);
   if (port !== undefined) report('detail', `Dev-server port: ${port}`);
 
-  return { launchDir: workTreePath, paths: [workTreePath], isGroup: false, port };
+  return { launchDir: workTreePath, paths: [workTreePath], created: created.made ? [targetName] : [], isGroup: false, port };
 }
 
 /**
@@ -1051,7 +1070,7 @@ export function teardownWorktree(
   // A group session that records its repos is torn down over exactly those (its own
   // list, sessionRepos), at its recorded folders; a row from before over the group's config.
   // A repo's session folder (config `sessionFolders`) is one too, though its target is a repo
-  // and a caller that resolved the target (`work remove <alias> <branch>`) says it isn't a group.
+  // and a caller that resolved the target (`dirigent remove <alias> <branch>`) says it isn't a group.
   const own = isGroup || recordedFolderSession(target, branch) ? ownGroupRepos(target, branch, paths, config) : null;
 
   if ((isGroup || own) && (own || config.groups[target])) {
@@ -1160,7 +1179,7 @@ function ownGroupRepos(
 export type BaseCheckoutResult = { ok: true; repoPath: string; branch: string; dropped: string[] } | { ok: false; error: string };
 
 /**
- * Work on a repo's own checkout, on whatever branch it has (`work tree
+ * Work on a repo's own checkout, on whatever branch it has (`dirigent tree
  * <repo>` with no branch, or the New worktree dialog with the branch left
  * empty): no worktree, the session is the checkout itself. Pulls first
  * (unless `pull: false`), and drops the entries recorded for this checkout

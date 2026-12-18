@@ -6,15 +6,29 @@ import { getConfigDir, getConfigPath, isAgentId, loadConfig } from '../../../src
 import {
   checkRepoSetting,
   checkSetting,
+  PLAN_MODES,
+  REPO_SETTING_PATH,
   repoSettingsOf,
   setValueAt,
   settingAt,
   SETTINGS,
+  SETTING_PATTERNS,
   SETTING_SECTIONS,
   valueAt,
 } from '../../../src/core/settings/settings-schema.js';
+import {
+  DEFAULT_TERMINAL_FONT_SIZE,
+  DEFAULT_TERMINAL_LINE_HEIGHT,
+  DEFAULT_TERMINAL_THEME,
+  TERMINAL_THEME_APP,
+  TERMINAL_FONT_PATTERN,
+  TERMINAL_FONT_SIZE_RANGE,
+  TERMINAL_LINE_HEIGHT_RANGE,
+  TERMINAL_THEMES,
+} from '../../../src/core/settings/terminal-style.js';
 import { originShown, readRepoSettings, readSettings, writeRepoSetting, writeSetting } from '../../../src/core/settings/settings-admin.js';
 import { DEFAULT_TIME_SETTINGS } from '../../../src/core/time/allocate.js';
+import { APP_THEMES, DEFAULT_APP_THEME } from '../../../src/core/settings/app-theme.js';
 import { DEFAULT_TRUSTED_BOTS } from '../../../src/core/pr/pr-review.js';
 import { isIssueKey } from '../../../src/core/time/allocate.js';
 
@@ -27,6 +41,50 @@ describe('the settings schema (pure)', () => {
       expect(SETTING_SECTIONS).toContain(f.section);
       if (f.default !== null) expect(checkSetting(f, f.default)).toMatchObject({ ok: true });
     }
+  });
+
+  it('plan review has two global settings: the mode (off) and the critic (on)', () => {
+    expect(field('plan.mode').section).toBe('Plans');
+    expect(field('plan.mode').default).toBe('off');
+    expect((field('plan.mode').kind as { options: { value: string }[] }).options.map((o) => o.value).sort()).toEqual(
+      [...PLAN_MODES].sort(),
+    );
+    expect(checkSetting(field('plan.mode'), 'always')).toEqual({ ok: true, value: 'always' });
+    expect(checkSetting(field('plan.mode'), 'sometimes')).toMatchObject({ ok: false });
+    expect(field('plan.critic').default).toBe(true);
+    expect(checkSetting(field('plan.critic'), false)).toEqual({ ok: true, value: false });
+    expect(checkSetting(field('plan.critic'), 'no')).toEqual({ ok: false, error: 'on or off' });
+  });
+
+  it('the Theme fields are the theme modules’: their defaults, ranges, themes and font rule', () => {
+    expect(field('terminal.theme').section).toBe('Theme');
+    expect(field('terminal.theme').default).toBe(TERMINAL_THEME_APP);
+    expect(field('terminal.theme').kind).toEqual({
+      type: 'choice',
+      options: [{ value: TERMINAL_THEME_APP, label: 'Match the app' }, ...TERMINAL_THEMES.map((t) => ({ value: t.id, label: t.label }))],
+    });
+    expect(TERMINAL_THEMES.some((t) => t.id === DEFAULT_TERMINAL_THEME)).toBe(true);
+    expect(field('terminal.fontSize').default).toBe(DEFAULT_TERMINAL_FONT_SIZE);
+    expect(field('terminal.fontSize').kind).toEqual({ type: 'number', ...TERMINAL_FONT_SIZE_RANGE });
+    expect(field('terminal.lineHeight').default).toBe(DEFAULT_TERMINAL_LINE_HEIGHT);
+    expect(field('terminal.lineHeight').kind).toEqual({ type: 'number', ...TERMINAL_LINE_HEIGHT_RANGE });
+    expect(field('terminal.fontFamily').default).toBeNull();
+    expect(SETTING_PATTERNS.fontFamily).toBe(TERMINAL_FONT_PATTERN);
+  });
+
+  it('the app theme field lists System and the app themes, defaulting to the module’s default', () => {
+    expect(field('theme').section).toBe('Theme');
+    expect(field('theme').label).toBe('App theme');
+    expect(field('theme').default).toBe(DEFAULT_APP_THEME);
+    const kind = field('theme').kind as { type: 'choice'; options: { value: string; label: string }[] };
+    expect(kind.options.map((o) => o.value)).toEqual(['system', ...APP_THEMES.map((t) => t.id)]);
+    expect(kind.options.slice(1).map((o) => o.label)).toEqual(APP_THEMES.map((t) => t.label));
+  });
+
+  it('the terminal’s font size and font name are checked', () => {
+    expect(checkSetting(field('terminal.fontSize'), 40)).toMatchObject({ ok: false });
+    expect(checkSetting(field('terminal.fontFamily'), 'Hack; color: red')).toMatchObject({ ok: false });
+    expect(checkSetting(field('terminal.fontFamily'), 'JetBrains Mono, Hack')).toMatchObject({ ok: true });
   });
 
   it("the defaults it shows are the ones work uses (time, trusted bots), so the page doesn't lie", () => {
@@ -99,20 +157,68 @@ describe('the settings schema (pure)', () => {
     const raw = {
       prWatch: { requiredChecks: { api: ['Test'] } },
       devCommands: { api: 'npm run dev' },
+      setupScripts: { api: 'npm ci', web: 7 },
+      archiveScripts: { api: 'docker compose down' },
       reviews: { projects: { api: 'off' }, focusFor: { api: ['A migration has a way back', 7], web: [] } },
+      plan: { modes: { api: 'data-model' }, paths: { api: ['**/Models/**'] } },
     };
     expect(repoSettingsOf(raw, 'api')).toEqual({
       requiredChecks: ['Test'],
       devCommand: 'npm run dev',
+      setupScript: 'npm ci',
+      archiveScript: 'docker compose down',
       reviews: 'off',
       reviewFocus: ['A migration has a way back'],
+      planMode: 'data-model',
+      planPaths: ['**/Models/**'],
       color: null,
     });
-    expect(repoSettingsOf(raw, 'web')).toEqual({ requiredChecks: null, devCommand: null, reviews: null, reviewFocus: null, color: null });
+    expect(repoSettingsOf(raw, 'web')).toEqual({
+      requiredChecks: null,
+      devCommand: null,
+      setupScript: null,
+      archiveScript: null,
+      reviews: null,
+      reviewFocus: null,
+      planMode: null,
+      planPaths: null,
+      color: null,
+    });
+    // The scripts are text: a non-string is refused, null takes it out.
+    expect(checkRepoSetting('setupScript', 'npm ci')).toEqual({ ok: true, value: 'npm ci' });
+    expect(checkRepoSetting('archiveScript', null)).toEqual({ ok: true, value: null });
+    expect(checkRepoSetting('setupScript', 7).ok).toBe(false);
+    expect(checkRepoSetting('archiveScript', ['x']).ok).toBe(false);
     // What a repo's reviews pay attention to: a list, an empty one is none.
     expect(checkRepoSetting('reviewFocus', ['Card data is never logged'])).toEqual({ ok: true, value: ['Card data is never logged'] });
     expect(checkRepoSetting('reviewFocus', [' '])).toEqual({ ok: true, value: null });
     expect(checkRepoSetting('requiredChecks', [' '])).toEqual({ ok: true, value: null });
+    // Plan review: a mode of three, and patterns that are non-empty, short and few.
+    expect(REPO_SETTING_PATH.planMode).toBe('plan.modes');
+    expect(REPO_SETTING_PATH.planPaths).toBe('plan.paths');
+    expect(checkRepoSetting('planMode', 'always')).toEqual({ ok: true, value: 'always' });
+    expect(checkRepoSetting('planMode', 'sometimes')).toEqual({ ok: false, error: 'off, data-model, always' });
+    expect(checkRepoSetting('planMode', null)).toEqual({ ok: true, value: null });
+    expect(checkRepoSetting('planPaths', [' **/Models/** ', '**/Models/**', 'a/*.cs'])).toEqual({
+      ok: true,
+      value: ['**/Models/**', 'a/*.cs'],
+    });
+    expect(checkRepoSetting('planPaths', [])).toEqual({ ok: true, value: null });
+    expect(checkRepoSetting('planPaths', ['a', ' '])).toMatchObject({ ok: false });
+    expect(checkRepoSetting('planPaths', ['x'.repeat(201)])).toMatchObject({ ok: false });
+    expect(
+      checkRepoSetting(
+        'planPaths',
+        Array.from({ length: 31 }, (_, i) => `p${i}/**`),
+      ),
+    ).toEqual({ ok: false, error: 'at most 30 patterns' });
+    expect(
+      checkRepoSetting(
+        'planPaths',
+        Array.from({ length: 30 }, (_, i) => `p${i}/**`),
+      ),
+    ).toMatchObject({ ok: true });
+    expect(checkRepoSetting('planPaths', 'a')).toMatchObject({ ok: false });
     expect(checkRepoSetting('reviews', 'sometimes')).toEqual({ ok: false, error: 'all, asked or off' });
   });
 });
@@ -151,6 +257,44 @@ describe('settings over config.json', () => {
     expect(s.values['prWatch.fixCi']).toBeUndefined(); // not written: its default
   });
 
+  it('the terminal’s hand-written colours leave config.json, only the ones that fit', () => {
+    const cfg = raw();
+    fs.writeFileSync(
+      getConfigPath(),
+      JSON.stringify({
+        ...cfg,
+        terminal: {
+          colors: { background: '#000', red: 'red', bogus: '#fff', selectionBackground: '#00ff0080', green: '#00ff0080', blue: 4 },
+        },
+      }),
+    );
+    expect(readSettings().terminalColors).toEqual({ background: '#000', selectionBackground: '#00ff0080' });
+  });
+
+  it('no terminalColors when terminal.colors is absent or has nothing that fits', () => {
+    expect('terminalColors' in readSettings()).toBe(false);
+    fs.writeFileSync(getConfigPath(), JSON.stringify({ ...raw(), terminal: { colors: { bogus: '#fff', red: 'nope' } } }));
+    expect('terminalColors' in readSettings()).toBe(false);
+    fs.writeFileSync(getConfigPath(), JSON.stringify({ ...raw(), terminal: { colors: ['#fff'] } }));
+    expect('terminalColors' in readSettings()).toBe(false);
+  });
+
+  it('a Terminal setting saved or reset keeps the hand-written colours beside it', async () => {
+    fs.writeFileSync(getConfigPath(), JSON.stringify({ ...raw(), terminal: { colors: { background: '#000' } } }));
+    await writeSetting('terminal.theme', 'dracula');
+    await writeSetting('terminal.fontSize', 16);
+    expect(raw().terminal).toEqual({ colors: { background: '#000' }, theme: 'dracula', fontSize: 16 });
+    expect(readSettings()).toMatchObject({
+      values: { 'terminal.theme': 'dracula', 'terminal.fontSize': 16 },
+      terminalColors: { background: '#000' },
+    });
+
+    await writeSetting('terminal.theme', null);
+    await writeSetting('terminal.fontSize', null);
+    expect(raw().terminal).toEqual({ colors: { background: '#000' } });
+    expect(readSettings().terminalColors).toEqual({ background: '#000' });
+  });
+
   it('a change is written under the lock, unknown keys and the token kept, and work reads it', async () => {
     await writeSetting('prWatch.fixCi', false);
     await writeSetting('sleepIdleAfterMinutes', '20');
@@ -161,6 +305,14 @@ describe('settings over config.json', () => {
     expect(raw().prWatch).toBeUndefined();
   });
 
+  it('the app theme is written to config.json, read back, and a value that is no theme is refused', async () => {
+    await writeSetting('theme', 'dracula');
+    expect(raw().theme).toBe('dracula');
+    expect(readSettings().values.theme).toBe('dracula');
+    await expect(writeSetting('theme', 'nope')).rejects.toThrow();
+    expect(raw().theme).toBe('dracula');
+  });
+
   it('refused: a setting not on the page, a value that does not fit, the worktrees folder taken away', async () => {
     await expect(writeSetting('jiraWorklog.token', 'x')).rejects.toMatchObject({ status: 404 });
     await expect(writeSetting('sleepIdleAfterMinutes', 2)).rejects.toThrow(/Stop idle agents after.*from 5 to 1440/);
@@ -168,7 +320,7 @@ describe('settings over config.json', () => {
     expect(raw().sleepIdleAfterMinutes).toBeUndefined();
   });
 
-  it('the folders as `work init` takes them: ~ expanded, full paths only, the worktrees folder made', async () => {
+  it('the folders as `dirigent init` takes them: ~ expanded, full paths only, the worktrees folder made', async () => {
     await writeSetting('worktreesRoot', '~/wt-from-settings');
     expect(raw().worktreesRoot).toBe(path.join(os.homedir(), 'wt-from-settings'));
     expect(fs.existsSync(path.join(os.homedir(), 'wt-from-settings'))).toBe(true);
@@ -177,6 +329,20 @@ describe('settings over config.json', () => {
     expect(raw().scanRoots).toEqual([os.homedir()]);
     await expect(writeSetting('scanRoots', ['some/where'])).rejects.toThrow(/isn't a full path/);
     await expect(writeSetting('scanRoots', [path.join(src, 'nope')])).rejects.toThrow(/isn't a folder/);
+  });
+
+  it('plan settings, once saved, are what loadConfig reads (global and a repo’s), and a bad one is refused', async () => {
+    await writeSetting('plan.mode', 'data-model');
+    await writeSetting('plan.critic', false);
+    await writeRepoSetting('api', 'planMode', 'always');
+    await writeRepoSetting('api', 'planPaths', ['**/Models/**']);
+    expect(loadConfig()?.plan).toEqual({ mode: 'data-model', critic: false, modes: { api: 'always' }, paths: { api: ['**/Models/**'] } });
+    expect(readRepoSettings('api')).toMatchObject({ planMode: 'always', planPaths: ['**/Models/**'] });
+    await expect(writeRepoSetting('api', 'planMode', 'sometimes')).rejects.toThrow(/off, data-model, always/);
+    await expect(writeRepoSetting('api', 'planPaths', [''])).rejects.toThrow(/empty/);
+    await writeRepoSetting('api', 'planMode', null);
+    await writeRepoSetting('api', 'planPaths', null);
+    expect(loadConfig()?.plan).toEqual({ mode: 'data-model', critic: false });
   });
 
   it('the Jira watch’s daily limit, once saved, is what the watch reads', async () => {
@@ -203,6 +369,13 @@ describe('settings over config.json', () => {
     });
     await writeRepoSetting('api', 'requiredChecks', ['Test', 'Warning Check']);
     await writeRepoSetting('api', 'devCommand', 'npm run dev');
+    await writeRepoSetting('api', 'setupScript', 'npm ci');
+    await writeRepoSetting('api', 'archiveScript', 'docker compose down');
+    expect(raw()).toMatchObject({ setupScripts: { api: 'npm ci' }, archiveScripts: { api: 'docker compose down' } });
+    expect(loadConfig()?.setupScripts).toEqual({ api: 'npm ci' });
+    await expect(writeRepoSetting('api', 'setupScript', 5)).rejects.toMatchObject({ status: 400 });
+    await writeRepoSetting('api', 'archiveScript', null);
+    expect(raw().archiveScripts).toBeUndefined();
     expect(raw()).toMatchObject({ prWatch: { requiredChecks: { api: ['Test', 'Warning Check'] } }, devCommands: { api: 'npm run dev' } });
     expect(loadConfig()?.prWatch?.requiredChecks).toEqual({ api: ['Test', 'Warning Check'] });
     await writeRepoSetting('api', 'requiredChecks', null);

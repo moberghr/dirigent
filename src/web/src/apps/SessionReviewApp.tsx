@@ -6,7 +6,7 @@ import { sessionReviewPageTitle } from '../state/session-review-page.js';
 /**
  * A session's own review on a page of its own (`/session-review/<id>`, state/session-review-page.ts): the session's
  * Review tab and nothing else, for a browser window beside the app. It is the same review the tab shows (kept by
- * work web per session), so preparing it here shows there too.
+ * dirigent web per session), so preparing it here shows there too.
  */
 export function SessionReviewApp({ sessionId }: { sessionId: string }) {
   const [session, setSession] = useState<SessionSummary | null>(null);
@@ -19,7 +19,7 @@ export function SessionReviewApp({ sessionId }: { sessionId: string }) {
         if (cancelled) return;
         const found = all.find((s) => s.id === sessionId);
         if (found) setSession(found);
-        else setError('This session is not one of work’s (it may have been removed).');
+        else setError('This session is not one of Dirigent’s (it may have been removed).');
       },
       (e: Error) => {
         if (!cancelled) setError(e.message);

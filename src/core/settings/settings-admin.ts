@@ -5,6 +5,8 @@ import path from 'node:path';
 import { hostForRepo } from '../hosts/index.js';
 import { chooseWorktreesRoot, expandHome } from '../worktree/worktrees-root.js';
 import { hostName } from '../hosts/commands.js';
+import { checkTerminalColors } from './terminal-style.js';
+import { checkKeys, keysToWrite } from './keymap.js';
 import type { RepoSettingsWire, SettingsWire } from '../api-types.js';
 import type { SettingsSource } from './settings-source.js';
 import {
@@ -25,7 +27,8 @@ export { SettingsError };
 /**
  * The Settings page and a repo's settings, over config.json (settings-schema.ts says which settings and how each is
  * checked). Read from the file as it is — so a setting not written reads as its default, not as a value — and only
- * the schema's settings ever leave it: nothing else in config.json (a token) reaches the page. Written one setting at
+ * the schema's settings ever leave it (and the terminal's hand-written colours, checked): nothing else in config.json
+ * (a token) reaches the page. Written one setting at
  * a time under config.json's lock, keys the schema doesn't know kept (repo-admin.ts `editConfig`).
  */
 
@@ -47,7 +50,26 @@ export function readSettings(): SettingsWire {
     const v = valueAt(raw, f.path);
     if (v !== undefined) values[f.path] = v;
   }
-  return { values, configPath: getConfigPath() };
+  const colors = checkTerminalColors(valueAt(raw, 'terminal.colors'));
+  const rawKeys = valueAt(raw, 'keys');
+  const keys = rawKeys === undefined ? null : checkKeys(rawKeys);
+  return {
+    values,
+    ...(Object.keys(colors).length ? { terminalColors: colors } : {}),
+    ...(keys ? { keys: keys.config } : {}),
+    ...(keys?.dropped.length ? { keysDropped: keys.dropped } : {}),
+    configPath: getConfigPath(),
+  };
+}
+
+/** Replace `keys` in config.json: all of it checked first, nothing written when any of it doesn't fit; the defaults take the key out. */
+export async function writeKeys(value: unknown): Promise<SettingsWire> {
+  const toWrite = keysToWrite(value);
+  if (!toWrite.ok) throw new SettingsError(`Keys: ${toWrite.error}`);
+  await editConfig((raw) => setValueAt(raw, 'keys', toWrite.value)).catch((err: unknown) => {
+    throw err instanceof RepoAdminError ? new SettingsError(err.message) : err;
+  });
+  return readSettings();
 }
 
 /** Change one setting (`null`: back to its default). Refused: a path not on the page, a value that doesn't fit. */
@@ -64,7 +86,7 @@ export async function writeSetting(path: string, value: unknown): Promise<Settin
 }
 
 /**
- * The folders as `work init` takes them: `~` for the home folder, a full path, made (the worktrees folder) or there
+ * The folders as `dirigent init` takes them: `~` for the home folder, a full path, made (the worktrees folder) or there
  * (a folder to scan). Others are as checked. Throws why not.
  */
 function checkedFolders(at: string, value: unknown): unknown {
@@ -132,10 +154,11 @@ export async function writeRepoSetting(alias: string, key: string, value: unknow
   return readRepoSettings(alias);
 }
 
-/** work web's settings: config.json. */
+/** dirigent web's settings: config.json. */
 export const configSettings: SettingsSource = {
   read: readSettings,
   write: writeSetting,
+  writeKeys,
   readRepo: readRepoSettings,
   writeRepo: writeRepoSetting,
 };

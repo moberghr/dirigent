@@ -1,13 +1,22 @@
 import chalk from 'chalk';
 import type { CommandModule } from 'yargs';
+import { loadConfig } from '../core/platform/config.js';
 import { sessionIdFor } from '../core/sessions/session-id.js';
-import { adoptChild, coordinatorSince, MAX_CHILDREN, releaseChild, setCoordinator } from '../core/sessions/session-children.js';
+import {
+  adoptChild,
+  coordinatorSince,
+  grantedBySetting,
+  MAX_CHILDREN,
+  mayCoordinate,
+  releaseChild,
+  setCoordinator,
+} from '../core/sessions/session-children.js';
 import { findSession, loadHistory } from '../core/sessions/history.js';
 import { sessionFromArgs, sessionPositionals } from './shared/session-arg.js';
 
 /**
- * `work coordinate` — let a session start, message and finish sessions of its own without asking each time
- * (`work child …`, session-children.ts). It is the grant, so it is never pre-allowed: Claude running it asks you.
+ * `dirigent coordinate` — let a session start, message and finish sessions of its own without asking each time
+ * (`dirigent child …`, session-children.ts). It is the grant, so it is never pre-allowed: Claude running it asks you.
  * `--off` takes it back; no flag says whether it stands.
  */
 export const coordinateCommand: CommandModule = {
@@ -67,7 +76,7 @@ export const coordinateCommand: CommandModule = {
       setCoordinator(id, true);
       console.log(
         chalk.green(
-          `${name} now coordinates ${o.target} · ${o.branch}: \`work child send\` reaches it without asking (typed in when idle, started when asleep), and it reports back with \`work report\`. Its permission prompts still come to you.`,
+          `${name} now coordinates ${o.target} · ${o.branch}: \`dirigent child send\` reaches it without asking (typed in when idle, started when asleep), and it reports back with \`dirigent report\`. Its permission prompts still come to you.`,
         ),
       );
       return;
@@ -76,7 +85,7 @@ export const coordinateCommand: CommandModule = {
       setCoordinator(id, true);
       console.log(
         chalk.green(
-          `${name} may now start up to ${MAX_CHILDREN} sessions of its own, message them and archive them (\`work child …\`) without asking. Their permission prompts still come to you. \`work coordinate --off\` takes it back.`,
+          `${name} may now start up to ${MAX_CHILDREN} sessions of its own, message them and archive them (\`dirigent child …\`) without asking. Their permission prompts still come to you. \`dirigent coordinate --off\` takes it back.`,
         ),
       );
       return;
@@ -87,8 +96,14 @@ export const coordinateCommand: CommandModule = {
       return;
     }
     const since = coordinatorSince(id);
-    console.log(
-      since ? `${name} coordinates sessions of its own (since ${since}).` : chalk.gray(`${name} does not coordinate other sessions.`),
-    );
+    const config = loadConfig();
+    if (since) console.log(`${name} coordinates sessions of its own (since ${since}).`);
+    else if (mayCoordinate(id, s, config))
+      console.log(
+        `${name} coordinates sessions of its own: it is a repo's own checkout, and the setting lets those (coordinateOwnCheckout).`,
+      );
+    else if (grantedBySetting(s, config))
+      console.log(chalk.gray(`${name} does not coordinate other sessions: you took it back here (--off).`));
+    else console.log(chalk.gray(`${name} does not coordinate other sessions.`));
   },
 };

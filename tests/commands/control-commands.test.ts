@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CommandModule } from 'yargs';
 
-/** `work read | screen | send | wait | start | stop | answer`: driving a session from a terminal (or another Claude). work web is faked. */
+/** `dirigent read | screen | send | wait | start | stop | answer`: driving a session from a terminal (or another Claude). dirigent web is faked. */
 
 const calls: Array<{ method: string; route: string; body: unknown }> = [];
 let answer: (route: string) => unknown = () => ({ ok: true, body: {} });
@@ -16,7 +16,7 @@ vi.mock('../../src/core/platform/web-discovery.js', async (orig) => ({
   }),
 }));
 
-const { upsertSession } = await import('../../src/core/sessions/history.js');
+const { setSessionArchived, upsertSession } = await import('../../src/core/sessions/history.js');
 const { sessionIdFor } = await import('../../src/core/sessions/session-id.js');
 const { recordStatusEvent } = await import('../../src/core/status/session-status.js');
 const { encodeProjectDir } = await import('../../src/core/agents/claude/activity.js');
@@ -63,7 +63,7 @@ const transcript = (lines: object[]) => {
   fs.writeFileSync(path.join(dir, 'c.jsonl'), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
 };
 
-describe('work read', () => {
+describe('dirigent read', () => {
   it('the latest messages, said to be data; --json gives the entries', async () => {
     transcript([
       { type: 'user', timestamp: '2026-10-02T09:00:00Z', message: { role: 'user', content: 'Add the export' } },
@@ -97,8 +97,8 @@ describe('work read', () => {
   });
 });
 
-describe('work send', () => {
-  it('posts to work web and says how it went; a retired --force is accepted and sends nothing more', async () => {
+describe('dirigent send', () => {
+  it('posts to dirigent web and says how it went; a retired --force is accepted and sends nothing more', async () => {
     answer = () => ({ ok: true, body: { how: 'typed', sentAt: '2026-10-02T09:00:00Z' } });
     await run(sendCommand, { message: 'Run the tests', force: true, timeout: '15m' });
     expect(calls).toEqual([{ method: 'POST', route: `/api/sessions/${id}/send`, body: { text: 'Run the tests' } }]);
@@ -134,7 +134,7 @@ describe('work send', () => {
   });
 });
 
-describe('work wait', () => {
+describe('dirigent wait', () => {
   it('returns when it isn’t working; times out (exit 2) while it is', async () => {
     await recordStatusEvent(id, { kind: 'stop', lastMessage: 'All done.' });
     await run(waitCommand, { timeout: '5s' });
@@ -147,8 +147,8 @@ describe('work wait', () => {
   }, 10_000);
 });
 
-describe('work start | stop | screen', () => {
-  it('call work web and say what happened', async () => {
+describe('dirigent start | stop | screen', () => {
+  it('call dirigent web and say what happened', async () => {
     answer = (route) => ({
       ok: true,
       body: route.endsWith('/start') ? { how: 'started' } : route.endsWith('/stop') ? { how: 'stopped' } : { text: '❯ ready' },
@@ -161,22 +161,55 @@ describe('work start | stop | screen', () => {
       `POST /api/sessions/${id}/agent/stop`,
       `GET /api/sessions/${id}/screen`,
     ]);
-    expect(out).toEqual(['api · feat/x: started (`work attach` to watch it)', 'api · feat/x: stopped', '❯ ready']);
+    expect(out).toEqual(['api · feat/x: started (`dirigent attach` to watch it)', 'api · feat/x: stopped', '❯ ready']);
   });
 
-  it('screen with no terminal in the host says so (exit 1); no work web says how to start one', async () => {
+  it('screen with no terminal in the host says so (exit 1); no dirigent web says how to start one', async () => {
     answer = () => ({ ok: true, body: { text: null } });
     await run(screenCommand);
     expect(errors.join('\n')).toContain('no terminal in the PTY host');
     expect(process.exitCode).toBe(1);
     process.exitCode = 0;
-    answer = () => ({ ok: false, status: 0, error: 'work web is not running (start it with `work web`, or open the desktop app)' });
+    answer = () => ({ ok: false, status: 0, error: 'dirigent web is not running (start it with `dirigent web`, or open the desktop app)' });
     await run(startCommand, {});
-    expect(errors.join('\n')).toContain('work web is not running');
+    expect(errors.join('\n')).toContain('dirigent web is not running');
+  });
+
+  // Asked for: an agent told "restore it first" tried commands until `dirigent tree` worked.
+  it("an archived session is restored first (dirigent web's Restore), then started", async () => {
+    await setSessionArchived('api', 'feat/x', true);
+    answer = (route) => ({
+      ok: true,
+      body: route.endsWith('/archive') ? { ok: true, warnings: ['its dev server was not restarted'] } : { how: 'started' },
+    });
+    await run(startCommand, { target: 'api', branch: 'feat/x' });
+    expect(calls.map((c) => `${c.method} ${c.route} ${JSON.stringify(c.body)}`)).toEqual([
+      `POST /api/sessions/${id}/archive {"archived":false}`,
+      `POST /api/sessions/${id}/agent/start {"force":false}`,
+    ]);
+    expect(out.join('\n')).toContain('is archived: restoring it');
+    expect(out.join('\n')).toContain('its dev server was not restarted');
+    expect(out.at(-1)).toBe('api · feat/x: restored and started (`dirigent attach` to watch it)');
+  });
+
+  it("a restore that fails stops there, saying why; one that worked but couldn't start says it was restored", async () => {
+    await setSessionArchived('api', 'feat/x', true);
+    answer = (route) =>
+      route.endsWith('/archive') ? { ok: false, status: 500, error: 'the branch is gone' } : { ok: true, body: { how: 'started' } };
+    await run(startCommand, { target: 'api', branch: 'feat/x' });
+    expect(calls.map((c) => c.route)).toEqual([`/api/sessions/${id}/archive`]);
+    expect(errors.at(-1)).toContain("Couldn't restore it: the branch is gone");
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+    calls.length = 0;
+    answer = (route) =>
+      route.endsWith('/archive') ? { ok: true, body: { ok: true } } : { ok: false, status: 502, error: 'the host said no' };
+    await run(startCommand, { target: 'api', branch: 'feat/x' });
+    expect(errors.at(-1)).toContain("Restored it, but couldn't start its agent: the host said no");
   });
 });
 
-describe('work restart', () => {
+describe('dirigent restart', () => {
   it('this folder’s session, or every outdated one; says which restarted, which wait for their turn, and which failed', async () => {
     answer = () => ({ ok: true, body: { now: [id], later: [], failed: [] } });
     await run(restartCommand);
@@ -204,7 +237,7 @@ describe('work restart', () => {
   });
 });
 
-describe('work answer', () => {
+describe('dirigent answer', () => {
   it('shows the request; --allow answers that very request; nothing pending says so', async () => {
     await run(answerCommand, {});
     expect(errors.join('\n')).toContain("isn't waiting on a permission prompt");

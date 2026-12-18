@@ -18,15 +18,18 @@ import { useSse } from '../../../api/events.js';
 import { timeAgo } from '../../../utils/time.js';
 import { ReviewProvider } from '../../../state/ReviewProvider.js';
 import { HostThreadsProvider } from '../../../state/HostThreads.js';
-import { commentWalk, reviewPages } from '../../../state/review-view.js';
+import { commentWalk, reviewPages, reviewStep } from '../../../state/review-view.js';
 import { sessionReviewPagePath } from '../../../state/session-review-page.js';
 import { toggled } from '../../../state/review-prefs.js';
+import { useKeyCommands } from '../../../state/keyboard.js';
+import { stepSection } from '../../../utils/section-step.js';
 import { Input, Segmented, Select } from '../../../ui/index.js';
 import { ReviewOverview } from './review/ReviewOverview.js';
 import { ReviewFreshness } from './review/ReviewFreshness.js';
 import { StoryPager } from './review/StoryPager.js';
 import { CommentWalk } from './review/CommentWalk.js';
 import { FilesView } from './review/FilesView.js';
+import { PlanResultCard } from '../../Plan/PlanResult.js';
 
 type Mode = 'overview' | 'story' | 'comments' | 'files';
 
@@ -73,10 +76,13 @@ export function sendRestLabel(total: number, unsent: number): string {
 export function SessionReviewTab({
   session,
   onShowTerminal,
+  onShowPlan,
   ownPage,
 }: {
   session: SessionSummary;
   onShowTerminal?: () => void;
+  /** Its Plan tab (the plan-against-result card's link); absent on a page of its own, where the card links to it. */
+  onShowPlan?: () => void;
   /** It is on a page of its own (`/session-review/<id>`): no link to open one. */
   ownPage?: boolean;
 }) {
@@ -85,6 +91,7 @@ export function SessionReviewTab({
   const [files, setFiles] = useState<ParsedFile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>('overview');
+  const articleRef = useRef<HTMLElement>(null);
   const [storyAt, setStoryAt] = useState(0);
   const [commentAt, setCommentAt] = useState(0);
   const [file, setFile] = useState<string | undefined>(undefined);
@@ -194,6 +201,28 @@ export function SessionReviewTab({
     setError(null);
     prepareSessionReview(id, repo, alsoText).then(setData, (e: Error) => setError(e.message));
   };
+  // The Reviews page's keys (core/settings/keymap.ts `review.*`): Alt+Shift+O/S/M/F switch the view, Alt+[ / Alt+]
+  // (Alt+Š / Alt+Đ on Croatian) the previous / next item of the one shown — story or note; from the overview, the
+  // first story.
+  const stepItem = (by: 1 | -1) => () => {
+    if (mode === 'overview') return stepSection(articleRef.current?.querySelector('.wd-review-overview'), by);
+    const to = reviewStep(mode, { story: storyAt, comment: commentAt }, { stories: pages.length, comments: walk.length }, by);
+    if (!to) return false;
+    setMode(to.mode);
+    if (to.mode === 'story') setStoryAt(to.at);
+    else setCommentAt(to.at);
+  };
+  useKeyCommands(
+    {
+      'review.overview': () => setMode('overview'),
+      'review.stories': () => setMode('story'),
+      'review.comments': () => setMode('comments'),
+      'review.files': () => setMode('files'),
+      'review.next': stepItem(1),
+      'review.prev': stepItem(-1),
+    },
+    { enabled: !!r && data?.status !== 'running' },
+  );
   const unsent = unsentNotes(walk, sentIds);
   /** Hand these notes to the session's agent: the ones left, or the one whose Send was clicked. */
   const send = (ids: string[]) => {
@@ -255,7 +284,7 @@ export function SessionReviewTab({
   ] as const;
 
   return (
-    <article className="wd-review wd-session-review">
+    <article className="wd-review wd-session-review" ref={articleRef}>
       <header className="wd-review-header">
         <div className="wd-review-metaline">
           <p className="wd-start-note" role="status">
@@ -322,6 +351,8 @@ export function SessionReviewTab({
             )}
           </div>
         </div>
+        {/* An approved plan: what was built set against it, in a card (PlanResult.tsx; nothing without one). */}
+        {session.plan?.status === 'approved' && <PlanResultCard session={session} {...(onShowPlan ? { onOpen: onShowPlan } : {})} />}
         {removed.size > 0 && (
           <p className="wd-start-note" role="status">
             {removed.size} dismissed.{' '}

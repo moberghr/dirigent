@@ -65,16 +65,23 @@ export const SETTING_PATTERNS = {
   project: '^[A-Z][A-Z0-9]{1,9}$',
   customField: '^customfield_\\d+$',
   agentId: '^[\\w.-]+$',
+  /** A plugin of the moberg-plugins marketplace (agents/claude/skills.ts PLUGIN_NAME_PATTERN). */
+  pluginName: '^[a-z0-9][a-z0-9-]*$',
   envName: '^[A-Za-z_][A-Za-z0-9_]*$',
+  /** A font name or several, comma-separated (the terminal's font; it refuses what would end a CSS value). */
+  fontFamily: '^[^;{}<>\\\\]+$',
 } as const;
 
-export type SettingSection = 'General' | 'Agents & terminals' | 'Pull requests' | 'Reviews' | 'Issues' | 'Time' | 'Archive & usage';
+export type SettingSection =
+  'General' | 'Agents & terminals' | 'Theme' | 'Pull requests' | 'Reviews' | 'Plans' | 'Issues' | 'Time' | 'Archive & usage';
 
 export const SETTING_SECTIONS: readonly SettingSection[] = [
   'General',
   'Agents & terminals',
+  'Theme',
   'Pull requests',
   'Reviews',
+  'Plans',
   'Issues',
   'Time',
   'Archive & usage',
@@ -89,6 +96,13 @@ const bool = (path: string, section: SettingSection, label: string, help: string
   default: def,
   ...(when ? { when } : {}),
 });
+
+/** What the Reviews tab does with a kind of PR it leaves out by default (review-config.ts `ShownAs`). */
+const SHOWN_OPTIONS = [
+  { value: 'hide', label: 'Hidden' },
+  { value: 'list', label: 'Listed, reviewed when I click' },
+  { value: 'review', label: 'Reviewed automatically' },
+];
 
 export const SETTINGS: readonly SettingField[] = [
   // ---- General
@@ -108,6 +122,16 @@ export const SETTINGS: readonly SettingField[] = [
     help: 'The command Open in editor runs (code, cursor, idea, subl…).',
     kind: { type: 'text', placeholder: 'code' },
     default: 'code',
+  },
+  {
+    path: 'terminalApp',
+    section: 'General',
+    label: 'Terminal app',
+    help:
+      'The terminal Open in terminal starts: a name (ptyxis, gnome-terminal, konsole, kitty, wezterm, ghostty, alacritty, foot, xterm…; ' +
+      'Terminal or iTerm on macOS; wt or conhost on Windows). Empty: Windows Terminal, Terminal.app, or on Linux $TERMINAL, else the first one installed.',
+    kind: { type: 'text', placeholder: 'automatic' },
+    default: null,
   },
   bool(
     'notifications',
@@ -151,7 +175,7 @@ export const SETTINGS: readonly SettingField[] = [
   {
     path: 'internalAgent',
     section: 'Agents & terminals',
-    label: "Agent for work's summaries",
+    label: "Agent for Dirigent's summaries",
     help: 'Writes checkpoint names, catch-ups, archive summaries and the Reviews step.',
     kind: { type: 'text', placeholder: 'claude', pattern: SETTING_PATTERNS.agentId, patternError: "an agent's id: one word (claude)" },
     default: 'claude',
@@ -168,7 +192,7 @@ export const SETTINGS: readonly SettingField[] = [
     'launchViaHost',
     'Agents & terminals',
     'Run sessions in the PTY host',
-    '`work tree` starts its agent in the PTY host, so the dashboard shows the same terminal. Off: in the terminal you ran it from, invisible to the dashboard.',
+    '`dirigent tree` starts its agent in the PTY host, so the dashboard shows the same terminal. Off: in the terminal you ran it from, invisible to the dashboard.',
     true,
   ),
   {
@@ -191,7 +215,7 @@ export const SETTINGS: readonly SettingField[] = [
     path: 'claudeStatusLine',
     section: 'Agents & terminals',
     label: 'Status line under each Claude',
-    help: "work's: the model and how full its context is, the account, the folder and the branch, drawn by work with nothing started. Yours: the one in your Claude settings, run as before. Your settings are never changed.",
+    help: "Dirigent's: the model and how full its context is, the account, the folder and the branch, drawn by Dirigent with nothing started. Yours: the one in your Claude settings, run as before. Your settings are never changed.",
     kind: {
       type: 'choice',
       options: [
@@ -200,7 +224,7 @@ export const SETTINGS: readonly SettingField[] = [
       ],
     },
     default: 'own',
-    when: 'at the next refresh (on the Claudes work starts)',
+    when: 'at the next refresh (on the Claudes Dirigent starts)',
   },
   bool(
     'useBundledConpty',
@@ -211,6 +235,13 @@ export const SETTINGS: readonly SettingField[] = [
     'at the next terminal start',
   ),
   bool(
+    'dictation.marker',
+    'Agents & terminals',
+    'Tell the agent a message was dictated',
+    'Text from the dictation box that speech went into reaches an agent with "(dictated: may contain speech-to-text errors)" before it, so it reads a wrong word as what it sounds like. Never into a plain shell; typed text gets nothing.',
+    true,
+  ),
+  bool(
     'agentsLowPriority',
     'Agents & terminals',
     'Run agents below normal priority',
@@ -218,6 +249,109 @@ export const SETTINGS: readonly SettingField[] = [
     false,
     'at the next agent start (a running one: restart it)',
   ),
+  {
+    path: 'claudePlugins',
+    section: 'Agents & terminals',
+    label: 'Claude plugins installed with Dirigent',
+    help: "From Moberg's plugin marketplace (moberg-plugins), one name a line: installed into every Claude account beside Dirigent's own and kept up to date. mtk is the Moberg toolkit. Empty: only Dirigent's.",
+    kind: {
+      type: 'list',
+      placeholder: 'mtk',
+      pattern: SETTING_PATTERNS.pluginName,
+      patternError: 'a plugin name: lower case, digits and dashes (mtk)',
+    },
+    default: ['mtk'],
+    when: 'when dirigent web next starts',
+  },
+  bool(
+    'claudeCode.autoUpdate',
+    'Agents & terminals',
+    'Keep Claude Code up to date',
+    "Dirigent looks for a newer Claude Code every hour and installs it the way you installed it (Homebrew, Claude's installer or npm). Sessions then restart onto it between turns, conversations kept; one you were typing in waits.",
+    true,
+  ),
+  bool(
+    'coordinateOwnCheckout',
+    'Agents & terminals',
+    "A repo's own checkout may coordinate",
+    'Its Claude may start, message and finish sessions of its own (dirigent child) without first asking you for dirigent coordinate --on. Their permission prompts still come to you, and dirigent coordinate --off in one takes it back there.',
+    false,
+  ),
+  bool(
+    'childPromptsToCoordinator',
+    'Agents & terminals',
+    'A coordinator answers for its sessions',
+    'The sessions a coordinator started never ask you: their questions go to it as reports, and it answers their permission prompts itself (dirigent child answer), asking you in its own conversation when it wants to. Off: their prompts come to you.',
+    false,
+  ),
+  // ---- Theme
+  {
+    path: 'theme',
+    section: 'Theme',
+    label: 'App theme',
+    help: "The colours of the whole app; System follows the computer's light or dark mode.",
+    kind: {
+      type: 'choice',
+      options: [
+        { value: 'system', label: 'System' },
+        { value: 'light', label: 'Light' },
+        { value: 'dark', label: 'Dark' },
+        { value: 'midnight', label: 'Midnight' },
+        { value: 'dracula', label: 'Dracula' },
+        { value: 'tokyo-night', label: 'Tokyo Night' },
+        { value: 'kanagawa', label: 'Kanagawa' },
+      ],
+    },
+    default: 'system',
+  },
+  {
+    path: 'terminal.theme',
+    section: 'Theme',
+    label: 'Terminal theme',
+    help: "The colours of every terminal in work (sessions, the Ctrl+K assistant, an account's sign-in): they follow the app's theme unless you pick one here. On GitHub Light, switch Claude Code to its light theme (/theme) so its own colours read. Single colours can be changed in config.json (terminal.colors).",
+    kind: {
+      type: 'choice',
+      options: [
+        { value: 'app', label: 'Match the app' },
+        { value: 'default', label: 'Default dark' },
+        { value: 'midnight', label: 'Midnight' },
+        { value: 'dracula', label: 'Dracula' },
+        { value: 'tokyo-night', label: 'Tokyo Night' },
+        { value: 'kanagawa', label: 'Kanagawa' },
+        { value: 'github-light', label: 'GitHub Light' },
+      ],
+    },
+    default: 'app',
+  },
+  {
+    path: 'terminal.fontFamily',
+    section: 'Theme',
+    label: 'Terminal font',
+    help: "A font installed on this computer (Dirigent doesn't ship fonts). Several, comma-separated, are tried in order; Dirigent's own list comes after yours, so a name that isn't installed falls back to it.",
+    kind: {
+      type: 'text',
+      placeholder: 'Hack, JetBrains Mono…',
+      pattern: SETTING_PATTERNS.fontFamily,
+      patternError: "a font's name (Hack), or several separated by commas",
+    },
+    default: null,
+  },
+  {
+    path: 'terminal.fontSize',
+    section: 'Theme',
+    label: 'Terminal font size',
+    help: 'In pixels.',
+    kind: { type: 'number', min: 8, max: 32 },
+    default: 13,
+  },
+  {
+    path: 'terminal.lineHeight',
+    section: 'Theme',
+    label: 'Terminal line height',
+    help: '1 is as tight as today; 1.2 gives each line a little more room.',
+    kind: { type: 'number', min: 1, max: 2 },
+    default: 1,
+  },
   // ---- Pull requests
   bool(
     'prWatch.autoArchive',
@@ -280,6 +414,33 @@ export const SETTINGS: readonly SettingField[] = [
     when: 'the next review prepared',
   },
   {
+    path: 'reviews.own',
+    section: 'Reviews',
+    label: 'My own PRs',
+    help: 'Listed: on the Reviews tab, prepared only when you click. On GitHub you can only comment on your own PR, not approve it.',
+    kind: { type: 'choice', options: SHOWN_OPTIONS },
+    default: 'hide',
+    when: 'the next look at open PRs',
+  },
+  {
+    path: 'reviews.drafts',
+    section: 'Reviews',
+    label: 'Draft PRs',
+    help: 'A draft of yours goes by the stricter of this and My own PRs.',
+    kind: { type: 'choice', options: SHOWN_OPTIONS },
+    default: 'hide',
+    when: 'the next look at open PRs',
+  },
+  {
+    path: 'reviews.notAsked',
+    section: 'Reviews',
+    label: 'PRs not asking for me',
+    help: 'Only for a project set to review just the PRs asking for you (Which PRs… on the Reviews tab): what happens to the rest.',
+    kind: { type: 'choice', options: SHOWN_OPTIONS },
+    default: 'hide',
+    when: 'the next look at open PRs',
+  },
+  {
     path: 'reviews.maxPerDay',
     section: 'Reviews',
     label: 'Most reviews prepared a day',
@@ -295,6 +456,30 @@ export const SETTINGS: readonly SettingField[] = [
     kind: { type: 'number', min: 1, max: 1_000_000 },
     default: 3000,
   },
+  // ---- Plans
+  {
+    path: 'plan.mode',
+    section: 'Plans',
+    label: 'Plan before building',
+    help: "A session's agent must get its plan approved in the Plan tab before it may edit files. A repo's own setting and a session's own choice override this.",
+    kind: {
+      type: 'choice',
+      options: [
+        { value: 'off', label: 'Off' },
+        { value: 'data-model', label: 'When the data model is touched' },
+        { value: 'always', label: 'Always' },
+      ],
+    },
+    default: 'off',
+    when: "at a session's next start of work (a running one keeps its mode until you change it in its Plan tab)",
+  },
+  bool(
+    'plan.critic',
+    'Plans',
+    'A second agent reads each plan first',
+    'Its doubts appear as comments on the plan before you read it; it only reads.',
+    true,
+  ),
   // ---- Issues
   {
     path: 'issues.rules',
@@ -448,7 +633,7 @@ export const SETTINGS: readonly SettingField[] = [
     path: 'time.tempo.accountId',
     section: 'Time',
     label: 'Your Jira account id (Tempo)',
-    help: 'Else JIRA_ACCOUNT_ID.',
+    help: 'Filled in by itself when you set up Tempo on the Time tab; else JIRA_ACCOUNT_ID.',
     kind: { type: 'text' },
     default: null,
   },
@@ -456,7 +641,7 @@ export const SETTINGS: readonly SettingField[] = [
     path: 'time.tempo.tokenEnv',
     section: 'Time',
     label: 'Environment variable with the Tempo token',
-    help: 'The token itself is never stored here.',
+    help: 'Set up Tempo on the Time tab instead, or set this variable for dirigent web (it wins). The token is never stored in config.',
     kind: { type: 'text', placeholder: 'TEMPO_API_TOKEN' },
     default: 'TEMPO_API_TOKEN',
   },
@@ -481,15 +666,15 @@ export const SETTINGS: readonly SettingField[] = [
     'usage.statusLine',
     'Archive & usage',
     "Read plan limits from Claude's status line",
-    "The Usage meter's source: work's line on the Claudes work starts. Off: they show your own. Your own settings are never changed.",
+    "The Usage meter's source: Dirigent's line on the Claudes Dirigent starts. Off: they show your own. Your own settings are never changed.",
     true,
     'when each Claude next starts',
   ),
 ];
 
-/** What the Settings page says isn't on it (edit config.json for those: `work config edit`). */
+/** What the Settings page says isn't on it (edit config.json for those: `dirigent config edit`). */
 export const SETTINGS_ELSEWHERE =
-  'Repos and groups are on the Repos page, Claude accounts on Accounts, which PRs are reviewed on Reviews. Saved prompts, status hooks, the agent’s flags, the port range, git hosts and the Time tab’s hints, holidays and vacation are in config.json: work config edit opens it.';
+  'Repos and groups are on the Repos page, Claude accounts on Accounts, which PRs are reviewed on Reviews. Saved prompts, status hooks, the agent’s flags, the port range, git hosts, the terminal’s own colours over its theme (terminal.colors), the keyboard (keys: also Settings → Keyboard) and the Time tab’s hints, holidays and vacation are in config.json: dirigent config edit opens it.';
 
 export const settingAt = (path: string): SettingField | undefined => SETTINGS.find((f) => f.path === path);
 
@@ -587,16 +772,31 @@ export function setValueAt(obj: Record<string, unknown>, path: string, value: un
 
 export type ReviewMode = 'all' | 'asked' | 'off';
 
+/** The modes of plan review, strictest last; `plan.mode` and a repo's `planMode` are one of them. */
+export const PLAN_MODES: readonly PlanMode[] = ['off', 'data-model', 'always'];
+
+/** A repo's extra data-model patterns: how many, how long. */
+export const PLAN_PATHS_MAX = 30;
+export const PLAN_PATH_MAX_CHARS = 200;
+
 /** A repo's settings, as the Repos page's Settings panel shows and changes them. */
 export interface RepoSettingsValues {
   /** The checks that count where its host requires none (`prWatch.requiredChecks[alias]`); null: every check counts. */
   requiredChecks: string[] | null;
   /** What Start dev server runs (`devCommands[alias]`); null: none. */
   devCommand: string | null;
+  /** What work runs in each worktree it newly makes for it, after copyFiles (`setupScripts[alias]`); null: none. */
+  setupScript: string | null;
+  /** What work runs in a worktree of it before removing it (`archiveScripts[alias]`); null: none. */
+  archiveScript: string | null;
   /** Its PRs reviewed in the background (`reviews.projects[alias]`); null: as its group says, else asked. */
   reviews: ReviewMode | null;
   /** What reviews of it pay attention to, besides every review's list (`reviews.focusFor[alias]`); null: nothing more. */
   reviewFocus: string[] | null;
+  /** Whether its sessions must plan before they edit (`plan.modes[alias]`); null: the global `plan.mode`. */
+  planMode: PlanMode | null;
+  /** Extra data-model path patterns, globs (`plan.paths[alias]`); null: only the built-in ones. */
+  planPaths: string[] | null;
   /** Its sessions' colour unless one has its own (`colors[alias]`); null: none. */
   color: RailColor | null;
 }
@@ -607,10 +807,16 @@ export type RepoSettingKey = keyof RepoSettingsValues;
 export const REPO_SETTING_PATH: Record<RepoSettingKey, string> = {
   requiredChecks: 'prWatch.requiredChecks',
   devCommand: 'devCommands',
+  setupScript: 'setupScripts',
+  archiveScript: 'archiveScripts',
   reviews: 'reviews.projects',
   reviewFocus: 'reviews.focusFor',
+  planMode: 'plan.modes',
+  planPaths: 'plan.paths',
   color: 'colors',
 };
+
+const isPlanMode = (v: unknown): v is PlanMode => typeof v === 'string' && (PLAN_MODES as readonly string[]).includes(v);
 
 /** A repo setting's value to write, checked; `null`: take it out. Pure. */
 export function checkRepoSetting(key: RepoSettingKey, raw: unknown): { ok: true; value: unknown } | { ok: false; error: string } {
@@ -620,7 +826,23 @@ export function checkRepoSetting(key: RepoSettingKey, raw: unknown): { ok: true;
     if (!r.ok) return r;
     return (r.value as string[]).length ? r : { ok: true, value: null };
   }
-  if (key === 'devCommand') return checkSetting({ ...SETTINGS[0], kind: { type: 'text' } }, raw);
+  if (key === 'planPaths') {
+    if (!Array.isArray(raw)) return { ok: false, error: 'a list' };
+    const items: string[] = [];
+    for (const x of raw) {
+      if (typeof x !== 'string') return { ok: false, error: 'a list of patterns' };
+      const t = x.trim();
+      if (!t) return { ok: false, error: 'a pattern can’t be empty' };
+      if (t.length > PLAN_PATH_MAX_CHARS)
+        return { ok: false, error: `“${t.slice(0, 30)}…” is longer than ${PLAN_PATH_MAX_CHARS} characters` };
+      if (!items.includes(t)) items.push(t);
+    }
+    if (items.length > PLAN_PATHS_MAX) return { ok: false, error: `at most ${PLAN_PATHS_MAX} patterns` };
+    return items.length ? { ok: true, value: items } : { ok: true, value: null };
+  }
+  if (key === 'planMode') return isPlanMode(raw) ? { ok: true, value: raw } : { ok: false, error: PLAN_MODES.join(', ') };
+  if (key === 'devCommand' || key === 'setupScript' || key === 'archiveScript')
+    return checkSetting({ ...SETTINGS[0], kind: { type: 'text' } }, raw);
   if (key === 'color') return isRailColor(raw) ? { ok: true, value: raw } : { ok: false, error: RAIL_COLORS.join(', ') };
   return raw === 'all' || raw === 'asked' || raw === 'off' ? { ok: true, value: raw } : { ok: false, error: 'all, asked or off' };
 }
@@ -633,16 +855,28 @@ export function repoSettingsOf(raw: unknown, alias: string): RepoSettingsValues 
   };
   const checks = map(REPO_SETTING_PATH.requiredChecks)[alias];
   const dev = map(REPO_SETTING_PATH.devCommand)[alias];
+  const setup = map(REPO_SETTING_PATH.setupScript)[alias];
+  const archive = map(REPO_SETTING_PATH.archiveScript)[alias];
   const review = map(REPO_SETTING_PATH.reviews)[alias];
   const focus = map(REPO_SETTING_PATH.reviewFocus)[alias];
+  const planMode = map(REPO_SETTING_PATH.planMode)[alias];
+  const planPaths = map(REPO_SETTING_PATH.planPaths)[alias];
   const color = map(REPO_SETTING_PATH.color)[alias];
   return {
     requiredChecks: Array.isArray(checks) ? checks.filter((c): c is string => typeof c === 'string') : null,
     devCommand: typeof dev === 'string' && dev ? dev : null,
+    setupScript: typeof setup === 'string' && setup ? setup : null,
+    archiveScript: typeof archive === 'string' && archive ? archive : null,
     reviews: review === 'all' || review === 'asked' || review === 'off' ? review : null,
     reviewFocus:
       Array.isArray(focus) && focus.some((c) => typeof c === 'string') ? focus.filter((c): c is string => typeof c === 'string') : null,
+    planMode: isPlanMode(planMode) ? planMode : null,
+    planPaths:
+      Array.isArray(planPaths) && planPaths.some((c) => typeof c === 'string')
+        ? planPaths.filter((c): c is string => typeof c === 'string')
+        : null,
     color: isRailColor(color) ? color : null,
   };
 }
 import { isRailColor, RAIL_COLORS, type RailColor } from '../rail/rail-layout.js';
+import type { PlanMode } from '../plan/plan-types.js';

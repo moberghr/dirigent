@@ -16,7 +16,11 @@ const h = vi.hoisted(() => ({
   history: { scopeHash: 'x', entries: [] as unknown[], commits: [] as unknown[], spans: [] as unknown[] },
 }));
 
-vi.mock('../../src/web/src/api/panes.js', () => ({ openInTerminal: h.openInTerminal }));
+vi.mock('../../src/web/src/api/panes.js', () => ({
+  openInTerminal: h.openInTerminal,
+  fetchSetupState: async () => ({ run: null }),
+  setupAction: async () => {},
+}));
 vi.mock('../../src/web/src/api/events.js', () => ({ useSse: () => {} }));
 vi.mock('../../src/web/src/api/client.js', async (orig) => ({
   ...(await orig<typeof import('../../src/web/src/api/client.js')>()),
@@ -36,7 +40,9 @@ vi.mock('../../src/web/src/components/Terminal/PtyView.js', () => ({ PtyView: ()
 vi.mock('../../src/web/src/components/Dashboard/TimelineView.js', () => ({ TimelineView: () => null }));
 
 import { SessionDetail } from '../../src/web/src/components/Dashboard/SessionDetail.js';
+import { dispatchKey, hasCommand } from '../../src/web/src/state/keyboard.js';
 import { SESSION_ACTION_EVENT, type SessionAction } from '../../src/web/src/state/shortcuts.js';
+import { focusMode, setFocusMode } from '../../src/web/src/state/focus-mode.js';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -54,6 +60,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  setFocusMode(false);
 });
 
 const base: SessionSummary = {
@@ -76,8 +83,36 @@ async function render(session: SessionSummary = base) {
 }
 
 const header = () => container.querySelector('.wd-session-detail-header')!;
-const buttonsIn = (el: Element) => [...el.querySelectorAll('button')].map((b) => b.textContent?.trim());
+// A button with no words (focus mode's corner glyph) by its name.
+const buttonsIn = (el: Element) => [...el.querySelectorAll('button')].map((b) => b.textContent?.trim() || b.getAttribute('aria-label'));
 const more = () => container.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!;
+
+describe('the session page is handed the accounts', () => {
+  it('its header shows the default account once there are several, and nothing with one', async () => {
+    const account = (name: string, identity?: { email: string; organization: string }) => ({
+      name,
+      dir: `~/.claude-${name}`,
+      isDefault: name === 'default',
+      loggedIn: true,
+      ...(identity ? { identity } : {}),
+    });
+    const several = { accounts: [account('default', { email: 'ana@example.com', organization: 'Acme' }), account('work')] };
+    const show = async (accounts?: typeof several) => {
+      await act(async () => {
+        root.render(createElement(SessionDetail, { session: base, subTab: 'term', onSelectSubTab, onDelete, accounts }));
+      });
+      await act(async () => {});
+    };
+    await show();
+    expect(container.querySelector('.wd-account-chip')).toBeNull();
+    await show(several);
+    const chip = container.querySelector<HTMLElement>('.wd-account-chip')!;
+    expect(chip.textContent).toBe('account: default · Acme');
+    expect(chip.title).toContain('Logged in as ana@example.com (Acme).');
+    await show({ accounts: [several.accounts[0]!] });
+    expect(container.querySelector('.wd-account-chip')).toBeNull();
+  });
+});
 const menuItems = () => [...document.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent);
 const item = (label: RegExp) =>
   [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => label.test(b.textContent ?? ''))!;
@@ -93,18 +128,40 @@ function deferred<T>() {
 }
 
 describe('session header', () => {
-  it('shows target / branch, then only Archive and ⋯', async () => {
+  it('shows target / branch, then only Archive and ⋯ (and focus mode, quiet, in the corner)', async () => {
     await render();
     expect(header().querySelector('h1')!.textContent).toBe('repo/feat/x');
-    expect(buttonsIn(header())).toEqual(['Archive', '⋯']);
+    expect(buttonsIn(header())).toEqual(['Archive', '⋯', 'Focus mode']);
+  });
+
+  it('its corner button switches focus mode, with the key in its tooltip; ⋯ has it too', async () => {
+    await render();
+    const focus = () => header().querySelector<HTMLButtonElement>('.wd-session-focus')!;
+    expect(focus().getAttribute('aria-pressed')).toBe('false');
+    expect(focus().title).toBe('Focus mode: only this session (Alt+H)');
+    act(() => focus().click());
+    expect(focusMode()).toBe(true);
+    expect(focus().getAttribute('aria-pressed')).toBe('true');
+    expect(focus().title).toBe('Leave focus mode: the top bar and the sessions list back (Alt+H)');
+    act(() => more().click());
+    act(() => item(/^Leave focus mode/).click());
+    expect(focusMode()).toBe(false);
   });
 
   it('an archived one offers Restore, and its menu only what reads, names or deletes it', async () => {
     await render({ ...base, archivedAt: '2026-09-02T00:00:00Z' });
-    expect(buttonsIn(header())).toEqual(['Restore', '⋯']);
+    expect(buttonsIn(header())).toEqual(['Restore', '⋯', 'Focus mode']);
     act(() => more().click());
-    // Each with its key (state/shortcuts.ts).
-    expect(menuItems()).toEqual(['Catch me upr', 'Copy Claude’s last reply⇧Y', 'Timelinel', 'Notes⇧N', 'RenameF2', 'Delete…⇧Del']);
+    // Each with its key where it has one by default (core/settings/keymap.ts): Focus mode's Alt+H, Rename's F2.
+    expect(menuItems()).toEqual([
+      'Catch me up',
+      'Copy Claude’s last reply',
+      'Timeline',
+      'Notes',
+      'Focus mode: only this sessionAlt+H',
+      'RenameF2',
+      'Delete…',
+    ]);
   });
 
   it('⋯ lists the rest, with how full the context is at the bottom; a second click closes it', async () => {
@@ -112,19 +169,20 @@ describe('session header', () => {
     await render({ ...base, context: { used: 24_000, window: 200_000 } });
     act(() => more().click());
     expect(menuItems()).toEqual([
-      'Reconnect terminal⇧R',
+      'Reconnect terminal',
       'Restart Claude (reads settings, MCP servers, plugins again)',
-      'Open in terminal⇧T',
-      'Ship (push, PR, merge)…⇧S',
-      'Catch me upr',
-      'Copy Claude’s last reply⇧Y',
-      'Timelinel',
-      'Send a prompt…p',
-      'Notes⇧N',
-      'Start dev server:3017 · ⇧D',
+      'Open in terminal',
+      'Ship (push, PR, merge)…Alt+S',
+      'Catch me up',
+      'Copy Claude’s last reply',
+      'Timeline',
+      'Send a prompt…',
+      'Notes',
+      'Start dev server:3017',
       'Processes…',
+      'Focus mode: only this sessionAlt+H',
       'RenameF2',
-      'Delete…⇧Del',
+      'Delete…',
     ]);
     expect(document.querySelector('.wd-row-menu-footer')!.textContent).toBe('Context 12% · 24k of 200k tokens');
     act(() => {
@@ -249,13 +307,49 @@ describe('sub-tabs', () => {
   it('Terminal, Diff (with how many files and comments), Code; PR only with a PR (its stage, what wants you)', async () => {
     await render({ ...base, diffStat: { files: 2, added: 10, deleted: 1 }, commentCount: 3 } as SessionSummary);
     const tabs = () => [...container.querySelectorAll('[role="tab"]')].map((t) => t.textContent);
-    expect(tabs()).toEqual(['Terminal', 'Diff· 2 files3', 'Code', 'Review']);
+    expect(tabs()).toEqual(['Terminal', 'Diff· 2 files3', 'Code', 'Review', 'Plan']);
     await render({
       ...base,
       openReviewThreads: 2,
       prStage: { kind: 'in_review', text: '', key: 'k', prs: [{ repo: 'repo', number: 212, url: 'u', kind: 'in_review' }] },
     } as unknown as SessionSummary);
-    expect(tabs()).toEqual(['Terminal', 'Diff', 'PR· #212 waiting for review2', 'Code', 'Review']);
+    expect(tabs()).toEqual(['Terminal', 'Diff', 'PR· #212 waiting for review2', 'Code', 'Review', 'Plan']);
+    // A plan in review: the Plan tab says so, in its tone.
+    await render({ ...base, plan: { status: 'review', seen: false, rev: 1, line: '' } } as SessionSummary);
+    expect(tabs()).toContain('Plan· to review');
+    expect(container.querySelector('.plan-tab-meta-review')?.textContent).toBe('· to review');
+  });
+
+  it('its tab keys follow the bar: Review is 5, Plan is 6; hidden PR and Branches have no key', async () => {
+    window.addEventListener('keydown', dispatchKey, true);
+    const press = (digit: number) => {
+      const ev = new KeyboardEvent('keydown', { code: `Digit${digit}`, altKey: true, shiftKey: true, bubbles: true, cancelable: true });
+      act(() => void window.dispatchEvent(ev));
+      return ev;
+    };
+    try {
+      await render();
+      onSelectSubTab.mockClear();
+      press(5);
+      expect(onSelectSubTab).toHaveBeenLastCalledWith('review');
+      press(6);
+      expect(onSelectSubTab).toHaveBeenLastCalledWith('plan');
+      expect(hasCommand('session.tab-plan')).toBe(true);
+      onSelectSubTab.mockClear();
+      expect(press(3).defaultPrevented).toBe(false); // no PR: the key passes on
+      expect(press(7).defaultPrevented).toBe(false); // one branch: no Branches tab
+      expect(onSelectSubTab).not.toHaveBeenCalled();
+      expect(hasCommand('session.tab-pr')).toBe(false);
+      expect(hasCommand('session.tab-branches')).toBe(false);
+      await render({
+        ...base,
+        prStage: { kind: 'in_review', text: '', key: 'k', prs: [{ repo: 'repo', number: 212, url: 'u', kind: 'in_review' }] },
+      } as unknown as SessionSummary);
+      press(3);
+      expect(onSelectSubTab).toHaveBeenLastCalledWith('pr');
+    } finally {
+      window.removeEventListener('keydown', dispatchKey, true);
+    }
   });
 
   it('the keys the dashboard hands it: . opens ⋯, ⇧T a terminal, ⇧D the dev server — only for its own session, not when archived', async () => {
@@ -381,9 +475,9 @@ describe("the header: status on the name's row, branches behind a chip, a Branch
     const tabs = () => [...container.querySelectorAll('[role="tab"]')].map((t) => t.textContent);
     await render(base);
     expect(container.querySelector('.wd-branches-chip')).toBeNull();
-    expect(tabs()).toEqual(['Terminal', 'Diff', 'Code', 'Review']);
+    expect(tabs()).toEqual(['Terminal', 'Diff', 'Code', 'Review', 'Plan']);
     await render(many);
-    expect(tabs()).toEqual(['Terminal', 'Diff', 'Code', 'Review', 'Branches· 3']);
+    expect(tabs()).toEqual(['Terminal', 'Diff', 'Code', 'Review', 'Plan', 'Branches· 3']);
   });
 
   it('the Branches tab: each branch with what is known of it, its turns, its commits folded, and Show in Diff', async () => {

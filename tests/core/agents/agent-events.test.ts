@@ -72,6 +72,24 @@ describe('work’s hooks ride with the Claudes work starts, never the user’s s
     // A conversation's start: it is told it runs in work (work-intro.ts).
     expect(cmd('SessionStart')).toEqual(['/opt/node/bin/node /opt/work/dist/bin.js hook session-start']);
     expect(cmd('SessionEnd')).toEqual(['/opt/node/bin/node /opt/work/dist/bin.js hook session-end']);
+    expect(cmd('StopFailure')).toEqual(['/opt/node/bin/node /opt/work/dist/bin.js hook stop-failure']);
+    // Its question menu as it opens and once answered: only AskUserQuestion's (no notification says a menu is open).
+    const hooks = (s as unknown as { hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string }> }>> }).hooks;
+    // …and its file edits, through the plan's edit gate (held until the plan is approved, when a plan mode holds).
+    expect(hooks.PreToolUse).toEqual([
+      {
+        matcher: 'AskUserQuestion',
+        hooks: [expect.objectContaining({ command: '/opt/node/bin/node /opt/work/dist/bin.js hook question-open' })],
+      },
+      {
+        matcher: 'Edit|Write|NotebookEdit',
+        hooks: [{ type: 'command', command: '/opt/node/bin/node /opt/work/dist/bin.js hook edit-gate', timeout: 5 }],
+      },
+    ]);
+    expect(hooks.PostToolUse?.[0]).toMatchObject({
+      matcher: 'AskUserQuestion',
+      hooks: [{ command: '/opt/node/bin/node /opt/work/dist/bin.js hook question-done' }],
+    });
     expect(s.statusLine.command).toBe('/opt/node/bin/node /opt/work/dist/bin.js hook statusline');
     // config usage.statusLine: false — the user's own line stays theirs.
     expect(claudeSessionSettings({ statusLine: false, invocation })).not.toHaveProperty('statusLine');
@@ -80,9 +98,9 @@ describe('work’s hooks ride with the Claudes work starts, never the user’s s
   it('allows only what work itself confines: a coordinator’s own children, a child’s report; never the grant or another session', async () => {
     const { claudeSessionSettings } = await import('../../../src/core/agents/claude/session-settings.js');
     const allow = (claudeSessionSettings({ statusLine: false }) as { permissions: { allow: string[] } }).permissions.allow;
-    expect(allow).toEqual(['Bash(work child:*)', 'Bash(work report:*)']);
-    for (const never of ['send', 'answer', 'start', 'stop', 'coordinate', 'pr'])
-      expect(allow.some((r) => r.startsWith(`Bash(work ${never}`))).toBe(false);
+    expect(allow).toEqual(['Bash(work child:*)', 'Bash(work report:*)', 'Bash(dirigent child:*)', 'Bash(dirigent report:*)']);
+    for (const never of ['send', 'answer', 'start', 'stop', 'coordinate', 'pr', 'plan'])
+      expect(allow.some((r) => r.startsWith(`Bash(work ${never}`) || r.startsWith(`Bash(dirigent ${never}`))).toBe(false);
   });
 
   it("the file has work's line when the limits' reading is on, or when work's own line is chosen", async () => {

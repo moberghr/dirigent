@@ -28,7 +28,7 @@ import {
  * notes you last saw (state.db `meta`).
  */
 
-export const RELEASES_REPO = 'moberghr/cli-work-tree-manager';
+export const RELEASES_REPO = 'moberghr/dirigent';
 const RELEASES_URL = `https://api.github.com/repos/${RELEASES_REPO}/releases?per_page=30`;
 const SEEN_KEY = 'ui:seen-version';
 
@@ -147,7 +147,7 @@ const defaultDeps = (): UpdatesDeps => ({
 });
 
 /**
- * One per work web: the release list (asked at most every few hours, or
+ * One per dirigent web: the release list (asked at most every few hours, or
  * when you ask), and the dashboard's view of updates from it, the desktop
  * app and what you've seen.
  */
@@ -213,6 +213,6 @@ export async function lookForUpdates(
   await updates.refresh();
   const w = updates.wire();
   if (w.checkError) run.fail(w.checkError);
-  else run.done(w.available ? `work ${w.available.version} is out (this is ${w.running})` : `up to date (${w.running})`);
+  else run.done(w.available ? `Dirigent ${w.available.version} is out (this is ${w.running})` : `up to date (${w.running})`);
   if (w.latest !== before) changed();
 }

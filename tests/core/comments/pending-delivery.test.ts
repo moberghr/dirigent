@@ -265,9 +265,9 @@ describe('formatPendingForPrompt', () => {
       side: 'general',
     });
     const out = formatPendingForPrompt(readPendingForSession('sid'));
-    expect(out).toContain('`work pr reply <thread id> "<reply>"`');
-    expect(out).toContain('`work pr post <thread id>…`');
-    expect(out).toContain('`work pr replies` lists every thread');
+    expect(out).toContain('`dirigent pr reply <thread id> "<reply>"`');
+    expect(out).toContain('`dirigent pr post <thread id>…`');
+    expect(out).toContain('`dirigent pr replies` lists every thread');
     for (const n of [1, 2, 3, 4, 5, 6]) expect(out).toContain(`[thread PRRT_${n}]`);
     expect(out).not.toContain('truncated');
   });
@@ -315,7 +315,7 @@ describe('claimForDelivery', () => {
   });
 
   it('racing processes never deliver the same comment twice', async () => {
-    // The real race: the `work hook` process and work web's PTY push both
+    // The real race: the `dirigent hook` process and dirigent web's PTY push both
     // claim for one session at the same moment.
     const mod = pathToFileURL(path.resolve(__dirname, '../../../src/core/comments/pending-delivery.ts')).href;
     const script = path.join(tmpDir, 'claim.mts');
@@ -337,4 +337,26 @@ describe('claimForDelivery', () => {
     expect(all.sort()).toEqual(Array.from({ length: 20 }, (_, i) => 'c' + i).sort());
     expect(new Set(all).size).toBe(all.length);
   }, 90_000);
+});
+
+describe('findSessionForCwd through a link (reported: `dirigent attach` under macOS /var answered "not inside a work session")', () => {
+  it.skipIf(process.platform === 'win32')(
+    'a session recorded by a path through a link is found from its real folder, and the other way',
+    () => {
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cwd-link-'));
+      try {
+        const real = path.join(base, 'real', 'feat-x');
+        fs.mkdirSync(path.join(real, 'src'), { recursive: true });
+        fs.symlinkSync(path.join(base, 'real'), path.join(base, 'via'));
+        const recorded = path.join(base, 'via', 'feat-x');
+        const s = { target: 'api', branch: 'feat/x', isGroup: false, paths: [recorded], createdAt: '', lastAccessedAt: '' };
+        expect(findSessionForCwd(fs.realpathSync.native(path.join(real, 'src')), [s])).toBe(s);
+        const t = { ...s, paths: [fs.realpathSync.native(real)] };
+        expect(findSessionForCwd(path.join(recorded, 'src'), [t])).toBe(t);
+        expect(findSessionForCwd(base, [s])).toBeNull();
+      } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
 });

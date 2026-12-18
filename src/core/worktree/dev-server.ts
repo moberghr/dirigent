@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { getConfigDir, type WorkConfig } from '../platform/config.js';
 import { shellEnv } from '../platform/shell-env.js';
 import { bootTime, isPidAlive, killTree, processName } from '../platform/process.js';
+import { elapsedMs } from '../platform/process-usage.js';
+import { programPath } from '../platform/program-path.js';
 import { json, withDb } from '../platform/db.js';
 import type { WorktreeSession } from '../sessions/session-types.js';
 import { sessionRepos } from '../sessions/session-repos.js';
@@ -24,7 +26,7 @@ import type { DevServerState } from '../api-types.js';
  * (like statusHooks); the worktree path is the spawn cwd, never part of
  * the command string. It runs in the background, its output in
  * ~/.work/dev/<session>.log, its pid in state.db (`dev_runs`) — so a
- * `work web` restart still knows it and can stop it.
+ * `dirigent web` restart still knows it and can stop it.
  */
 
 function devDir(): string {
@@ -57,8 +59,9 @@ function isRunRecord(x: unknown): x is RunRecord {
 /** The machine has rebooted since this run started, so its pid — if alive —
  *  belongs to someone else (Windows reuses pids quickly). Compares the boot
  *  time with the run's own start time, both on the wall clock, so a clock
- *  step of a few minutes doesn't turn a live run into "another boot". */
-function rebootedSince(r: RunRecord): boolean {
+ *  step of a few minutes doesn't turn a live run into "another boot".
+ *  Also for a setup script's run (repo-scripts.ts). */
+export function rebootedSince(r: Pick<RunRecord, 'startedAt'>): boolean {
   const started = Date.parse(r.startedAt);
   if (!Number.isFinite(started)) return true; // unknown start: don't trust it
   return bootTime() - started > REBOOT_SLACK_MS;
@@ -141,7 +144,7 @@ export function startDev(
   session: WorktreeSession,
   config: Pick<WorkConfig, 'repos' | 'groups' | 'devCommands'> | null,
 ): DevStartOutcome {
-  if (session.port === undefined) return { ok: false, status: 400, error: 'this worktree has no port — recreate it with work tree' };
+  if (session.port === undefined) return { ok: false, status: 400, error: 'this worktree has no port — recreate it with dirigent tree' };
   const cmd = devCommandFor(session, config);
   if (!cmd) return { ok: false, status: 400, error: 'no dev command — set devCommands in ~/.work/config.json' };
   if (!fs.existsSync(cmd.cwd)) return { ok: false, status: 400, error: `worktree is gone: ${cmd.cwd}` };
@@ -180,18 +183,49 @@ export function startDev(
   }
 }
 
-/** Stop this session's dev server (the whole process tree). `name` looks
- *  up a live pid's executable (injectable for tests). */
-export function stopDev(id: string, name: (pid: number) => string | null = processName): boolean {
+/** How long ago a process started (macOS, Linux: `ps -o etime=`), or null when it can't be read. */
+export function startedAgoMs(pid: number): number | null {
+  if (process.platform === 'win32') return null;
+  try {
+    const r = spawnSync(programPath('ps'), ['-o', 'etime=', '-p', String(pid)], { encoding: 'utf-8', timeout: 3000, windowsHide: true });
+    return elapsedMs(r.stdout ?? '');
+  } catch {
+    return null;
+  }
+}
+
+/** Two start times this close are one start: `ps` says seconds, and the record is written just after the spawn. */
+const SAME_START_MS = 5000;
+
+/**
+ * Is the process at the run's pid still the one work started? Its executable is the shell it recorded — or, on macOS
+ * and Linux, another one that started when the run did: `sh -c "node serve.cjs"` replaces itself with `node`
+ * (reported: Stop dev server forgot every run on macOS and killed nothing — 11 servers found left running). A pid
+ * reused by another program started later. An unreadable name proves nothing (the pid is alive and from this boot).
+ */
+export function sameRun(
+  run: Pick<RunRecord, 'image' | 'startedAt'>,
+  nameNow: string | null,
+  startedAgo: number | null,
+  now: number = Date.now(),
+): boolean {
+  if (!run.image || nameNow === null || nameNow.toLowerCase() === run.image.toLowerCase()) return true;
+  if (startedAgo === null) return false;
+  return Math.abs(now - startedAgo - Date.parse(run.startedAt)) <= SAME_START_MS;
+}
+
+/** Stop this session's dev server (the whole process tree). `name` and `startedAgo` look a live pid up (injectable for tests). */
+export function stopDev(
+  id: string,
+  name: (pid: number) => string | null = processName,
+  startedAgo: (pid: number) => number | null = startedAgoMs,
+): boolean {
   const run = readRun(id);
   if (!run) return false;
-  // Last check before killing a whole tree: the pid must still be the shell
-  // we started. A DIFFERENT program at that number means the dev server is
-  // long gone and the pid was reused — forget it, kill nothing. An
-  // unreadable name (tasklist/ps slow or missing) proves nothing: the pid
-  // is alive and from this boot, so go ahead.
-  const now = name(run.pid);
-  if (run.image && now !== null && now.toLowerCase() !== run.image.toLowerCase()) {
+  // Last check before killing a whole tree: the pid must still be the run we started. A DIFFERENT process at that
+  // number means the dev server is long gone and the pid was reused — forget it, kill nothing.
+  const nameNow = name(run.pid);
+  if (!sameRun(run, nameNow, nameNow === null || nameNow.toLowerCase() === (run.image ?? '').toLowerCase() ? null : startedAgo(run.pid))) {
     forgetRun(id);
     return false;
   }
@@ -213,12 +247,17 @@ export function stopDev(id: string, name: (pid: number) => string | null = proce
 
 /** The tail of the dev server's log. */
 export function devLogTail(id: string, maxBytes = 64 * 1024): string {
+  return fileTail(devLogFile(id), maxBytes);
+}
+
+/** The last `maxBytes` of a log file ('' when there is none), or of its first `end` bytes. Also a setup script's log
+ *  and one archive script's part of its log (repo-scripts.ts). */
+export function fileTail(file: string, maxBytes = 64 * 1024, end?: number): string {
   try {
-    const file = devLogFile(id);
-    const size = fs.statSync(file).size;
+    const size = Math.min(fs.statSync(file).size, end ?? Infinity);
     const fd = fs.openSync(file, 'r');
     try {
-      const len = Math.min(size, maxBytes);
+      const len = Math.max(0, Math.min(size, maxBytes));
       const buf = Buffer.alloc(len);
       fs.readSync(fd, buf, 0, len, size - len);
       return buf.toString('utf-8');

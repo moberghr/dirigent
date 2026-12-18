@@ -13,7 +13,7 @@ import { bestEffort } from '../platform/best-effort.js';
 
 /**
  * Bringing a session's branch up to date — the dashboard's Update from main /
- * Update from <parent> / Move onto main, and `work update` — one
+ * Update from <parent> / Move onto main, and `dirigent update` — one
  * implementation for both front-ends. Never while its Claude works or waits
  * on you (the files would move under it), asked again before each repo.
  */
@@ -31,6 +31,12 @@ function refuse(s: WorktreeSession): SessionUpdate | null {
   if (s.archivedAt) return { ok: false, status: 409, error: 'it is archived: restore it first' };
   const b = busy(s);
   return b ? { ok: false, status: 409, error: `Not now: its Claude is ${b} (the files would change under it).` } : null;
+}
+
+/** Why it can't be updated now (archived, or its Claude works or waits on you), or null: `dirigent update --pull / --rebase` too. */
+export function updateRefusal(s: WorktreeSession): string | null {
+  const no = refuse(s);
+  return no && !no.ok ? no.error : null;
 }
 
 /** From origin/<main>, or — stacked on a live session — from that session's branch. */
@@ -77,7 +83,7 @@ export async function moveOntoMain(s: WorktreeSession, run?: CommandRunner): Pro
 const recordBranches = (s: WorktreeSession) =>
   bestEffort(`record the branches of ${s.target}:${s.branch}`, () => recordCheckedOutBranches(s));
 
-/** Whichever it needs: onto main when its parent merged, else from its parent or main (`work update`). */
+/** Whichever it needs: onto main when its parent merged, else from its parent or main (`dirigent update`). */
 export async function updateSession(s: WorktreeSession, run?: CommandRunner): Promise<SessionUpdate> {
   const merged = sessionStacks(loadHistory(), loadConfig()).mergedParentOf.has(sessionIdFor(s));
   return merged ? moveOntoMain(s, run) : updateFromBase(s, run);

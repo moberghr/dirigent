@@ -5,7 +5,7 @@ import type { NotifyEvent, PresenceReport } from '../api/client.js';
 /**
  * Notification discipline, browser side.
  *
- * usePresence tells work web what this tab shows (session, visible,
+ * usePresence tells dirigent web what this tab shows (session, visible,
  * focused, may notify) on every change plus a heartbeat, so the server
  * notifies only when nobody is looking at that session — and routes it
  * here as a click-to-jump browser notification instead of a desktop toast
@@ -88,11 +88,20 @@ export function usePresence(sessionId: string | null): void {
 }
 
 /**
+ * Whether a server `notify` event is news to this tab: not when this tab is the one the user is looking at, on that
+ * session (the server already checked, but focus may have moved since). The one rule for the notification and the
+ * cue's sound (state/cue-sound.ts) alike; the server's presence routing decided the rest (snoozed, the session you
+ * look at in a focused tab: no event at all).
+ */
+export function notifyWanted(ev: Pick<NotifyEvent, 'sessionId'>, currentSessionId: string | null, isLooking: boolean = looking()): boolean {
+  return !(isLooking && currentSessionId === ev.sessionId);
+}
+
+/**
  * Show a server `notify` event as a browser notification; clicking it
- * focuses the dashboard on that session. Skipped when this tab is the one
- * the user is looking at, on that session (the server already checked, but
- * focus may have moved since). Tagged per session so several open tabs
- * collapse into one notification.
+ * focuses the dashboard on that session. Skipped when this tab doesn't want it
+ * (`notifyWanted`). Tagged per session so several open tabs collapse into one
+ * notification.
  */
 export function showNotify(
   ev: NotifyEvent,
@@ -100,7 +109,7 @@ export function showNotify(
   open: (sessionId: string, kind: NotifyEvent['kind']) => void,
 ): Notification | null {
   if (!canNotify()) return null;
-  if (looking() && currentSessionId === ev.sessionId) return null;
+  if (!notifyWanted(ev, currentSessionId)) return null;
   const n = new Notification(ev.title, { body: ev.body ?? '', tag: `work-${ev.sessionId}` });
   n.onclick = () => {
     window.focus();

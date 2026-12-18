@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { checkAnswerScreen, type AnswerOutcome, type AnswerSpec } from '../../../src/core/pty/answer-keys.js';
+import { agentById } from '../../../src/core/agents/index.js';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -12,7 +14,7 @@ vi.mock('../../../src/core/status/status-hooks.js', () => ({ runStatusHooks: (..
 import { mountStatusRoutes } from '../../../src/server/routes/status-routes.js';
 import { saveHistory, type WorktreeSession } from '../../../src/core/sessions/history.js';
 import { sessionIdFor } from '../../../src/core/sessions/web-state.js';
-import { readStatus, recordStatusEvent } from '../../../src/core/status/session-status.js';
+import { markReported, readStatus, recordStatusEvent } from '../../../src/core/status/session-status.js';
 import { createPresence, devPresence, PRESENCE_TTL_MS, type Presence } from '../../../src/server/presence.js';
 import { createSeenStores } from '../../../src/core/pr/pr-watch-store.js';
 import { stageSeenKey } from '../../../src/core/sessions/session-wire.js';
@@ -70,6 +72,20 @@ afterEach(() => {
 const post = (url: string, body: unknown = {}) =>
   app.request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
+/** The host's answer, as it does it (answer-keys.ts): Claude's check on this screen, then the keys; no screen: not in the host. */
+function fakePty(screen: () => string | null, type: (d: string) => void) {
+  return {
+    answer: async (_id: string, spec: AnswerSpec): Promise<AnswerOutcome> => {
+      const now = screen();
+      if (now === null) return { answered: false, why: 'gone' };
+      const check = checkAnswerScreen(agentById('claude').input, now, spec);
+      if (!check.answered) return check;
+      spec.keys.forEach(type);
+      return { answered: true };
+    },
+  };
+}
+
 describe('status routes', () => {
   it('broadcasts before anything else, and does its bookkeeping after replying', async () => {
     const order: string[] = [];
@@ -85,6 +101,26 @@ describe('status routes', () => {
     expect(order).toEqual(['sessions-changed']); // replied: bookkeeping not yet
     await new Promise((r) => setImmediate(r));
     expect(order).toEqual(['sessions-changed', 'bookkeeping']);
+  });
+
+  it("asked for: a child's turn that ended after it reported to its coordinator is not notified; your own hooks still run", async () => {
+    const id = sessionIdFor(session);
+    await recordStatusEvent(id, { kind: 'prompt', prompt: 'your part' });
+    await markReported(id);
+    await recordStatusEvent(id, { kind: 'stop', lastMessage: 'Reported.' });
+    await post('/api/status-changed', { cwd: wt });
+    expect(notifyDesktop).not.toHaveBeenCalled();
+    expect(events).not.toContain('notify');
+    expect(runStatusHooks).toHaveBeenCalledWith('idle', wt, 'api · feat/x', expect.anything());
+  });
+
+  it('review: a turn you interrupted (it ends seen, nothing reported) is still notified as before', async () => {
+    const id = sessionIdFor(session);
+    await recordStatusEvent(id, { kind: 'prompt', prompt: 'go' });
+    await recordStatusEvent(id, { kind: 'notification', type: 'idle_prompt', message: 'waiting' });
+    expect(readStatus(id)).toMatchObject({ state: 'idle', seen: true });
+    await post('/api/status-changed', { cwd: wt });
+    expect(events).toContain('notify');
   });
 
   it('a session snoozed for a while is not notified about; one snoozed until it changes is (this is the change)', async () => {
@@ -274,7 +310,10 @@ describe('POST /api/sessions/:id/answer', () => {
     mountStatusRoutes(answerApp, {
       broadcast: (e) => events.push(e),
       presence,
-      pty: { screen: async () => screen, write: async (_id, d) => (typed.push(d), true) },
+      pty: fakePty(
+        () => screen,
+        (d) => typed.push(d),
+      ),
     });
     await recordStatusEvent(id, { kind: 'prompt', prompt: 'add the export' });
     await recordStatusEvent(id, { kind: 'notification', message: 'Claude needs your permission to use Bash', request: bash });
@@ -318,6 +357,25 @@ describe('POST /api/sessions/:id/answer', () => {
     expect(readStatus(id)?.state).toBe('needs_input');
   });
 
+  it('the PTY host refuses while you type in its terminal, or Dirigent types; an old host with the terminal open: answer it there', async () => {
+    for (const [why, words] of [
+      ['typing', /You are typing in its terminal/],
+      ['dirigent', /Dirigent is typing into its terminal/],
+      ['old-host', /pty-host --restart/],
+    ] as const) {
+      const app3 = new Hono();
+      mountStatusRoutes(app3, { broadcast: () => {}, presence, pty: { answer: async () => ({ answered: false, why }) } });
+      const res = await app3.request(`/api/sessions/${encodeURIComponent(id)}/answer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answer: 'allow', request: bash }),
+      });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toMatch(words);
+    }
+    expect(readStatus(id)?.state).toBe('needs_input');
+  });
+
   it('refuses a stale click: a different request, or one already answered', async () => {
     const other = await answer({ answer: 'allow', request: { tool: 'Bash', detail: 'rm -rf /' } });
     expect(other.status).toBe(409);
@@ -343,7 +401,7 @@ describe('POST /api/sessions/:id/answer', () => {
   });
 });
 
-describe("the dev server's presence (work web --dev): the real work web, which alone notifies, hears where you look", () => {
+describe("the dev server's presence (dirigent web --dev): the real dirigent web, which alone notifies, hears where you look", () => {
   it('each report is also handed on, as it came', async () => {
     const forwarded: unknown[] = [];
     const app = new Hono();
@@ -365,5 +423,74 @@ describe("the dev server's presence (work web --dev): the real work web, which a
       focused: true,
       canNotify: false,
     });
+  });
+});
+
+describe('POST /api/sessions/:id/answer — a question menu', () => {
+  const colour = { question: 'Pick a colour', multiSelect: false, options: [{ label: 'Red' }, { label: 'Green' }, { label: 'Blue' }] };
+  const MENU = [
+    'Pick a colour',
+    '❯ 1. Red',
+    '  2. Green',
+    '  3. Blue',
+    '  4. Type something.',
+    'Enter to select · ↑/↓ to navigate · Esc to cancel',
+  ].join('\n');
+  let screen: string | null;
+  let typed: string[];
+  let app2: Hono;
+  let id: string;
+
+  beforeEach(async () => {
+    id = sessionIdFor(session);
+    screen = MENU;
+    typed = [];
+    app2 = new Hono();
+    mountStatusRoutes(app2, {
+      broadcast: (e) => events.push(e),
+      presence,
+      pty: fakePty(
+        () => screen,
+        (d) => typed.push(d),
+      ),
+    });
+    await recordStatusEvent(id, { kind: 'prompt', prompt: 'ask me' });
+    await recordStatusEvent(id, { kind: 'notification', type: 'question', questions: [colour] });
+  });
+  const answer = (body: unknown) =>
+    app2.request(`/api/sessions/${id}/answer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+  it('an option: its number typed, the session working again; your words after "Type something"', async () => {
+    expect((await answer({ answers: [{ option: 2 }], questions: [colour] })).status).toBe(200);
+    expect(typed).toEqual(['2']);
+    expect(readStatus(id)).toMatchObject({ state: 'working', seen: true });
+    await recordStatusEvent(id, { kind: 'notification', type: 'question', questions: [colour] });
+    typed = [];
+    expect((await answer({ answers: [{ text: 'Purple' }], questions: [colour] })).status).toBe(200);
+    expect(typed).toEqual(['4', 'Purple', '\r']);
+  });
+
+  it('types nothing unless the screen shows that very menu, nor for a question that changed or an answer that does not fit', async () => {
+    const refused = async (body: unknown, status: number, why: RegExp) => {
+      const res = await answer(body);
+      expect(res.status).toBe(status);
+      expect(((await res.json()) as { error: string }).error).toMatch(why);
+    };
+    const ok = { answers: [{ option: 1 }], questions: [colour] };
+    screen = '❯ ';
+    await refused(ok, 409, /no longer on screen/);
+    screen = MENU.replace('Pick a colour', 'Pick a shape');
+    await refused(ok, 409, /another question/);
+    screen = null;
+    await refused(ok, 409, /not running in the PTY host/);
+    screen = MENU;
+    await refused({ answers: [{ option: 1 }], questions: [{ ...colour, question: 'Other' }] }, 409, /changed since you saw it/);
+    await refused({ answers: [{ option: 9 }], questions: [colour] }, 400, /options 1 to 3/);
+    expect(typed).toEqual([]);
+    expect(readStatus(id)?.state).toBe('needs_input');
   });
 });

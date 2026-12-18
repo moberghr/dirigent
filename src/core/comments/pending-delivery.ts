@@ -1,5 +1,5 @@
 /**
- * Bridge between `work web` review comments and any live Claude session
+ * Bridge between `dirigent web` review comments and any live Claude session
  * running in the same worktree. Storage (state.db, see db.ts):
  *
  *   comments            the comment stores (comment-file-store.ts)
@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadHistory, type WorktreeSession } from '../sessions/history.js';
 import { sessionIdFor } from '../sessions/session-id.js';
+import { sessionRoots } from '../sessions/session-repos.js';
 import { getCommentFileStore, readStoreComments, readStoresComments } from './comment-file-store.js';
 import { scopeHashFor } from '../diff/repo-spec.js';
 import { tx, withDb, type Db } from '../platform/db.js';
@@ -58,15 +59,48 @@ function owns(candidate: WorktreeSession, current: WorktreeSession, root: string
 }
 
 export function findSessionForCwd(cwd: string, sessions: WorktreeSession[] = loadHistory()): WorktreeSession | null {
-  const here = normalize(cwd);
+  // As written first (this runs on every hook); then by real paths, links followed on both sides: a session recorded
+  // through a link isn't found from its real folder otherwise (reported: `dirigent attach` in a worktree under macOS's
+  // /var — really /private/var, which the process's cwd says — answered "not inside a work session").
+  return sessionAt(cwd, sessions, (p) => p) ?? sessionAt(cwd, sessions, realOrSame);
+}
+
+/** A path with its links followed; as it is when it can't be (gone, unreadable). */
+function realOrSame(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return p;
+  }
+}
+
+/**
+ * An absolute path with its links followed as far as it exists: its deepest existing ancestor's real path, with the
+ * part not made yet appended as given (a file about to be written). As given, resolved, when nothing of it exists.
+ * The edit gate compares a tool call's path in this form too (plan-gate.ts), as `findSessionForCwd` compares cwds.
+ */
+export function realThroughExisting(p: string): string {
+  const resolved = path.resolve(p);
+  const tail: string[] = [];
+  for (let dir = resolved; ;) {
+    const real = realOrSame(dir);
+    if (real !== dir || fs.existsSync(dir)) return tail.length ? path.join(real, ...tail.reverse()) : real;
+    const parent = path.dirname(dir);
+    if (parent === dir) return resolved;
+    tail.push(path.basename(dir));
+    dir = parent;
+  }
+}
+
+function sessionAt(cwd: string, sessions: WorktreeSession[], as: (p: string) => string): WorktreeSession | null {
+  const here = normalize(as(cwd));
   // Deepest root containing cwd wins, so nested worktrees disambiguate. A
   // group's roots include the group root (the sub-repos' parent) — that's
-  // where `work tree` launches Claude for a group, so hooks fire from there.
+  // where `dirigent tree` launches Claude for a group, so hooks fire from there.
   let best: { session: WorktreeSession; root: string; len: number } | null = null;
   for (const s of sessions) {
-    const roots = s.isGroup && s.paths[0] ? [...s.paths, path.dirname(s.paths[0])] : s.paths;
-    for (const root of roots) {
-      const r = normalize(root);
+    for (const root of sessionRoots(s)) {
+      const r = normalize(as(root));
       if (!(here === r || here.startsWith(r + '/'))) continue;
       if (!best || r.length > best.len || (r.length === best.len && owns(s, best.session, root))) {
         best = { session: s, root, len: r.length };
@@ -80,9 +114,9 @@ export function findSessionForCwd(cwd: string, sessions: WorktreeSession[] = loa
   // if it were the parent. Any `.git` between cwd and the matched root —
   // other than the session's own repos — marks a different checkout.
   // (Plain fs checks: this runs on every hook.)
-  const own = new Set(best.session.paths.map(normalize));
-  const top = normalize(best.root);
-  for (let dir = path.resolve(cwd); normalize(dir) !== top && normalize(dir).startsWith(top + '/'); dir = path.dirname(dir)) {
+  const own = new Set(best.session.paths.map((p) => normalize(as(p))));
+  const top = normalize(as(best.root));
+  for (let dir = path.resolve(as(cwd)); normalize(dir) !== top && normalize(dir).startsWith(top + '/'); dir = path.dirname(dir)) {
     if (!own.has(normalize(dir)) && fs.existsSync(path.join(dir, '.git'))) return null;
     if (path.dirname(dir) === dir) break;
   }
@@ -105,7 +139,7 @@ function isPendingFor(delivered: Set<string>) {
  * transcript.
  */
 export const NOTE_NUDGE =
-  'work has new notes for you (review feedback, CI results or comments); they are attached to this message. Work through them now.';
+  'Dirigent has new notes for you (review feedback, CI results or comments); they are attached to this message. Work through them now.';
 
 export function readPendingForSession(sessionId: string): Comment[] {
   const delivered = withDb((d) => deliveredIds(d, sessionId));
@@ -115,7 +149,7 @@ export function readPendingForSession(sessionId: string): Comment[] {
 /** Comment-store ids for every `wd` scope that could cover this worktree.
  *  A scope is keyed by `sha1` of its sorted repo roots (see
  *  `repo-spec.scopeHashFor`), so from a session's paths we can rebuild the
- *  exact ids without consulting `work web`'s in-memory scope registry:
+ *  exact ids without consulting `dirigent web`'s in-memory scope registry:
  *    - the whole-set hash → a group `wd` opened at the group root, or the
  *      single-repo `wd` (one path);
  *    - each individual path's hash → a `wd` opened inside one sub-repo of a
@@ -237,7 +271,7 @@ const MAX_TOTAL_BYTES = 4 * MAX_NOTE_BYTES;
 /**
  * Format pending comments as a system-reminder block suitable for stdout.
  * Returns empty string when there's nothing pending — the caller (the
- * `work hook` CLI) just exits silently in that case.
+ * `dirigent hook` CLI) just exits silently in that case.
  *
  * Truncates pathologically long bodies and caps the overall payload so
  * one runaway comment can't displace the rest of Claude's context.
@@ -253,13 +287,13 @@ export function formatPendingForPrompt(pending: Comment[]): string {
 
   const lines: string[] = [];
   lines.push('<system-reminder>');
-  lines.push(`New review comments from \`work web\` (${pending.length} item${pending.length === 1 ? '' : 's'}):`);
+  lines.push(`New review comments from \`dirigent web\` (${pending.length} item${pending.length === 1 ? '' : 's'}):`);
   lines.push('');
 
   if (general.length > 0) {
     lines.push('## General notes');
     for (const c of general) {
-      // General notes (this is where `work broadcast` lands) may be multi-line
+      // General notes (this is where `dirigent broadcast` lands) may be multi-line
       // prompts — deliver the whole body, not just line 1. Only the byte cap
       // applies. Inline/reply comments still use the one-line `formatBody`.
       lines.push(formatFullBody('-', c));
@@ -294,7 +328,7 @@ export function formatPendingForPrompt(pending: Comment[]): string {
   return (
     trimmed +
     '\n\n(…review payload truncated for context-window safety; ' +
-    `${pending.length} comment(s) total — open work web for the full list.)\n` +
+    `${pending.length} comment(s) total — open dirigent web for the full list.)\n` +
     '</system-reminder>'
   );
 }

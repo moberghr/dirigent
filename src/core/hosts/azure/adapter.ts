@@ -223,7 +223,7 @@ export const azure: GitHost = {
     ],
     missing:
       'Optional: install the Azure CLI and its azure-devops extension (az extension add --name azure-devops) to see the pull requests of your Azure DevOps repos.',
-    failing: 'Optional: run `az login` so work can see your Azure DevOps pull requests.',
+    failing: 'Optional: run `az login` so Dirigent can see your Azure DevOps pull requests.',
   },
   matches: onAzure,
   repoId: azureRepoId,
@@ -455,6 +455,19 @@ export const azure: GitHost = {
         };
     }
     return { ok: true, url: prWebUrl(r, number) };
+  },
+
+  // A conversation comment: a new thread with no file (what Azure DevOps shows in the PR's Overview), active.
+  async comment(run, cwd, number, body) {
+    const r = repoAt(cwd);
+    if (!r) return { ok: false, error: "this repo's origin isn't an Azure DevOps one" };
+    const made = await invoke<{ id?: unknown }>(run, cwd, r, 'pullRequestThreads', { pullRequestId: number }, 'POST', {
+      comments: [{ parentCommentId: 0, content: body, commentType: 1 }],
+      status: 'active',
+    });
+    if (!made.ok) return { ok: false, error: made.error, ...(made.uncertain ? { inDoubt: true as const } : {}) };
+    const id = made.value?.id;
+    return { ok: true, url: typeof id === 'number' ? `${prWebUrl(r, number)}?discussionId=${id}` : prWebUrl(r, number) };
   },
 
   // Read only: the PR's threads and its reviewers' votes (two GETs through `az devops invoke`).

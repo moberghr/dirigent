@@ -46,7 +46,7 @@ function realNorm(p: string): string {
 /**
  * Resolve what scope to diff based on cwd. Handles single-repo worktrees,
  * group worktrees (cwd at group root or anywhere inside a sub-repo), and
- * "random" git repos not managed by `work`.
+ * "random" git repos not managed by `dirigent`.
  */
 export function resolveScope(cwd: string): DiffScope | null {
   const normCwd = normPath(cwd);
@@ -104,7 +104,7 @@ export function resolveScope(cwd: string): DiffScope | null {
     }
   }
 
-  // 3. Fall back to git rev-parse for repos not managed by `work`.
+  // 3. Fall back to git rev-parse for repos not managed by `dirigent`.
   if (!toplevel) return null;
   return {
     isGroup: false,
@@ -269,7 +269,7 @@ export function resolveBase(scope: DiffScope, argv: { base?: string; branch?: bo
  *
  * `perRepoBase` (keyed by repo root) overrides `base` for individual repos —
  * used by group worktrees forked with different bases per repo
- * (`work tree --base backend=dev --base frontend=feat/x`). A repo without an
+ * (`dirigent tree --base backend=dev --base frontend=feat/x`). A repo without an
  * override falls back to the shared `base`.
  */
 export function buildRepoSpecs(scope: DiffScope, base: string, perRepoBase?: Record<string, string>): RepoSpec[] {
@@ -300,7 +300,7 @@ export interface ResolvedRepoDiff {
  *
  * For `base === 'uncommitted'` this is trivially `HEAD`. For
  * `base === 'branch'` it prefers an explicit `sessionBaseBranch` (the
- * value the user recorded with `work tree --base`), falling back to
+ * value the user recorded with `dirigent tree --base`), falling back to
  * `findAnyParentBranch` (so the toggle stays available even when the
  * branch has no commits past parent yet — diff just renders empty).
  */
@@ -328,8 +328,23 @@ function* repoDiffSteps(base: 'uncommitted' | 'branch', sessionBaseBranch?: stri
   // even when it's HEAD — yielding a useless 0-commit "since branch" diff.
   // Fall back to it only so the toggle still resolves to *something*.
   // A recorded base wins, at its freshest; one that's gone (merged and deleted) leaves it to detection.
+  // A recorded base the branch has moved past yields to the mainline: when the mainline's merge-base is a
+  // descendant of the recorded one, the branch took in a mainline that already holds everything it shares
+  // with the recorded base (that base's work reached main; its origin copy deleted, the local one stale).
+  // Reported: feat/more-ui made from kb-answer-quality, whose work then reached main; Since branch kept diffing
+  // from the old fork point, 713 of main's commits too — 2,482 files for a 77-file change.
   const recorded = sessionBaseBranch ? yield* recordedBase(sessionBaseBranch) : null;
-  if (recorded) return { resolvedBase: recorded.ref, diffArg: recorded.mb };
+  if (recorded) {
+    const mainline = yield* findParent(true);
+    if (mainline) {
+      const mb = yield ['merge-base', mainline, 'HEAD'];
+      if (mb.exitCode === 0 && mb.stdout && mb.stdout !== recorded.mb) {
+        const behind = yield ['merge-base', '--is-ancestor', recorded.mb, mb.stdout];
+        if (behind.exitCode === 0) return { resolvedBase: mainline, diffArg: mb.stdout };
+      }
+    }
+    return { resolvedBase: recorded.ref, diffArg: recorded.mb };
+  }
   const parent = (yield* findParent(true)) ?? (yield* findParent(false));
   if (!parent) return { resolvedBase: 'HEAD', diffArg: 'HEAD' };
   let diffArg = 'HEAD';

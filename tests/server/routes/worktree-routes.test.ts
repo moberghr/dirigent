@@ -27,7 +27,16 @@ import { loadConfig, saveConfig, type WorkConfig } from '../../../src/core/platf
 import { loadHistory, upsertSession } from '../../../src/core/sessions/history.js';
 import { createSingleWorktree } from '../../../src/core/worktree/worktree.js';
 import { sessionIdFor } from '../../../src/core/sessions/web-state.js';
-import { childBrief, MAX_CHILDREN, parentOf, setCoordinator, setParent } from '../../../src/core/sessions/session-children.js';
+import { startAgentsAfterSetup } from '../../../src/core/sessions/session-start.js';
+import { isSettingUp } from '../../../src/core/worktree/repo-scripts.js';
+import {
+  childBrief,
+  coordinatorSince,
+  MAX_CHILDREN,
+  parentOf,
+  setCoordinator,
+  setParent,
+} from '../../../src/core/sessions/session-children.js';
 
 let tmpHome: string;
 let repoDir: string;
@@ -105,7 +114,38 @@ describe('POST /api/worktrees with a first prompt', () => {
     expect(ensurePty).toHaveBeenCalledWith(newId(), { initialPrompt: 'Work on ABC-1: export' });
   });
 
-  it('no branch: the repo’s own checkout, on the branch it has (as `work tree <repo>`), started with the prompt', async () => {
+  it('images pasted with the prompt: kept, then handed to the host as files, in order, to paste before the prompt', async () => {
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const keep = async () => {
+      const r = await app.request('/api/pasted-images', { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png });
+      expect(r.status).toBe(200);
+      return ((await r.json()) as { id: string }).id;
+    };
+    const [a, b] = [await keep(), await keep()];
+    const res = await create(app, { target: 'repo', branch: 'feat/new', prompt: '[Image #1] [Image #2] fix these', images: [a, b] });
+    expect(res.status).toBe(200);
+    const files = (ensurePty.mock.calls[0] as unknown as [string, { pasteImages: string[] }])[1].pasteImages;
+    expect(files.map((f) => path.basename(f))).toEqual([`${a}.png`, `${b}.png`]);
+    expect(ensurePty).toHaveBeenCalledWith(newId(), { initialPrompt: '[Image #1] [Image #2] fix these', pasteImages: files });
+    expect(files.every((f) => fs.existsSync(f))).toBe(true); // the host removes them once pasted
+  });
+
+  it('a pasted image that is gone refuses before anything is made; what is not an image is refused when kept', async () => {
+    const gone = await create(app, { target: 'repo', branch: 'feat/new', prompt: 'x', images: ['00000000-0000-4000-8000-000000000001'] });
+    expect(gone.status).toBe(400);
+    expect(ensurePty).not.toHaveBeenCalled();
+    const notImage = await app.request('/api/pasted-images', { method: 'POST', body: 'hello' });
+    expect(notImage.status).toBe(400);
+  });
+
+  it('a kept image can be taken back (DELETE)', async () => {
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const { id } = (await (await app.request('/api/pasted-images', { method: 'POST', body: png })).json()) as { id: string };
+    expect((await app.request(`/api/pasted-images/${id}`, { method: 'DELETE' })).status).toBe(200);
+    expect((await create(app, { target: 'repo', branch: 'feat/new', prompt: 'x', images: [id] })).status).toBe(400);
+  });
+
+  it('no branch: the repo’s own checkout, on the branch it has (as `dirigent tree <repo>`), started with the prompt', async () => {
     const res = await create(app, { target: 'repo', branch: '', prompt: 'look around', name: 'Main checkout' });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { sessionId: string; paths: string[]; started?: string };
@@ -192,6 +232,37 @@ describe('POST /api/worktrees with a first prompt', () => {
     expect(loadHistory().find((s) => s.branch === 'feat/bad')).toBeUndefined();
   });
 
+  it("while the new worktree's setup script runs: answered at once (after-setup), and its agent starts with the prompt when the script ends, told what failed (SC5)", async () => {
+    // A setup script that runs until the test lets it go, then fails.
+    const release = path.join(tmpHome, 'release-setup');
+    const probe = path.join(tmpHome, 'wait.cjs');
+    fs.writeFileSync(
+      probe,
+      `const fs = require('fs'); const [file, code] = process.argv.slice(2);
+setInterval(() => { if (fs.existsSync(file)) process.exit(Number(code)); }, 20);
+setTimeout(() => process.exit(9), 30000);`,
+    );
+    saveConfig({ ...(loadConfig() as WorkConfig), setupScripts: { repo: `"${process.execPath}" "${probe}" "${release}" 4` } });
+    const off = startAgentsAfterSetup(() => {});
+    try {
+      const res = await create(app, { target: 'repo', branch: 'feat/new', prompt: 'go' });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ sessionId: newId(), started: 'after-setup', setup: 'running' });
+      expect(isSettingUp(newId())).toBe(true); // the answer did not wait on it
+      expect(ensurePty).not.toHaveBeenCalled();
+
+      fs.writeFileSync(release, '');
+      await vi.waitFor(() => expect(ensurePty).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      const [id, spec] = ensurePty.mock.calls[0] as unknown as [string, { initialPrompt: string }];
+      expect(id).toBe(newId());
+      expect(spec.initialPrompt).toMatch(/^go\n\nNote from Dirigent: this worktree's setup script failed \(repo: exited with code 4\)/);
+    } finally {
+      fs.writeFileSync(release, '');
+      await vi.waitFor(() => expect(isSettingUp(newId())).toBe(false), { timeout: 10_000 });
+      off();
+    }
+  });
+
   it('a start that fails still reports the created worktree', async () => {
     const failing = new Hono();
     mountWorktreeRoutes(failing, {
@@ -208,7 +279,7 @@ describe('POST /api/worktrees with a first prompt', () => {
   });
 });
 
-describe('POST /api/worktrees for a coordinating session (work child spawn)', () => {
+describe('POST /api/worktrees for a coordinating session (dirigent child spawn)', () => {
   const create = (body: Record<string, unknown>) =>
     app.request('/api/worktrees', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const kidId = () => sessionIdFor({ target: 'repo', branch: 'feat/kid' });
@@ -220,7 +291,7 @@ describe('POST /api/worktrees for a coordinating session (work child spawn)', ()
   it('without the grant: refused, nothing made', async () => {
     const res = await create({ target: 'repo', branch: 'feat/kid', prompt: 'do it', parentId: sessionId() });
     expect(res.status).toBe(403);
-    expect(((await res.json()) as { error: string }).error).toContain('work coordinate --on');
+    expect(((await res.json()) as { error: string }).error).toContain('dirigent coordinate --on');
     expect(loadHistory().some((s) => s.branch === 'feat/kid')).toBe(false);
   });
 
@@ -231,7 +302,7 @@ describe('POST /api/worktrees for a coordinating session (work child spawn)', ()
     expect(parentOf(kidId())?.parentId).toBe(sessionId());
     const first = (ensurePty.mock.calls.at(-1) as unknown as [string, { initialPrompt: string }])[1].initialPrompt;
     expect(first).toBe(childBrief('repo · feat/x', 'Add the export'));
-    expect(first).toContain('work report');
+    expect(first).toContain('dirigent report');
   });
 
   it('never takes over a session that exists, and needs a branch and a task', async () => {
@@ -269,13 +340,35 @@ describe('POST /api/worktrees for a coordinating session (work child spawn)', ()
     expect(both.map((r) => r.status).sort()).toEqual([200, 403]);
   });
 
+  it("asked for: with the setting, a repo's own checkout coordinates without the grant; one taken back (--off) doesn't", async () => {
+    const own = sessionIdFor({ target: 'repo', branch: 'main' });
+    await upsertSession('repo', false, 'main', [repoDir]);
+    saveConfig({ ...loadConfig()!, coordinateOwnCheckout: true });
+    const res = await create({ target: 'repo', branch: 'feat/kid', prompt: 'x', parentId: own });
+    expect(res.status).toBe(200);
+    // Not a worktree: the setting doesn't cover it.
+    expect((await create({ target: 'repo', branch: 'feat/kid2', prompt: 'x', parentId: sessionId() })).status).toBe(403);
+    setCoordinator(own, false);
+    expect((await create({ target: 'repo', branch: 'feat/kid3', prompt: 'x', parentId: own })).status).toBe(403);
+  });
+
+  it("asked for: the New session dialog's Coordinate is the grant, given before its agent starts; never for a child", async () => {
+    const res = await create({ target: 'repo', branch: 'feat/boss', prompt: 'split it', coordinate: true });
+    expect(res.status).toBe(200);
+    expect(coordinatorSince(sessionIdFor({ target: 'repo', branch: 'feat/boss' }))).not.toBeNull();
+    setCoordinator(sessionId(), true);
+    const kid = await create({ target: 'repo', branch: 'feat/kid', prompt: 'x', parentId: sessionId(), coordinate: true });
+    expect(kid.status).toBe(400);
+    expect(coordinatorSince(kidId())).toBeNull();
+  });
+
   it('at most MAX_CHILDREN live children', async () => {
     setCoordinator(sessionId(), true);
     for (let i = 0; i < MAX_CHILDREN; i++) setParent(sessionIdFor({ target: 'repo', branch: `k${i}` }), sessionId());
     for (let i = 0; i < MAX_CHILDREN; i++) await upsertSession('repo', false, `k${i}`, [path.join(tmpHome, `k${i}`)]);
     const res = await create({ target: 'repo', branch: 'feat/kid', prompt: 'x', parentId: sessionId() });
     expect(res.status).toBe(403);
-    expect(((await res.json()) as { error: string }).error).toContain('work child finish');
+    expect(((await res.json()) as { error: string }).error).toContain('dirigent child finish');
   });
 });
 
@@ -335,6 +428,15 @@ describe('DELETE /api/sessions/:id/worktree', () => {
     expect(loadHistory()).toHaveLength(0);
   });
 
+  it('removes the worktree at the session’s folder when another branch is checked out in it now', async () => {
+    git(['switch', '-c', 'feat/later'], wtPath);
+    const r = await del({ force: true });
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({ ok: true, worktreeRemoved: true });
+    expect(fs.existsSync(wtPath)).toBe(false);
+    expect(loadHistory()).toHaveLength(0);
+  });
+
   it('sessionOnly forgets the session but leaves the worktree on disk', async () => {
     const r = await del({ sessionOnly: true });
     expect(r.status).toBe(200);
@@ -349,6 +451,99 @@ describe('DELETE /api/sessions/:id/worktree', () => {
     expect(r.status).toBe(200);
     expect(r.json).toEqual({ ok: true, worktreeRemoved: false });
     expect(loadHistory()).toHaveLength(0);
+  });
+
+  describe('with an archive script (SC12)', () => {
+    /** A probe: `mark <file> <code>` appends its cwd and exits; `sleep <pidFile>` runs until stopped; `alive <file> <pid>`
+     *  appends whether that pid is still there; `linger <pidFile>` sleeps, and takes 1.2 s to exit on SIGTERM. */
+    const PROBE = `const fs = require('fs'); const [mode, file, code] = process.argv.slice(2);
+if (mode === 'mark') { fs.appendFileSync(file, process.cwd() + '\\n'); process.exit(Number(code)); }
+if (mode === 'alive') { let a = 'gone'; try { process.kill(Number(code), 0); a = 'alive'; } catch {} fs.appendFileSync(file, a + '\\n'); process.exit(0); }
+if (mode === 'linger') process.on('SIGTERM', () => setTimeout(() => process.exit(0), 1200));
+fs.writeFileSync(file, String(process.pid)); setInterval(() => {}, 1000); setTimeout(() => process.exit(9), 30000);`;
+    let marker: string;
+    let probe: string;
+    const pids: number[] = [];
+    beforeEach(() => {
+      marker = path.join(tmpHome, 'archive-ran.txt');
+      probe = path.join(tmpHome, 'probe.cjs');
+      fs.writeFileSync(probe, PROBE);
+      saveConfig({ ...loadConfig()!, archiveScripts: { repo: `"${process.execPath}" "${probe}" mark "${marker}" 5` } });
+    });
+    afterEach(async () => {
+      const { killTree } = await import('../../functional/fixtures/processes.js');
+      for (const p of pids.splice(0)) killTree(p);
+    });
+    const ranIn = () => (fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').trim().split('\n') : []);
+
+    it('runs once, in the worktree, before it goes; a failure is a warning in the answer and the delete goes on', async () => {
+      const where = fs.realpathSync(wtPath);
+      const r = await del({});
+      expect(r.status).toBe(200);
+      expect(r.json).toMatchObject({ ok: true, worktreeRemoved: true });
+      // The session's log goes with it: the warning carries the end of the script's part of it, not its path.
+      expect((r.json.warnings as string[])[0]).toMatch(
+        /^The archive script of repo exited with code 5\. Its last output:\n==> repo: exit 5 \(\d+s\)$/,
+      );
+      expect(ranIn()).toEqual([where]);
+      expect(fs.existsSync(wtPath)).toBe(false);
+      expect(loadHistory()).toHaveLength(0);
+    });
+
+    it('none when the folder stays: forgetting the session only, or a delete refused for uncommitted work', async () => {
+      fs.writeFileSync(path.join(wtPath, 'wip.txt'), 'dirty\n');
+      expect((await del({})).status).toBe(409);
+      expect((await del({ sessionOnly: true })).status).toBe(200);
+      expect(ranIn()).toEqual([]);
+      expect(fs.existsSync(wtPath)).toBe(true);
+    });
+
+    it('a setup script still running is stopped first, and the agent start that waited on it is dropped', async () => {
+      const { runSetup, setPendingStart, setSetupStarter } = await import('../../../src/core/worktree/repo-scripts.js');
+      const pidFile = path.join(tmpHome, 'setup.pid');
+      const config = { ...loadConfig()!, setupScripts: { repo: `"${process.execPath}" "${probe}" sleep "${pidFile}"` } };
+      saveConfig(config);
+      const starter = vi.fn();
+      setSetupStarter(starter);
+      try {
+        const done = runSetup(loadHistory()[0], config);
+        await vi.waitFor(() => expect(fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8') !== '').toBe(true), { timeout: 10_000 });
+        pids.push(Number(fs.readFileSync(pidFile, 'utf8')));
+        expect(isSettingUp(sessionId())).toBe(true);
+        expect(setPendingStart(sessionId(), { prompt: 'go' })).toBe(true);
+
+        expect((await del({})).status).toBe(200);
+        expect(isSettingUp(sessionId())).toBe(false);
+        expect((await done).state).toBe('failed');
+        expect(starter).not.toHaveBeenCalled();
+        expect(ranIn()).toHaveLength(1); // and the archive script, once
+      } finally {
+        setSetupStarter(null);
+      }
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'waits for that setup script to have exited before the archive script runs and the worktree goes',
+      async () => {
+        const { runSetup, setupState } = await import('../../../src/core/worktree/repo-scripts.js');
+        const pidFile = path.join(tmpHome, 'linger.pid');
+        const seen = path.join(tmpHome, 'setup-seen.txt');
+        const config = { ...loadConfig()!, setupScripts: { repo: `"${process.execPath}" "${probe}" linger "${pidFile}"` } };
+        saveConfig(config);
+        const done = runSetup(loadHistory()[0], config);
+        await vi.waitFor(() => expect(fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8') !== '').toBe(true), { timeout: 10_000 });
+        pids.push(Number(fs.readFileSync(pidFile, 'utf8')));
+        const setupPid = setupState(sessionId())!.pid!; // the script work started: 1.2 s to exit on SIGTERM
+        pids.push(setupPid);
+        // Its archive script says whether that setup script is still there when it runs.
+        saveConfig({ ...config, archiveScripts: { repo: `"${process.execPath}" "${probe}" alive "${seen}" ${setupPid}` } });
+        expect((await del({})).status).toBe(200);
+        expect(fs.readFileSync(seen, 'utf8').trim()).toBe('gone');
+        expect((await done).state).toBe('failed');
+        expect(fs.existsSync(wtPath)).toBe(false);
+      },
+      20_000,
+    );
   });
 
   it('opens the worktree in the configured editor — a .cmd shim on Windows — with the path as one argument', async () => {
@@ -501,19 +696,25 @@ describe('DELETE /api/sessions/:id/worktree', () => {
     expect(((await res.json()) as { error: string }).error).toMatch(/could not start/);
   });
 
-  it("Open in terminal answers that Windows Terminal didn't start, never ok, when it isn't there", async () => {
-    const empty = fs.mkdtempSync(path.join(tmpHome, 'no-wt-'));
+  it("Open in terminal answers that the terminal didn't start, never ok, when it isn't there", async () => {
+    saveConfig({ ...loadConfig()!, terminalApp: 'kitty' });
+    const empty = fs.mkdtempSync(path.join(tmpHome, 'no-term-'));
     const oldPath = process.env.PATH;
-    process.env.PATH = empty; // no wt.exe anywhere: nothing starts
+    process.env.PATH = empty; // no kitty anywhere: nothing starts
     try {
       const res = await app.request(`/api/sessions/${sessionId()}/open-terminal`, { method: 'POST' });
-      if (process.platform === 'win32') {
-        expect(res.status).toBe(500);
-        expect(((await res.json()) as { error: string }).error).toBe("Windows Terminal didn't start: wt.exe not found on PATH");
-      } else expect(res.status).toBe(501);
+      expect(res.status).toBe(500);
+      expect(((await res.json()) as { error: string }).error).toMatch(/^kitty didn't start: /);
     } finally {
       process.env.PATH = oldPath;
     }
+  });
+
+  it('Open in terminal names the terminals it knows when config names one it does not', async () => {
+    saveConfig({ ...loadConfig()!, terminalApp: 'definitely-not-a-terminal' });
+    const res = await app.request(`/api/sessions/${sessionId()}/open-terminal`, { method: 'POST' });
+    expect(res.status).toBe(500);
+    expect(((await res.json()) as { error: string }).error).toMatch(/doesn't know how to start definitely-not-a-terminal.*kitty/);
   });
 
   it('404s for an unknown session', async () => {

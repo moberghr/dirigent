@@ -1,12 +1,17 @@
-import path from 'node:path';
 import type { AgentAdapter } from '../agents/types.js';
-import { agentFor, agentSettings, assistantAgent, sessionToolFor } from '../agents/index.js';
+import { checkAnswerScreen, type AnswerOutcome, type AnswerSpec } from './answer-keys.js';
+import { agentFor, agentOf, agentSettings, assistantAgent, sessionToolFor, trustAgentFolder } from '../agents/index.js';
+import type { TypeRefusal } from './prompt-gate.js';
 import { statusFromOutput, type PtyOutput } from './output-status.js';
 import type { SessionAttention } from '../api-types.js';
 import type { HostBeat } from './host-health.js';
 import { PtyHostBusyError } from './pty-host-client.js';
-import { noClaudeBecause } from '../archive/archiving.js';
+import { noClaudeBecause, SETTING_UP } from '../archive/archiving.js';
+import { folderGoneReason, StartRefusedError } from './start-refused.js';
+import { sessionFolder, sessionFolderGone } from '../sessions/session-folder.js';
 import { findSession, sessionIdFor } from '../sessions/web-state.js';
+import { parentOf } from '../sessions/session-children.js';
+import { bestEffort } from '../platform/best-effort.js';
 import type { WorktreeSession } from '../sessions/history.js';
 import { hostStartLockPath, type SpawnSpec, type HostInfo, type PtyInfo } from './pty-host-protocol.js';
 import { dbPtySessions } from './pty-sessions-file.js';
@@ -19,12 +24,14 @@ import { logSwallowed, swallow } from '../platform/best-effort.js';
 import { ASSISTANT_ID, prepareAssistantDir } from '../agents/assistant.js';
 import { accountLoginId, accountOfLoginId } from './account-login-id.js';
 import { accountLoginSpec } from './account-login.js';
+import type { Grid } from './terminal-size.js';
+import { streamSignalFrom } from './stream-status.js';
 
 /**
- * `work web`'s view of the Claude PTYs. The PTYs themselves live in the
- * PTY host (`work pty-host`, see core/pty-host.ts), a separate long-lived
- * process — so restarting or rebuilding `work web` never kills an agent,
- * and a real terminal (`work attach`) can share the same session.
+ * `dirigent web`'s view of the Claude PTYs. The PTYs themselves live in the
+ * PTY host (`dirigent pty-host`, see core/pty-host.ts), a separate long-lived
+ * process — so restarting or rebuilding `dirigent web` never kills an agent,
+ * and a real terminal (`dirigent attach`) can share the same session.
  *
  * This module resolves a dashboard session to a spawn spec, asks the host
  * to spawn it on first attach, and keeps a small cache of which sessions
@@ -38,7 +45,7 @@ let client: PtyHostClient | null = null;
 let live = new Set<string>();
 /** The pids of those PTYs' processes (the Claudes the app runs). */
 let livePids = new Set<number>();
-/** Each live PTY's tool and last output (for output-status.ts). */
+/** Each live PTY's tool, last output and what it says about itself (for output-status.ts). */
 let outputs = new Map<string, PtyOutput & { pid: number }>();
 let refreshTimer: NodeJS.Timeout | null = null;
 /** The heartbeat (host-health.ts): each list request is one. */
@@ -50,17 +57,17 @@ export function hostBeat(): HostBeat {
 }
 const REFRESH_MS = 2000;
 
-/** Called by `work web` at startup with the resolved `work` binary path,
+/** Called by `dirigent web` at startup with the resolved `dirigent` binary path,
  *  which is what the host is spawned from. */
 export function configurePtyPool(opts: { workBin: string; startHost?: boolean }): void {
   workBin = opts.workBin;
-  // The dev server (`work web --dev`) uses the host that runs and never starts one: started
+  // The dev server (`dirigent web --dev`) uses the host that runs and never starts one: started
   // from a checkout's build, the long-lived host that owns every Claude would outlive it,
-  // and the installed work would become a client of the checkout's code.
+  // and the installed Dirigent would become a client of the checkout's code.
   mayStartHost = opts.startHost ?? true;
 }
 
-/** The `work` binary path, for routes that launch `work attach`. */
+/** The `dirigent` binary path, for routes that launch `dirigent attach`. */
 export function getWorkBin(): string {
   return workBin;
 }
@@ -74,7 +81,7 @@ async function getClient(spawnIfMissing: boolean): Promise<PtyHostClient | null>
   const info = spawnIfMissing && mayStartHost ? await ensureHost(workBin) : await findHost();
   if (!info && spawnIfMissing && !mayStartHost)
     throw new Error(
-      "No PTY host is running, and the dev server doesn't start one: start the installed work (its app or `work web`) first.",
+      "No PTY host is running, and the dev server doesn't start one: start the installed Dirigent (its app or `dirigent web`) first.",
     );
   if (!info) return null;
   client = new PtyHostClient(info);
@@ -103,8 +110,14 @@ async function refresh(): Promise<void> {
     beat.hostVersion = await c.workVersion();
     live = new Set(ptys.filter((p) => !p.exited).map((p) => p.id));
     livePids = new Set(ptys.filter((p) => !p.exited).map((p) => p.pid));
+    // The signal is the host's data (another build's, maybe): shape-checked, what doesn't fit dropped (stream-status.ts).
     outputs = new Map(
-      ptys.filter((p) => !p.exited).map((p) => [p.id, { tool: p.tool, lastOutputAt: p.lastOutputAt, startedAt: p.startedAt, pid: p.pid }]),
+      ptys
+        .filter((p) => !p.exited)
+        .map((p) => {
+          const signal = streamSignalFrom(p.signal);
+          return [p.id, { tool: p.tool, lastOutputAt: p.lastOutputAt, startedAt: p.startedAt, pid: p.pid, ...(signal ? { signal } : {}) }];
+        }),
     );
   } catch (err) {
     // Host went away (or was restarted on a new port) — rediscover next tick.
@@ -125,10 +138,10 @@ function startRefresh(): void {
   refreshTimer.unref?.();
 }
 
-/** Connect to an already-running host at `work web` startup so badges for
+/** Connect to an already-running host at `dirigent web` startup so badges for
  *  PTYs that survived a web restart show immediately. Never spawns. */
 /** Re-read the host's PTY list now (the periodic refresh can be seconds old,
- *  or not have run at all right after `work web` started). */
+ *  or not have run at all right after `dirigent web` started). */
 export async function syncPtyPool(): Promise<void> {
   await refresh();
 }
@@ -142,7 +155,7 @@ export async function initPtyPool(): Promise<void> {
  * After a reboot (or a host crash) nothing is running but
  * `pty-sessions.json` still lists the sessions that were live. Starting the
  * host restores them; do that when there's something to restore, so
- * reopening `work web` picks up where you left off. Returns how many
+ * reopening `dirigent web` picks up where you left off. Returns how many
  * sessions the host will bring back (0 = nothing to do).
  */
 export async function resumePersistedSessions(): Promise<number> {
@@ -160,7 +173,7 @@ export async function resumePersistedSessions(): Promise<number> {
 }
 
 /**
- * Where Claude runs for a session — the same directory `work tree` launches
+ * Where Claude runs for a session — the same directory `dirigent tree` launches
  * in: the worktree for a single repo, the group root (parent of the
  * sub-repos) for a group.
  */
@@ -179,18 +192,45 @@ export function assistantSpec(): { cwd: string; tool: ReturnType<AgentAdapter['l
   };
 }
 
+/** The scratch folders of the session that started this one (session-children.ts), that exist and are safe to name; none for one nobody started. */
+export function coordinatorFolders(session: WorktreeSession): string[] {
+  return (
+    bestEffort(
+      `coordinator folders of ${session.target}:${session.branch}`,
+      () => {
+        const link = parentOf(sessionIdFor(session));
+        const parent = link ? findSession(link.parentId) : null;
+        return parent ? (agentFor(loadConfig(), parent).tempFolders?.(parent) ?? []) : [];
+      },
+      [],
+    ) ?? []
+  );
+}
+
 export function spawnSpecFor(session: WorktreeSession): SpawnSpec | null {
-  const first = session.paths[0];
-  if (!first) return null;
-  const cwd = session.isGroup ? path.dirname(first) : first;
+  const cwd = sessionFolder(session);
+  if (!cwd) return null;
   const config = loadConfig();
-  const launch = agentFor(config, session).launch;
+  const agent = agentFor(config, session);
+  const launch = agent.launch;
+  // Its folder trusted on its account before it starts there (a worktree work made, a repo you added): no "do you trust
+  // this folder?" stop for a folder of work's own (claude/folder-trust.ts).
+  trustAgentFolder(agent, session, cwd);
   // The session's account: its agent's folder env, applied by the host over whatever environment it starts with.
   const agentEnv = launch.env?.(session);
   // Its hooks in the spec itself (`--settings`, agents/session-hooks.ts), so a PTY host from before this build — it
   // outlives updates — starts it with them too; a current host replaces the flag with its own, never twice. The dev
-  // server names the file the installed work wrote, never its own build (`write: false`).
-  const tool = sessionToolFor(launch.tool(config), { write: mayStartHost });
+  // server names the file the installed Dirigent wrote, never its own build (`write: false`).
+  // A child session reads and writes its coordinator's scratch folders as its own (the task files are there, and what
+  // they hand each other): otherwise every read there stops at "read outside the working directories?", which its
+  // coordinator may not answer (reported: a child of grunnur's main session sat at that question).
+  const shared = coordinatorFolders(session);
+  // Trusted too, as its own folder is (reported: children sat at Claude Code's "Adding a new directory: … Is this a
+  // directory you trust?", default "No, exit", from 2.1.33x on; measured: a folder trusted on the account skips it). Each
+  // is its coordinator's own scratch folder under a root only you can write to or read (`sessionTempFolders`).
+  for (const folder of shared) trustAgentFolder(agent, session, folder);
+  const base = sessionToolFor(launch.tool(config), { write: mayStartHost });
+  const tool = shared.length && launch.withFolders ? launch.withFolders(base, shared) : base;
   return { cwd, tool, port: session.port, ...(hasEnvDelta(agentEnv) ? { agentEnv } : {}) };
 }
 
@@ -199,7 +239,10 @@ export function spawnSpecFor(session: WorktreeSession): SpawnSpec | null {
  * needed) and return the host WebSocket URL to attach to. Null for an
  * unknown session.
  */
-export async function ensurePty(sessionId: string, extra: { initialPrompt?: string } = {}): Promise<string | null> {
+export async function ensurePty(
+  sessionId: string,
+  extra: { initialPrompt?: string; pasteImages?: string[]; grid?: Grid; attachOnly?: boolean } = {},
+): Promise<string | null> {
   // An account's login terminal (the Accounts page) is no session: the agent's own CLI on that account (account-login.ts).
   const loginFor = accountOfLoginId(sessionId);
   // The dashboard assistant (Ctrl+K) is not a worktree: it runs in its own
@@ -209,6 +252,12 @@ export async function ensurePty(sessionId: string, extra: { initialPrompt?: stri
   // Not for a session being archived, or archived: its Claude was stopped on
   // purpose (a Terminal tab still open on it reconnects and would start it).
   const refused = notASession ? null : noClaudeBecause(session, sessionId);
+  // While its setup script runs, an agent that already runs (a repo added to it, a setup run again) is still
+  // attached to, as a terminal reconnecting is; none is ever started (refused when none runs).
+  if (refused === SETTING_UP) {
+    const url = await attachToRunning(sessionId).catch(() => null);
+    if (url) return url;
+  }
   if (refused) throw new Error(refused);
   const base =
     loginFor !== null
@@ -219,9 +268,23 @@ export async function ensurePty(sessionId: string, extra: { initialPrompt?: stri
           ? spawnSpecFor(session)
           : null;
   if (!base) return null;
+  // A terminal reconnecting with its screen kept (`attachOnly`, resume.ts) attaches to what runs and starts nothing,
+  // neither a host nor an agent: one stopped on purpose (`dirigent pty-host --stop`, a session that ended) stays stopped,
+  // and the tab says the connection closed, as before.
+  if (extra.attachOnly) return attachToRunning(sessionId);
+  // Its folder removed outside work (by hand, `git worktree remove`) or on a drive that isn't there: the host would
+  // refuse it ("cwd does not exist", reported), and so would every try after — said plainly, and final (start-refused.ts).
+  if (session && sessionFolderGone(session)) throw new StartRefusedError(folderGoneReason(base.cwd));
   // The first prompt only applies to a fresh spawn (the host ignores the
-  // spec when the session's PTY is already running).
-  const spec = extra.initialPrompt ? { ...base, initialPrompt: extra.initialPrompt } : base;
+  // spec when the session's PTY is already running), and so does the grid: the Terminal tab's that starts it
+  // (terminal-size.ts), so its agent doesn't start at another size and paint again a moment later. None (a start
+  // with no tab): the host takes the last grid a client used.
+  const spec = {
+    ...base,
+    ...(extra.initialPrompt ? { initialPrompt: extra.initialPrompt } : {}),
+    ...(extra.initialPrompt && extra.pasteImages?.length ? { pasteImages: extra.pasteImages } : {}),
+    ...(extra.grid ? { cols: extra.grid.cols, rows: extra.grid.rows } : {}),
+  };
 
   let c = await getClient(true);
   if (!c) return null;
@@ -239,6 +302,26 @@ export async function ensurePty(sessionId: string, extra: { initialPrompt?: stri
   live.add(sessionId);
   return c.attachUrl(sessionId);
 }
+
+/** The host's attach address of a terminal that runs now; throws NOT_RUNNING when none does. Never starts anything. */
+async function attachToRunning(sessionId: string): Promise<string> {
+  const look = async (): Promise<{ c: PtyHostClient; info: PtyInfo | null } | null> => {
+    const c = await getClient(false);
+    return c ? { c, info: await c.get(sessionId) } : null;
+  };
+  let found = await look();
+  if (found && !found.info) {
+    // Not there, or a client of a host that was replaced since (another port, its calls fail): asked once more, fresh.
+    client = null;
+    found = await look();
+  }
+  if (!found?.info || found.info.exited) throw new Error(NOT_RUNNING);
+  live.add(sessionId);
+  return found.c.attachUrl(sessionId);
+}
+
+/** What a reconnect is told when its terminal no longer runs (nothing is started for it). */
+export const NOT_RUNNING = 'its terminal is not running';
 
 /**
  * Where a dashboard page connects a terminal straight to the PTY host (with a one-time ticket for its origin), once
@@ -315,6 +398,60 @@ export async function writeToPty(sessionId: string, data: string): Promise<boole
   if (!live.has(sessionId)) return false;
   const c = await getClient(false);
   return c ? c.write(sessionId, data) : false;
+}
+
+/** Why Dirigent didn't type into a session's prompt (prompt-gate.ts), or `old-host`: a PTY host from before that check
+ *  that can't rule out your typing (someone attached, or a prompt not provably empty). */
+export type TypeInRefusal = TypeRefusal | 'old-host';
+export type TypeInResult = { typed: true } | { typed: false; why: TypeInRefusal };
+
+/**
+ * Type `text` into a session's agent's prompt and submit it — never over a draft of yours or while you type: the PTY host
+ * checks and types in one step (prompt-gate.ts). Never spawns.
+ *
+ * A host from before that (it outlives updates): typed only when no terminal is attached to it (nobody can be typing)
+ * and its agent reads its prompt on the plain screen as empty — a dim placeholder can't be told from a draft there, so
+ * it counts as one. Otherwise `old-host`: held, as for a draft, until `dirigent pty-host --restart`.
+ */
+export async function typeInPty(sessionId: string, text: string): Promise<TypeInResult> {
+  if (!live.has(sessionId)) return { typed: false, why: 'gone' };
+  const c = await getClient(false);
+  if (!c) return { typed: false, why: 'gone' };
+  const r = await c.typeIn(sessionId, text);
+  if (r.typed || r.why !== 'unsupported') return r as TypeInResult;
+  const agent = agentOf(findSession(sessionId));
+  const info = await c.get(sessionId);
+  if (!info || info.exited) return { typed: false, why: 'gone' };
+  const screen = info.clients === 0 && agent.input.promptState ? await c.screen(sessionId) : null;
+  const lines = screen?.split('\n') ?? [];
+  if (screen === null || agent.input.promptState?.({ rows: lines, bright: lines, cursor: null }) !== 'empty')
+    return { typed: false, why: 'old-host' };
+  return (await agent.input.submit((d) => c.write(sessionId, d), text)) ? { typed: true } : { typed: false, why: 'gone' };
+}
+
+/**
+ * Answer a session's permission prompt or question menu (answer-keys.ts): in the PTY host, the screen checked and the
+ * keys typed as one step behind its prompt gate. A host from before that: only with no terminal attached to it (nobody
+ * can be typing there), checked on its screen then typed; else `old-host`.
+ */
+export async function answerInPty(sessionId: string, spec: AnswerSpec): Promise<AnswerOutcome> {
+  if (!live.has(sessionId)) return { answered: false, why: 'gone' };
+  const c = await getClient(false);
+  if (!c) return { answered: false, why: 'gone' };
+  const r = await c.answer(sessionId, spec);
+  if (r.answered || r.why !== 'unsupported') return r as AnswerOutcome;
+  const info = await c.get(sessionId);
+  if (!info || info.exited) return { answered: false, why: 'gone' };
+  if (info.clients !== 0) return { answered: false, why: 'old-host' };
+  const screen = await c.screen(sessionId);
+  if (screen === null) return { answered: false, why: 'gone' };
+  const check = checkAnswerScreen(agentOf(findSession(sessionId)).input, screen, spec);
+  if (!check.answered) return check;
+  for (const [i, k] of spec.keys.entries()) {
+    if (i && spec.gapMs) await new Promise((res) => setTimeout(res, spec.gapMs));
+    if (!(await c.write(sessionId, k))) return { answered: false, why: 'gone' };
+  }
+  return { answered: true };
 }
 
 /**
@@ -428,7 +565,7 @@ export const RESTARTED_AFTER_AUTO_RESUME =
   'it had been started again on its old account while the conversation moved, so it was restarted on the new one';
 
 /** Said when a session on a named account would start in a PTY host that drops the account (one from before accounts). */
-export const OLD_HOST_ACCOUNTS = 'the PTY host is from before Claude accounts: run `work pty-host --restart`';
+export const OLD_HOST_ACCOUNTS = 'the PTY host is from before Claude accounts: run `dirigent pty-host --restart`';
 
 /** The delta sets a variable (a session on a named account): what an older host would drop, starting it elsewhere. */
 const setsEnv = (d: EnvDelta | undefined): boolean => !!d && Object.values(d).some((v) => typeof v === 'string');
@@ -446,7 +583,7 @@ async function runsIn(c: PtyHostClient, sessionId: string): Promise<boolean> {
 
 /** How a restart on a PTY host from before restart-in-place went: what differs, and the way to the real thing. */
 export const OLD_HOST_RESTART =
-  'stopped and started again (an older PTY host: open terminals show it ended, and it runs with only the variables `hostEnv` keeps; `work pty-host --restart` gets restarts in place)';
+  'stopped and started again (an older PTY host: open terminals show it ended, and it runs with only the variables `hostEnv` keeps; `dirigent pty-host --restart` gets restarts in place)';
 
 /** Kill one session's PTY (if any). Called before removing a worktree so
  *  the Claude process doesn't hold its cwd open (Windows refuses to delete
@@ -473,7 +610,7 @@ export async function disposePty(sessionId: string): Promise<void> {
 
 /**
  * Stop a session's Claude in the PTY host before its worktree is deleted —
- * from any caller, including the CLI (`work remove` / prune / sync), which
+ * from any caller, including the CLI (`dirigent remove` / prune / sync), which
  * doesn't run a pool. Never starts a host; waits for the process to exit
  * (the host's kill does) so Windows can then delete the directory.
  * Best-effort: no host, or a host that can't be reached, is a no-op.
@@ -503,7 +640,7 @@ export async function stopSessionPty(target: string, branch: string): Promise<vo
   }).catch(swallow(`stop session ${id}: host start lock`));
 }
 
-/** `work web` shutdown. Deliberately does NOT kill anything: the PTYs belong
+/** `dirigent web` shutdown. Deliberately does NOT kill anything: the PTYs belong
  *  to the host and outlive the dashboard. Just stops polling. */
 export function detachPtyPool(): void {
   if (refreshTimer) clearInterval(refreshTimer);

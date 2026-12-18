@@ -10,8 +10,8 @@ const lastLine = (text: string): string =>
     .pop() ?? '';
 
 /**
- * Work's skills into one account's folder, in a child (`work account skills <name>`): the agent's own CLI runs several
- * times synchronously, which in work web would hold up every request — terminals and status hooks too.
+ * Work's skills into one account's folder, in a child (`dirigent account skills <name>`): the agent's own CLI runs several
+ * times synchronously, which in dirigent web would hold up every request — terminals and status hooks too.
  */
 export function accountSkillsInChild(
   workBin: () => string,
@@ -20,7 +20,7 @@ export function accountSkillsInChild(
   return async (name) => {
     const r = await run(workBin(), ['account', 'skills', name], { timeoutMs: 5 * 60_000 });
     if (r.spawnError) return { ok: false, message: `couldn't start work: ${r.spawnError}` };
-    if (r.timedOut) return { ok: false, message: 'installing work’s skills took too long' };
+    if (r.timedOut) return { ok: false, message: 'installing Dirigent’s skills took too long' };
     const said = lastLine(r.stdout) || lastLine(r.stderr);
     return r.code === 0
       ? { ok: true, message: said || 'installed' }

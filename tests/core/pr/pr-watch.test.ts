@@ -115,7 +115,7 @@ describe('PR watch', () => {
   });
 
   it('never archives for a merge from before you entered the session', async () => {
-    // `work tree` on a branch name whose old PR merged last week (gh reports
+    // `dirigent tree` on a branch name whose old PR merged last week (gh reports
     // that PR), or re-entering an archived session on purpose.
     const h = harness([repo('api', merged('2026-09-23T10:00:00Z'), true)]);
     await h.watch.tick();
@@ -129,7 +129,7 @@ describe('PR watch', () => {
     expect(h.deps.archive).toHaveBeenCalledWith('s1');
   });
 
-  it('re-entered on purpose (Restore, or work tree at the merged tip): not archived again that day', async () => {
+  it('re-entered on purpose (Restore, or dirigent tree at the merged tip): not archived again that day', async () => {
     const h = harness(
       [{ ...repo('api', merged('2026-09-30T08:00:00Z'), true), localSha: 'aaa', dirtyFiles: 0 } as RepoShipState],
       ON,
@@ -684,11 +684,21 @@ describe('PR watch', () => {
   it('merged work isn’t held up by replies to post or notes for Claude: archived, and the note says what was kept (reported)', async () => {
     const activity = createActivityLog();
     const h = harness([repo('api', merged(), true)], ON, false, null, { waiting: () => ['2 replies to post on review threads'], activity });
-    h.deps.archive = vi.fn(async () => '2 reply drafts') as never;
+    h.deps.archive = vi.fn(async () => ({ kept: '2 reply drafts' })) as never;
     await h.watch.tick();
     expect(h.deps.archive).toHaveBeenCalled();
     expect(activity.snapshot().recent[0].notes[0].text).toBe(
       'api feat/x: archived: every PR merged; 2 reply drafts kept for Restore (the conversation is kept)',
+    );
+  });
+
+  it('the note says which local branches the archive deleted and why', async () => {
+    const activity = createActivityLog();
+    const h = harness([repo('api', merged(), true)], ON, false, null, { activity });
+    h.deps.archive = vi.fn(async () => ({ branches: 'feat/x in api (merged via PR #7)' })) as never;
+    await h.watch.tick();
+    expect(activity.snapshot().recent[0].notes[0].text).toBe(
+      'api feat/x: archived: every PR merged, nothing uncommitted (the conversation is kept); deleted the local branch feat/x in api (merged via PR #7), Restore recreates it',
     );
   });
 
@@ -866,7 +876,7 @@ describe('PR watch', () => {
       expect(held).toMatchObject({ level: 'warn' });
       expect(held?.text).toContain('1 new review comment on #');
       expect(held?.text).toContain(
-        'held: its agent still runs as started --unsafe, so review text waits until it is restarted — quit it in its terminal and start it again with `work tree`',
+        'held: its agent still runs as started --unsafe, so review text waits until it is restarted — quit it in its terminal and start it again with `dirigent tree`',
       );
       // Restarted by a current host: the guard drops out, and the thread is handed over at its next read.
       unsafe = false;
@@ -887,7 +897,7 @@ describe('PR watch', () => {
 
     it('a note that fails to send is retried on the next sweep, then not repeated', async () => {
       const h = harness([repo('api', failing())], ON, false, fb([thread('1', 'alice')]));
-      h.deps.tell.mockRejectedValueOnce(new Error('work web restarting')).mockRejectedValueOnce(new Error('again'));
+      h.deps.tell.mockRejectedValueOnce(new Error('dirigent web restarting')).mockRejectedValueOnce(new Error('again'));
       await h.watch.tick(); // both notes fail
       expect(h.deps.tell).toHaveBeenCalledTimes(2);
       await h.watch.tick(); // both delivered now

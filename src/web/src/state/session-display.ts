@@ -2,7 +2,7 @@ import type { SessionSummary } from '../api/client.js';
 import type { PrInfo } from '../api/panes.js';
 
 // The status vocabulary (Needs your input / Working / Idle / Stale, the age
-// sections) lives in core, shared with `work sessions`.
+// sections) lives in core, shared with `dirigent sessions`.
 export * from '../../../core/sessions/session-view.js';
 import { applyManualOrder } from '../../../core/rail/session-order.js';
 import { groupRail, type RailGroup, type RailLayout } from '../../../core/rail/rail-layout.js';
@@ -15,6 +15,15 @@ export function agentName(s: Pick<SessionSummary, 'agent'>): string {
 /** Whether work can do this with the session's agent (a row from before: what Claude could). */
 export function agentCan(s: Pick<SessionSummary, 'agent'>, what: keyof NonNullable<SessionSummary['agent']>['can']): boolean {
   return s.agent ? (s.agent.can[what] ?? false) : true;
+}
+
+/**
+ * Allow / Deny can answer its prompt from the dashboard (the Inbox's row, the rail's card): it asks for a permission
+ * whose tool call the hook recorded, its terminal runs in the PTY host (`POST …/answer` types there), and its agent can
+ * be answered that way. A question menu is never answered from here.
+ */
+export function canAnswerPrompt(s: Pick<SessionSummary, 'attention' | 'ptyStatus' | 'agent'>): boolean {
+  return s.attention?.state === 'needs_input' && !!s.attention.request && s.ptyStatus === 'running' && agentCan(s, 'answer');
 }
 
 /** The badge's pill: blue for a finished turn to review (Done's colour), pink for what waits on you on GitHub. */
@@ -30,7 +39,7 @@ export function isArchived(s: SessionSummary): boolean {
  * The rail's order: STABLE — by project, then most recently entered. It
  * deliberately ignores status: a list that reshuffles while you look at it
  * is a top complaint about these tools; urgency ordering is the Inbox's
- * and `n`'s job.
+ * and Alt+I's job.
  */
 export function stableSessionOrder(sessions: SessionSummary[]): SessionSummary[] {
   return [...sessions].sort(
@@ -67,19 +76,28 @@ export function railSessions(
   return { current: applyManualOrder(stableSessionOrder(current), order), older: applyManualOrder(stableSessionOrder(older), order) };
 }
 
+/** The rail's heading for the older sessions (`railGroups`). Not a section: nothing is placed into it or out of it. */
+export const OLDER_GROUP = 'older';
+
 /**
- * What the rail shows, in groups (Pinned, your sections, the rest): the
- * current sessions, plus — while the older ones are folded away — the
- * pinned ones and the selected one, which always stay visible. `hidden`:
- * how many older ones the "+N older" button stands for.
+ * What the rail shows, in groups (Pinned, your sections, the rest), then the
+ * older sessions under one more heading, `Older`, last (folded until you
+ * open it: SessionRail). The pinned ones and the selected one stay where
+ * they were, in their own groups, older or not; `Older` holds the rest of
+ * them and is left out when there are none.
  */
 export function railGroups(
   sessions: SessionSummary[],
-  opts: { now?: number; order?: readonly string[]; layout: RailLayout; activeId?: string | null; showOlder?: boolean },
-): { groups: RailGroup<SessionSummary>[]; hidden: number } {
+  opts: { now?: number; order?: readonly string[]; layout: RailLayout; activeId?: string | null },
+): { groups: RailGroup<SessionSummary>[] } {
   const { current, older } = railSessions(sessions, opts.now ?? Date.now(), opts.order ?? []);
-  const kept = opts.showOlder ? older : older.filter((s) => s.id === opts.activeId || opts.layout.places[s.id]?.pinned);
-  return { groups: groupRail([...current, ...kept], opts.layout), hidden: older.length - kept.length };
+  const keep = (s: SessionSummary) => s.id === opts.activeId || !!opts.layout.places[s.id]?.pinned;
+  const rest = older.filter((s) => !keep(s));
+  const groups = groupRail([...current, ...older.filter(keep)], opts.layout);
+  if (rest.length === 0) return { groups };
+  // Nothing current and nothing of yours placed: Older alone, not under an empty "Other" and its hint.
+  const above = groups.length === 1 && groups[0].key === 'rest' && groups[0].sessions.length === 0 ? [] : groups;
+  return { groups: [...above, { key: OLDER_GROUP, title: 'Older', sessions: rest }] };
 }
 
 /**

@@ -33,6 +33,36 @@ describe('Claude’s trust question on a screen', () => {
     expect(claudeStartupQuestion(older)).toBe(TRUST_QUESTION);
   });
 
+  it('is recognised in 2.1.3xx’s layout too: unnumbered, "No, exit" first (reported: such a session showed Idle)', () => {
+    const now = [
+      ' ⚠ This folder pre-approves 3 tool permissions in .claude/settings.json:',
+      '   Bash(dotnet build:*), Bash(dotnet test:*), and Bash(dotnet format:*)',
+      ' These will apply without asking. Only proceed if you trust this configuration.',
+      '',
+      ' Security guide',
+      '',
+      '   No, exit',
+      ' ❯ Yes, I trust this folder',
+      '',
+      ' Enter to confirm · Esc to cancel',
+    ].join('\n');
+    expect(claudeStartupQuestion(now)).toBe(TRUST_QUESTION);
+  });
+
+  // Reported: a child session showed "Idle · 1h" while its Claude waited at this (a coordinator's scratch folder, --add-dir).
+  it('so is 2.1.33x’s question about a folder it is started with besides its own ("Yes, add it")', () => {
+    const added = [
+      ' Adding a new directory:',
+      ' /private/tmp/claude-501/-Users-me-source-repos-bearing',
+      " This session hasn't worked here before. Is this a directory you created or one you trust?",
+      ' Security guide',
+      ' ❯ No, exit',
+      '   Yes, add it',
+      ' Enter to confirm · Esc to cancel',
+    ].join('\n');
+    expect(claudeStartupQuestion(added)).toBe(TRUST_QUESTION);
+  });
+
   it('a conversation that only mentions it isn’t one: Claude’s prompt comes after', () => {
     const talk = [
       'It showed "❯ 1. Yes, I trust this folder" and',
@@ -98,6 +128,26 @@ describe('createStartupQuestions', () => {
     const before = reads.length;
     await q.check([term({ id: 's2', turnAt: Date.parse('2026-11-19T09:05:00Z'), lastOutputAt: '2026-11-19T09:30:00Z' })]);
     expect(reads.length).toBe(before);
+  });
+
+  it('a session a switch just moved (`watch`): read after a turn too — its first message may bring the owner question', async () => {
+    const owner = [
+      'This session belongs to another account',
+      'Logged in as  ana@example.com (Acme)',
+      '❯ Exit Claude Code',
+      '  Change login',
+      '  Copy to ana@example.com (Acme) and continue',
+      'enter to confirm · esc to exit',
+    ].join('\n');
+    const { q, reads } = make({ s1: owner });
+    const afterTurn = { turnAt: Date.parse('2026-11-19T09:05:00Z'), lastOutputAt: '2026-11-19T09:06:00Z' };
+    expect(await q.check([term(afterTurn)])).toEqual({ changed: false, asked: [] });
+    expect(reads).toEqual([]);
+    expect(await q.check([term({ ...afterTurn, lastOutputAt: '2026-11-19T09:07:00Z', watch: true })])).toEqual({
+      changed: true,
+      asked: ['s1'],
+    });
+    expect(q.for('s1')?.what).toMatch(/copy this conversation/);
   });
 
   it('a session that had a turn before this start is still looked at; a screen that can’t be read is tried again', async () => {

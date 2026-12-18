@@ -21,7 +21,7 @@ import { DEFAULT_TRUSTED_BOTS, MAX_THREAD_BODY, subAgentHint } from './pr-review
 export type WakeResult = 'started' | 'running' | 'off' | 'failed';
 
 /**
- * Background PR watch for `work web` (full mode): what GitHub knows about
+ * Background PR watch for `dirigent web` (full mode): what GitHub knows about
  * each recent session's PRs, acted on so you don't have to poll it.
  *
  *   - CI state per session, for the session header's CI strip.
@@ -49,8 +49,9 @@ export interface PrWatchDeps {
    * ask it (the repo reads as no PR; the watch keeps what it knew of it).
    */
   preflight: (session: WorktreeSession, opts?: { resting?: (host: string | undefined) => boolean }) => Promise<ShipPreflight>;
-  /** Archive merged work (archiveSession `merged`); resolves to what it kept that was waiting in it ("2 reply drafts"), if anything. */
-  archive: (id: string) => Promise<string | void>;
+  /** Archive merged work (archiveSession `merged`); resolves to what it kept that was waiting in it ("2 reply drafts")
+   *  and the local branches it deleted and why ("feat/x in api (merged via PR #12)"), if any. */
+  archive: (id: string) => Promise<{ kept?: string; branches?: string } | void>;
   /** Leave the session's Claude a (published) review note. */
   tell: (id: string, body: string) => Promise<void>;
   broadcast: (event: string, data: unknown) => void;
@@ -84,10 +85,10 @@ export interface PrWatchDeps {
   wake?: (sessionId: string) => Promise<WakeResult>;
   /** Its Claude is in the middle of a turn: not archived until the turn ends. */
   busy?: (sessionId: string) => boolean;
-  /** It's a repo's own checkout (`work tree <repo>`, no branch): never archived by the watch —
+  /** It's a repo's own checkout (`dirigent tree <repo>`, no branch): never archived by the watch —
    *  that's where you go on working after a PR merges, on the next branch. */
   ownCheckout?: (session: WorktreeSession) => boolean;
-  /** Look, never act on its own (the dev server, `work web --dev`, next to the real one): checks
+  /** Look, never act on its own (the dev server, `dirigent web --dev`, next to the real one): checks
    *  keep the PR state current for its dashboard, but tell no Claude, archive nothing, wake nobody.
    *  What you click (Fix CI) still happens. */
   lookOnly?: boolean;
@@ -234,7 +235,7 @@ export function conflictMessage(
  * <branch>` also returns a PR merged long ago for a reused branch name; such
  * a PR has another head than the new work, and was merged before it was
  * entered, so it never archives a fresh session. The day's grace is for
- * entering on purpose after the merge — Restore, or `work tree` onto a
+ * entering on purpose after the merge — Restore, or `dirigent tree` onto a
  * branch still at the merged tip — which would otherwise be archived again
  * by the next sweep, before any new file was written. (The "merged after
  * you entered" rule alone disarmed a session for good once you re-entered
@@ -364,11 +365,11 @@ export const WATCH_RECENT_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
  * Whether the PR watch looks at a session: not archived, a folder of it
- * still there, and used in the last 30 days. "Used" is its last `work tree`
+ * still there, and used in the last 30 days. "Used" is its last `dirigent tree`
  * entry OR its agent's last write (`lastWriteMs`, read only when the entry
  * is older): a session you entered five weeks ago and work in every day
  * through the dashboard dropped out of the watch (reported: its new review
- * threads were never read, so `work pr reply` refused them, and its PR
+ * threads were never read, so `dirigent pr reply` refused them, and its PR
  * stage, CI notes and auto-archive stopped too).
  */
 export function watchable(
@@ -825,13 +826,14 @@ export function createPrWatch(deps: PrWatchDeps): PrWatch {
       else if (verdict?.archive && deps.busy?.(id)) note('every PR merged; archiving once its Claude finishes this turn');
       else if (verdict?.archive) {
         try {
-          const keptWhat = await deps.archive(id);
+          const done = await deps.archive(id);
           const dirty = pre.repos.reduce((n, r) => n + (r.dirtyFiles || 0), 0);
-          const kept = keptWhat ? `; ${keptWhat} kept for Restore` : '';
+          const kept = done?.kept ? `; ${done.kept} kept for Restore` : '';
+          const branches = done?.branches ? `; deleted the local branch ${done.branches}, Restore recreates it` : '';
           note(
-            dirty
+            (dirty
               ? `archived: every PR merged; ${dirty} uncommitted file${dirty === 1 ? '' : 's'} saved, put back on Restore${kept} (the conversation is kept)`
-              : `archived: every PR merged${kept || ', nothing uncommitted'} (the conversation is kept)`,
+              : `archived: every PR merged${kept || ', nothing uncommitted'} (the conversation is kept)`) + branches,
             'action',
           );
         } catch (err) {

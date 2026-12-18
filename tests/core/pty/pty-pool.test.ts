@@ -5,11 +5,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ---- fakes for the pool's collaborators -----------------------------------
 
+// Real folders: a session whose folder is gone is refused before the host is asked.
+const WT = fs.mkdtempSync(path.join(os.tmpdir(), 'pty-pool-wt-'));
 const sessions: Record<string, { paths: string[]; isGroup?: boolean; port?: number; archivedAt?: string }> = {
-  single: { paths: [path.resolve('/wt/api/feat-x')], port: 4100 },
-  archived: { paths: [path.resolve('/wt/api/old')], archivedAt: '2026-10-01T10:33:03Z' },
-  group: { paths: [path.resolve('/wt/shop/feat-y/backend'), path.resolve('/wt/shop/feat-y/frontend')], isGroup: true },
+  single: { paths: [path.join(WT, 'api', 'feat-x')], port: 4100 },
+  archived: { paths: [path.join(WT, 'api', 'old')], archivedAt: '2026-10-01T10:33:03Z' },
+  group: { paths: [path.join(WT, 'shop', 'feat-y', 'backend'), path.join(WT, 'shop', 'feat-y', 'frontend')], isGroup: true },
+  removed: { paths: [path.join(WT, 'api', 'removed-by-hand')] },
 };
+for (const p of [...sessions.single.paths, ...sessions.group.paths]) fs.mkdirSync(p, { recursive: true });
 
 const host = {
   spawned: [] as Array<{ id: string; spec: { cwd: string; port?: number } }>,
@@ -35,6 +39,19 @@ const host = {
   workVersion: '2.8.0' as string | null,
   /** The list request fails (the host went away mid-way). */
   listFails: false,
+  /** Ids whose PTY exited (still listed by the host, in its linger window). */
+  exited: new Set<string>(),
+  /** What the host says each PTY's stream says (`PtyInfo.signal`): any shape, as off the wire. */
+  signals: new Map<string, unknown>(),
+  /** How many times a PTY was looked up (`get`), and how many lookups in a row answer nothing (a stale client). */
+  gets: 0,
+  getsMissing: 0,
+  /** Dirigent's typing (a host with `type`): what it answers. */
+  answerAnswer: { answered: true } as { answered: true } | { answered: false; why: string },
+  typeAnswer: { typed: true } as { typed: true } | { typed: false; why: string },
+  /** Its screen as plain text, and the terminals attached to it (a host from before `type`: what decides). */
+  screen: null as string | null,
+  clients: 0,
 };
 let hostRunning = false;
 const ensureHost = vi.fn(async () => {
@@ -46,6 +63,12 @@ const findHost = vi.fn(async () => (hostRunning ? { pid: 1, port: 9, token: 't',
 const findHostPatient = vi.fn(async () => findHost());
 class PtyHostVersionError extends Error {}
 
+// Sessions whose setup script runs now (repo-scripts.ts reads its row in state.db).
+const settingUp = vi.hoisted(() => new Set<string>());
+vi.mock('../../../src/core/worktree/repo-scripts.js', async (orig) => ({
+  ...(await orig<object>()),
+  isSettingUp: (id: string) => settingUp.has(id),
+}));
 vi.mock('../../../src/core/sessions/web-state.js', () => ({
   findSession: (id: string) => sessions[id] ?? null,
   sessionIdFor: (x: { target: string; branch: string }) => `${x.target}:${x.branch}`,
@@ -82,9 +105,23 @@ vi.mock('../../../src/core/pty/pty-host-client.js', () => ({
       host.live.add(id);
       return {};
     }
+    async get(id: string) {
+      host.gets++;
+      if (host.getsMissing > 0) {
+        host.getsMissing--;
+        return null;
+      }
+      return host.live.has(id) ? { id, exited: host.exited.has(id), clients: host.clients } : null;
+    }
     async list() {
       if (host.listFails) throw new Error('fetch failed');
-      return [...host.live].map((id) => ({ id, exited: false }));
+      return [...host.live].map((id) => ({
+        id,
+        exited: false,
+        tool: 'codex',
+        startedAt: '2026-11-23T11:00:00.000Z',
+        ...(host.signals.has(id) ? { signal: host.signals.get(id) } : {}),
+      }));
     }
     async write(id: string, data: string) {
       host.written.push([id, data]);
@@ -92,6 +129,15 @@ vi.mock('../../../src/core/pty/pty-host-client.js', () => ({
     }
     async features() {
       return host.features;
+    }
+    async typeIn() {
+      return host.features?.includes('type') ? host.typeAnswer : { typed: false, why: 'unsupported' };
+    }
+    async screen() {
+      return host.screen;
+    }
+    async answer() {
+      return host.features?.includes('answer') ? host.answerAnswer : { answered: false, why: 'unsupported' };
     }
     async workVersion() {
       return host.workVersion;
@@ -158,6 +204,14 @@ beforeEach(() => {
   host.features = ['agentEnv', 'halt'];
   host.workVersion = '2.8.0';
   host.listFails = false;
+  host.exited = new Set();
+  host.signals = new Map();
+  host.gets = 0;
+  host.getsMissing = 0;
+  host.typeAnswer = { typed: true };
+  host.answerAnswer = { answered: true };
+  host.screen = null;
+  host.clients = 0;
   hostRunning = false;
   ensureHost.mockClear();
   findHost.mockClear();
@@ -175,7 +229,7 @@ describe('spawnSpecFor', () => {
     const pool = await freshPool();
     expect(pool.spawnSpecFor(sessions.single as never)?.cwd).toBe(sessions.single.paths[0]);
     expect(pool.spawnSpecFor(sessions.single as never)?.port).toBe(4100);
-    expect(pool.spawnSpecFor(sessions.group as never)?.cwd).toBe(path.resolve('/wt/shop/feat-y'));
+    expect(pool.spawnSpecFor(sessions.group as never)?.cwd).toBe(path.join(WT, 'shop', 'feat-y'));
     expect(pool.spawnSpecFor({ paths: [] } as never)).toBeNull();
   });
 
@@ -192,6 +246,56 @@ describe('spawnSpecFor', () => {
   });
 });
 
+describe("a child session gets its coordinator's scratch folders as its own", () => {
+  it('reported: a child sat at "read outside the working directories?" over a file in its coordinator’s scratch folder', async () => {
+    const pool = await freshPool();
+    const { setParent } = await import('../../../src/core/sessions/session-children.js');
+    const { claudeAgent } = await import('../../../src/core/agents/claude/adapter.js');
+    const scratch = path.resolve('/tmp/claude-501/-wt-api-main');
+    const was = claudeAgent.tempFolders;
+    sessions.parent = { paths: [path.resolve('/wt/api/main')] };
+    sessions.kid = { paths: [path.resolve('/wt/api/kid')] };
+    Object.assign(sessions.parent, { target: 'parent', branch: 'x' });
+    Object.assign(sessions.kid, { target: 'kid', branch: 'y' });
+    claudeAgent.tempFolders = (s) => (s.paths[0] === path.resolve('/wt/api/main') ? [scratch] : []);
+    const trustWas = claudeAgent.launch.trustFolder;
+    const trusted: string[] = [];
+    claudeAgent.launch.trustFolder = (_s, folder) => void trusted.push(folder);
+    try {
+      setParent('kid:y', 'parent');
+      const args = pool.spawnSpecFor(sessions.kid as never)!.tool.baseArgs;
+      expect(args.slice(-1)).toEqual([`--add-dir=${scratch}`]);
+      // Reported: it then sat at "Adding a new directory: … Is this a directory you trust?". Trusted with its own folder.
+      expect(trusted).toEqual([path.resolve('/wt/api/kid'), scratch]);
+      // A session nobody started gets none.
+      trusted.length = 0;
+      expect(pool.spawnSpecFor(sessions.single as never)!.tool.baseArgs.some((a) => a.startsWith('--add-dir'))).toBe(false);
+      expect(trusted).not.toContain(scratch);
+    } finally {
+      claudeAgent.launch.trustFolder = trustWas;
+      claudeAgent.tempFolders = was;
+      delete sessions.parent;
+      delete sessions.kid;
+    }
+  });
+});
+
+describe('the folder a session starts in is trusted on its account first', () => {
+  it('a worktree its account never opened gets its trust entry before the spawn (no "do you trust this folder?")', async () => {
+    const pool = await freshPool();
+    const file = path.join(os.homedir(), '.claude.json');
+    fs.writeFileSync(file, JSON.stringify({ projects: {} }));
+    try {
+      pool.spawnSpecFor(sessions.group as never);
+      expect(JSON.parse(fs.readFileSync(file, 'utf-8')).projects[path.join(WT, 'shop', 'feat-y')]).toEqual({
+        hasTrustDialogAccepted: true,
+      });
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
+  });
+});
+
 describe("work's hooks in the spawn spec", () => {
   it('a Claude session carries `--settings <work’s file>` in the spec itself, so a PTY host from before this build starts it with them', async () => {
     const pool = await freshPool();
@@ -201,14 +305,14 @@ describe("work's hooks in the spawn spec", () => {
     expect(pool.assistantSpec().tool.baseArgs.slice(0, 2)).toEqual(['--settings', file]);
   });
 
-  it('the dev server names the file the installed work wrote and never rewrites it with its own build', async () => {
+  it('the dev server names the file the installed Dirigent wrote and never rewrites it with its own build', async () => {
     const pool = await freshPool();
     const file = path.join(os.homedir(), '.work', 'claude-settings.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, '{"written":"by the installed work"}');
+    fs.writeFileSync(file, '{"written":"by the installed Dirigent"}');
     pool.configurePtyPool({ workBin: '/checkout/dist/bin.js', startHost: false });
     expect(pool.spawnSpecFor(sessions.single as never)?.tool.baseArgs.slice(0, 2)).toEqual(['--settings', file]);
-    expect(fs.readFileSync(file, 'utf-8')).toBe('{"written":"by the installed work"}');
+    expect(fs.readFileSync(file, 'utf-8')).toBe('{"written":"by the installed Dirigent"}');
   });
 });
 
@@ -314,6 +418,15 @@ describe('ensurePty', () => {
     expect(host.spawned[0].spec).toMatchObject({ cwd: sessions.single.paths[0], initialPrompt: 'Work on ABC-1' });
   });
 
+  it('starts the agent at the grid of the tab it is started for; with none, the host picks (its last grid)', async () => {
+    const pool = await freshPool();
+    await pool.ensurePty('single', { grid: { cols: 133, rows: 41 } });
+    expect(host.spawned[0].spec).toMatchObject({ cols: 133, rows: 41 });
+    await pool.ensurePty('group');
+    expect(host.spawned[1].spec).not.toHaveProperty('cols');
+    expect(host.spawned[1].spec).not.toHaveProperty('rows');
+  });
+
   it("never starts an archived session's Claude, or one being archived (a Terminal tab still open on it reconnects)", async () => {
     const pool = await freshPool();
     await expect(pool.ensurePty('archived')).rejects.toThrow(/archived\. Restore it/);
@@ -327,12 +440,93 @@ describe('ensurePty', () => {
     expect(await pool.ensurePty('single')).toBe('ws://host/single'); // after: as before
   });
 
+  it("never starts a session's agent while its setup script runs; one already running is still attached to (a repo added to it)", async () => {
+    const pool = await freshPool();
+    settingUp.add('single');
+    try {
+      await expect(pool.ensurePty('single', { initialPrompt: 'go' })).rejects.toThrow(
+        'Setting up: the agent starts when the setup script ends.',
+      );
+      expect(host.spawned).toEqual([]);
+      expect(ensureHost).not.toHaveBeenCalled(); // not even a host for it
+      // Its agent runs already: attached to, nothing started, its prompt not sent.
+      hostRunning = true;
+      host.live.add('single');
+      expect(await pool.ensurePty('single', { initialPrompt: 'go' })).toBe('ws://host/single');
+      expect(host.spawned).toEqual([]);
+    } finally {
+      settingUp.delete('single');
+    }
+    expect(await pool.ensurePty('single', { initialPrompt: 'go' })).toBe('ws://host/single'); // after: as before
+    expect(host.spawned).toHaveLength(1);
+  });
+
+  it('a session whose folder is gone is refused plainly and for good, the host never asked (reported: "cwd does not exist", tried again and again)', async () => {
+    const pool = await freshPool();
+    const err = await pool.ensurePty('removed').catch((e: unknown) => e);
+    expect((err as Error).message).toBe(`its folder is gone (${sessions.removed.paths[0]}); Clean up can forget the session`);
+    const { isFinalStart } = await import('../../../src/core/pty/start-refused.js');
+    expect(isFinalStart(err)).toBe(true);
+    expect(ensureHost).not.toHaveBeenCalled();
+    expect(host.spawned).toEqual([]);
+    // Put back (a drive mounted again, the worktree made again): it starts.
+    fs.mkdirSync(sessions.removed.paths[0], { recursive: true });
+    try {
+      expect(await pool.ensurePty('removed')).toBe('ws://host/removed');
+    } finally {
+      fs.rmSync(sessions.removed.paths[0], { recursive: true, force: true });
+    }
+  });
+
   it('retries once with a fresh host connection when the cached one is stale', async () => {
     const pool = await freshPool();
     await pool.ensurePty('single');
     host.failNextSpawn = true;
     expect(await pool.ensurePty('group')).toBe('ws://host/group');
     expect(ensureHost).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('ensurePty for a terminal reconnecting with its screen kept (attachOnly)', () => {
+  it('attaches to what runs, and never starts a host or an agent', async () => {
+    hostRunning = true;
+    host.live.add('single');
+    const pool = await freshPool();
+    expect(await pool.ensurePty('single', { attachOnly: true, grid: { cols: 80, rows: 24 } })).toBe('ws://host/single');
+    expect(ensureHost).not.toHaveBeenCalled();
+    expect(host.spawned).toEqual([]);
+  });
+
+  it('no host running: NOT_RUNNING, and none is started', async () => {
+    const pool = await freshPool();
+    await expect(pool.ensurePty('single', { attachOnly: true })).rejects.toThrow(pool.NOT_RUNNING);
+    expect(ensureHost).not.toHaveBeenCalled();
+    expect(host.spawned).toEqual([]);
+  });
+
+  it('its PTY absent or exited: NOT_RUNNING, nothing started', async () => {
+    hostRunning = true;
+    const pool = await freshPool();
+    await expect(pool.ensurePty('single', { attachOnly: true })).rejects.toThrow(pool.NOT_RUNNING);
+    host.live.add('single');
+    host.exited.add('single');
+    await expect(pool.ensurePty('single', { attachOnly: true })).rejects.toThrow(pool.NOT_RUNNING);
+    expect(ensureHost).not.toHaveBeenCalled();
+    expect(host.spawned).toEqual([]);
+  });
+
+  it('a client that finds nothing (stale: the host moved) is asked once more, fresh — and only once', async () => {
+    hostRunning = true;
+    host.live.add('single');
+    const pool = await freshPool();
+    host.getsMissing = 1;
+    expect(await pool.ensurePty('single', { attachOnly: true })).toBe('ws://host/single');
+    expect(host.gets).toBe(2);
+    host.gets = 0;
+    host.getsMissing = 5;
+    await expect(pool.ensurePty('single', { attachOnly: true })).rejects.toThrow(pool.NOT_RUNNING);
+    expect(host.gets).toBe(2);
+    expect(host.spawned).toEqual([]);
   });
 });
 
@@ -375,7 +569,7 @@ describe('writeToPty / disposePty / detach', () => {
     expect(host.killed).toEqual([]);
   });
 
-  it('detaching (work web shutdown) kills nothing', async () => {
+  it('detaching (dirigent web shutdown) kills nothing', async () => {
     const pool = await freshPool();
     await pool.ensurePty('single');
     pool.detachPtyPool();
@@ -504,7 +698,7 @@ describe('a PTY host from before accounts (review W4)', () => {
     cfg.value = { claudeAccounts: { work } };
     (sessions.single as { account?: string }).account = 'work';
     await expect(pool.ensurePty('single')).rejects.toThrow(pool.OLD_HOST_ACCOUNTS);
-    expect(pool.OLD_HOST_ACCOUNTS).toContain('work pty-host --restart');
+    expect(pool.OLD_HOST_ACCOUNTS).toContain('dirigent pty-host --restart');
     expect(host.spawned).toEqual([]);
     // A default session (the variable only taken out) still starts; one already running there is only attached to.
     await pool.ensurePty('group');
@@ -557,6 +751,21 @@ describe('the heartbeat knows the host\'s release (the banner\'s "older than thi
   });
 });
 
+describe("an agent's stream signal from the host (PtyInfo.signal)", () => {
+  it('is shape-checked as it is copied: a malformed one is dropped, a good one read', async () => {
+    const pool = await freshPool();
+    hostRunning = true;
+    host.live.add('single');
+    host.signals.set('single', { program: { id: '', state: 'blocked', kind: 'nonsense', since: 'x' }, progress: 'up' });
+    await pool.syncPtyPool();
+    const kept = pool.outputStatus('single');
+    expect(kept?.summary).toBe('Waiting for you — codex says so in its terminal');
+    host.signals.set('single', { program: 'blocked' });
+    await pool.syncPtyPool();
+    expect(pool.outputStatus('single')?.state).not.toBe('needs_input'); // nothing it says decides: the output guess does
+  });
+});
+
 describe('resumePersistedSessions', () => {
   it('does nothing without a saved session list', async () => {
     const pool = await freshPool();
@@ -595,5 +804,78 @@ describe('stopSessionPty (CLI removal)', () => {
     await pool.stopSessionPty('api', 'feat/x');
     expect(restore.list).toEqual({ other: { cwd: '/y' } });
     expect(ensureHost).not.toHaveBeenCalled(); // never starts a host
+  });
+});
+
+describe('typeInPty: Dirigent typing into a session’s prompt (prompt-gate.ts)', () => {
+  const RULE = '─'.repeat(20);
+  const box = (inside: string) => ['', RULE, inside, RULE, '  ? for shortcuts'].join('\n');
+
+  it('a host with the check: its answer, nothing typed by the pool itself', async () => {
+    const pool = await freshPool();
+    host.features = ['agentEnv', 'halt', 'type'];
+    await pool.ensurePty('single');
+    host.typeAnswer = { typed: false, why: 'draft' };
+    expect(await pool.typeInPty('single', 'NOTE')).toEqual({ typed: false, why: 'draft' });
+    host.typeAnswer = { typed: true };
+    expect(await pool.typeInPty('single', 'NOTE')).toEqual({ typed: true });
+    expect(host.written).toEqual([]);
+    expect(await pool.typeInPty('nope', 'NOTE')).toEqual({ typed: false, why: 'gone' });
+  });
+
+  it('a host from before it: typed only with nobody attached and a provably empty prompt, else held (old-host)', async () => {
+    const pool = await freshPool();
+    host.features = ['agentEnv', 'halt'];
+    await pool.ensurePty('single');
+    host.screen = box('❯ ');
+    host.clients = 1; // someone has it open: they may be typing
+    expect(await pool.typeInPty('single', 'NOTE')).toEqual({ typed: false, why: 'old-host' });
+    host.clients = 0;
+    host.screen = box('❯ Try "how do I log an error?"'); // a dim placeholder can't be told from a draft in plain text
+    expect(await pool.typeInPty('single', 'NOTE')).toEqual({ typed: false, why: 'old-host' });
+    host.screen = box('❯ half a message');
+    expect(await pool.typeInPty('single', 'NOTE')).toEqual({ typed: false, why: 'old-host' });
+    host.screen = null; // its screen can't be read
+    expect(await pool.typeInPty('single', 'NOTE')).toEqual({ typed: false, why: 'old-host' });
+    expect(host.written).toEqual([]);
+    host.screen = box('❯ ');
+    expect(await pool.typeInPty('single', 'NOTE')).toEqual({ typed: true });
+    expect(host.written).toEqual([
+      ['single', 'NOTE'],
+      ['single', '\r'],
+    ]);
+  });
+});
+
+describe('answerInPty: a permission prompt answered from the dashboard (answer-keys.ts)', () => {
+  const DIALOG = [' Bash command', '   npm test', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No'].join('\n');
+  const spec = { request: { tool: 'Bash', detail: 'npm test' }, keys: ['\r'] };
+
+  it('a host with the gate: its answer, nothing written by the pool itself', async () => {
+    const pool = await freshPool();
+    host.features = ['agentEnv', 'halt', 'type', 'answer'];
+    await pool.ensurePty('single');
+    host.answerAnswer = { answered: false, why: 'typing' };
+    expect(await pool.answerInPty('single', spec)).toEqual({ answered: false, why: 'typing' });
+    host.answerAnswer = { answered: true };
+    expect(await pool.answerInPty('single', spec)).toEqual({ answered: true });
+    expect(host.written).toEqual([]);
+    expect(await pool.answerInPty('nope', spec)).toEqual({ answered: false, why: 'gone' });
+  });
+
+  it('a host from before it: only with no terminal attached (nobody typing there), checked on its screen', async () => {
+    const pool = await freshPool();
+    host.features = ['agentEnv', 'halt'];
+    await pool.ensurePty('single');
+    host.screen = DIALOG;
+    host.clients = 1;
+    expect(await pool.answerInPty('single', spec)).toEqual({ answered: false, why: 'old-host' });
+    host.clients = 0;
+    host.screen = '❯ ';
+    expect(await pool.answerInPty('single', spec)).toEqual({ answered: false, why: 'no-dialog' });
+    expect(host.written).toEqual([]);
+    host.screen = DIALOG;
+    expect(await pool.answerInPty('single', spec)).toEqual({ answered: true });
+    expect(host.written).toEqual([['single', '\r']]);
   });
 });

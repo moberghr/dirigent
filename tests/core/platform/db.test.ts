@@ -11,7 +11,16 @@ import { readPendingForSession } from '../../../src/core/comments/pending-delive
 import { dbPtySessions } from '../../../src/core/pty/pty-sessions-file.js';
 import { createSeenStores } from '../../../src/core/pr/pr-watch-store.js';
 import { getTasks, addTask } from '../../../src/core/tasks.js';
-import { dbPath, pendingMigration, revision, SCHEMA_VERSION, withDb, WAL_SIZE_LIMIT } from '../../../src/core/platform/db.js';
+import {
+  dbPath,
+  pendingMigration,
+  purgeSessionRows,
+  revision,
+  SCHEMA_VERSION,
+  tx,
+  withDb,
+  WAL_SIZE_LIMIT,
+} from '../../../src/core/platform/db.js';
 import { sessionIdFor } from '../../../src/core/sessions/session-id.js';
 
 /**
@@ -145,6 +154,24 @@ describe('first open imports the JSON state', () => {
     expect(loadHistory()).toEqual([]);
   });
 
+  it('a version-15 database gets script_runs (setup-script runs), and a purged session takes its row with it', () => {
+    expect(loadHistory()).toEqual([]);
+    withDb((d) => {
+      d.exec('DROP TABLE script_runs');
+      d.pragma('user_version = 15');
+    });
+    withDb((d) => {
+      d.prepare('INSERT INTO script_runs (session_id, data) VALUES (?, ?)').run('s1', '{}');
+      d.prepare('INSERT INTO script_runs (session_id, data) VALUES (?, ?)').run('s2', '{}');
+      purgeSessionRows(d, 's1');
+    });
+    const left = withDb((d) =>
+      (d.prepare('SELECT session_id FROM script_runs').all() as Array<{ session_id: string }>).map((r) => r.session_id),
+    );
+    expect(left).toEqual(['s2']);
+    expect(withDb((d) => d.pragma('user_version', { simple: true }))).toBe(SCHEMA_VERSION);
+  });
+
   it('a version-2 database gets the status triggers: a hook recording a status bumps the sessions counter', async () => {
     expect(loadHistory()).toEqual([]);
     withDb((d) => {
@@ -157,8 +184,37 @@ describe('first open imports the JSON state', () => {
     expect(revision('sessions')).toBe(before + 2);
   });
 
+  it('a version-15 database gets session_plans (v16) and its triggers: a plan written bumps the sessions counter', async () => {
+    expect(loadHistory()).toEqual([]);
+    withDb((d) => {
+      d.exec('DROP TABLE session_plans');
+      d.pragma('user_version = 15');
+    });
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(16);
+    const { updatePlan } = await import('../../../src/core/plan/plan-store.js');
+    const { setMode } = await import('../../../src/core/plan/plan-state.js');
+    const before = revision('sessions');
+    updatePlan('s1', (record) => {
+      const r = setMode(record, 'always');
+      return { record: r.ok ? r.record : record, result: null };
+    });
+    expect(withDb((d) => d.pragma('user_version', { simple: true }))).toBe(SCHEMA_VERSION);
+    expect(revision('sessions')).toBe(before + 1);
+  });
+
+  it('a version-16 database (one with plans) gets script_runs (v17)', () => {
+    expect(loadHistory()).toEqual([]);
+    withDb((d) => {
+      d.exec('DROP TABLE script_runs');
+      d.pragma('user_version = 16');
+    });
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(17);
+    expect(withDb((d) => d.prepare('SELECT count(*) AS n FROM script_runs').get())).toEqual({ n: 0 });
+    expect(withDb((d) => d.pragma('user_version', { simple: true }))).toBe(SCHEMA_VERSION);
+  });
+
   it('pendingMigration: whether this build would move the database (the dev server must not), read without moving it', () => {
-    // None yet: one to make — the installed work's job, not a checkout's.
+    // None yet: one to make — the installed Dirigent's job, not a checkout's.
     expect(pendingMigration(path.join(os.tmpdir(), 'no-such-state.db'))).toEqual({ from: 0, to: SCHEMA_VERSION });
     expect(loadHistory()).toEqual([]); // creates it, at this build's schema
     expect(pendingMigration()).toBeNull();
@@ -174,7 +230,7 @@ describe('first open imports the JSON state', () => {
   });
 });
 
-describe('work state --export', () => {
+describe('dirigent state --export', () => {
   it('also writes what came after the JSON files (newer-state.json): snoozes, the rail, notes, blocks', async () => {
     const { saveSnooze } = await import('../../../src/core/rail/snooze-store.js');
     const { placeSession, saveRailSections } = await import('../../../src/core/rail/rail-store.js');
@@ -212,6 +268,35 @@ describe('work state --export', () => {
     exportLegacyState(out);
     const newer = JSON.parse(fs.readFileSync(path.join(out, 'newer-state.json'), 'utf-8'));
     expect(newer.pr_reviews['api#231'].drafts.map((d: { id: string }) => d.id)).toEqual(['d1', 'd2']);
+  });
+
+  it('setup-script runs are counted and exported with the other per-session tables', async () => {
+    const { exportLegacyState, stateSummary } = await import('../../../src/core/platform/db-export.js');
+    const run = { state: 'failed', startedAt: '2026-12-10T10:00:00Z', repos: [{ alias: 'web', command: 'npm ci', exitCode: 1 }] };
+    withDb((d) => d.prepare('INSERT INTO script_runs (session_id, data) VALUES (?, ?)').run('s1', JSON.stringify(run)));
+    expect(stateSummary().counts.script_runs).toBe(1);
+    const out = path.join(home, 'export-scripts');
+    exportLegacyState(out);
+    const newer = JSON.parse(fs.readFileSync(path.join(out, 'newer-state.json'), 'utf-8'));
+    expect(newer.script_runs.s1).toEqual(run);
+  });
+
+  it('a session plan is counted (dirigent state), exported with the per-session tables, and purged with its session (SC14)', async () => {
+    const { updatePlan } = await import('../../../src/core/plan/plan-store.js');
+    const { submitRevision } = await import('../../../src/core/plan/plan-state.js');
+    const { examplePlan } = await import('../../../src/core/plan/plan-example.js');
+    const { exportLegacyState, stateSummary } = await import('../../../src/core/platform/db-export.js');
+    updatePlan(id, (record) => {
+      const r = submitRevision(record, examplePlan(), [], '2026-12-09T10:00:00.000Z');
+      return { record: r.ok ? r.record : record, result: null };
+    });
+    expect(stateSummary().counts.session_plans).toBe(1);
+    const out = path.join(home, 'export-plans');
+    exportLegacyState(out);
+    const newer = JSON.parse(fs.readFileSync(path.join(out, 'newer-state.json'), 'utf-8'));
+    expect(newer.session_plans[id]).toMatchObject({ status: 'review', revisions: [{ n: 1 }] });
+    tx((d) => purgeSessionRows(d, id));
+    expect(stateSummary().counts.session_plans).toBe(0);
   });
 
   it('writes the old JSON layout, and importing that gives back the same state', async () => {
@@ -270,7 +355,7 @@ describe('an old PTY host that outlived the upgrade', () => {
     expect(adoptLegacyRestoreList()).toBeNull();
   });
 
-  it('a pty-sessions.json OLDER than the database list (a `work state --export` copy) is set aside, not adopted', async () => {
+  it('a pty-sessions.json OLDER than the database list (a `dirigent state --export` copy) is set aside, not adopted', async () => {
     legacyTree();
     loadHistory(); // first open: imports (and renames) the legacy files
     const tool = { cmd: 'claude', baseArgs: [], resumeFlag: '', promptFileFlag: '', promptFlag: '' };
@@ -324,7 +409,7 @@ describe('several processes', () => {
     expect(withDb((d) => d.prepare('SELECT COUNT(*) AS n FROM comments').get())).toEqual({ n: 3 });
   }, 90_000);
 
-  it('concurrent `work tree`s never get the same port', async () => {
+  it('concurrent `dirigent tree`s never get the same port', async () => {
     const script = path.join(home, 'port.mts');
     fs.mkdirSync(path.join(home, 'wt'), { recursive: true });
     fs.writeFileSync(

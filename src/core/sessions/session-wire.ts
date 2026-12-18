@@ -1,5 +1,5 @@
 import { sessionIssue } from '../issues/issue-source.js';
-import type { SessionLocalReviewWire } from '../api-types.js';
+import type { SessionLocalReviewWire, SessionPlanWire } from '../api-types.js';
 import fs from 'node:fs';
 import { agentOf, agentWire } from '../agents/index.js';
 import { readStatus } from '../status/session-status.js';
@@ -7,6 +7,7 @@ import { snoozeActive, type Snooze } from '../rail/snooze.js';
 import { idleFrom, withLiveClaude } from '../status/session-status.js';
 import path from 'node:path';
 import { readSessionMeta } from './session-meta.js';
+import { sessionFolderGone } from './session-folder.js';
 import { checkedOutBranch } from '../git/git-head.js';
 import { sessionIdFor } from './web-state.js';
 import { readContextUsage } from '../conversations/context-usage.js';
@@ -34,12 +35,10 @@ import { DEFAULT_ACCOUNT, getConfigPath, loadConfig, type WorkConfig } from '../
 
 /**
  * One session as every client sees it — the dashboard's /api/sessions rows
- * and `work sessions --json` alike: identity, status, activity, comments,
+ * and `dirigent sessions --json` alike: identity, status, activity, comments,
  * context, archive state. Built in one place so the two can't drift.
  */
 export interface SessionWireOptions {
-  /** The account a switch waiting for its turn will move it to (account-switch.ts), or null. */
-  accountPendingFor?: (id: string) => string | null;
   /** The session's `+N −M`, when the caller has one (the web cache). */
   diffStatFor?: (id: string, s: WorktreeSession, hasStatus: boolean) => DiffStat | null;
   /** Whether its Claude runs in the PTY host (the CLI asks the host; the
@@ -56,10 +55,14 @@ export interface SessionWireOptions {
   replyDraftsFor?: (id: string) => number;
   /** Where its own review stands (local-review.ts `row`); null: it has none. */
   localReviewFor?: (id: string) => SessionLocalReviewWire | null;
+  /** Where its plan stands (plan-wire.ts `sessionPlanWire` over its stored record); null: it has none. */
+  planFor?: (id: string) => SessionPlanWire | null;
   /** Where its PR stands (pr-stage.ts over the PR watch's last check), and whether you've seen it there. */
   prStageFor?: (id: string) => PrStageWire | null;
   /** You have notes on it (session-notes.ts). */
   hasNote?: (id: string) => boolean;
+  /** The session that started it, when one did (session-children.ts). */
+  startedByFor?: (id: string) => string | null;
   /** What it waits on that isn't done yet (session-blocks.ts). */
   blockedByFor?: (id: string) => BlockerWire[];
   /** The running Claudes were read against a real process list, so "none" means none. */
@@ -99,6 +102,7 @@ export function sessionWire(s: WorktreeSession, opts: SessionWireOptions = {}): 
   const replyDrafts = s.archivedAt ? 0 : (opts.replyDraftsFor?.(id) ?? 0);
   const prStage = s.archivedAt ? null : (opts.prStageFor?.(id) ?? null);
   const localReview = s.archivedAt ? null : (opts.localReviewFor?.(id) ?? null);
+  const plan = s.archivedAt ? null : (opts.planFor?.(id) ?? null);
   const startup = s.archivedAt || shadowed ? null : (opts.startupQuestionFor?.(id) ?? null);
   const wire: SessionWire = {
     id,
@@ -107,6 +111,7 @@ export function sessionWire(s: WorktreeSession, opts: SessionWireOptions = {}): 
     isGroup: s.isGroup,
     paths: s.paths,
     repos: wireRepos(s),
+    ...(isBaseCheckout(s) ? { baseCheckout: true as const } : {}),
     folder: s.isGroup,
     baseBranch: s.baseBranch,
     issueKey: s.issueKey,
@@ -133,7 +138,6 @@ export function sessionWire(s: WorktreeSession, opts: SessionWireOptions = {}): 
     agent: agentWire(agentOf(s)),
     // Only a session on an account other than the default says which.
     ...(s.account && s.account !== DEFAULT_ACCOUNT ? { account: s.account } : {}),
-    ...(!s.archivedAt && opts.accountPendingFor?.(id) ? { accountPending: opts.accountPendingFor(id)! } : {}),
     ...(s.archivedAt ? archiveInfo(id) : {}),
     title: bestEffort(
       `title of ${s.target}:${s.branch}`,
@@ -167,6 +171,7 @@ export function sessionWire(s: WorktreeSession, opts: SessionWireOptions = {}): 
     ...(replyDrafts > 0 ? { replyDrafts } : {}),
     ...(prStage ? { prStage } : {}),
     ...(localReview ? { localReview } : {}),
+    ...(plan ? { plan } : {}),
     ...otherBranches(s),
   };
   // Snoozed: only while it holds (a time not yet reached, or the status it
@@ -185,16 +190,19 @@ export function sessionWire(s: WorktreeSession, opts: SessionWireOptions = {}): 
   const branches = s.archivedAt ? null : (opts.branchesFor?.(id, s) ?? null);
   if (branches?.length) wire.branches = branches;
   if (opts.hasNote?.(id)) wire.hasNote = true;
+  const parent = opts.startedByFor?.(id);
+  if (parent && parent !== id) wire.startedBy = parent;
   if (s.keepAfterMerge && !s.archivedAt) wire.keepAfterMerge = true;
   if (isArchiving(id)) wire.archiving = true;
   if (!s.archivedAt && isAsleep(readStatus(id)?.stoppedAt, wire.ptyStatus === 'running', wire.lastActivity ?? 0)) wire.asleep = true;
+  if (!s.archivedAt && sessionFolderGone(s)) wire.folderGone = true;
   const blockers = s.archivedAt ? [] : (opts.blockedByFor?.(id) ?? []);
   if (blockers.length) wire.blockedBy = blockers;
   return wire;
 }
 
 /**
- * Asleep: work stopped its Claude (idle sleep, `work stop`: `stoppedAt`), it
+ * Asleep: work stopped its Claude (idle sleep, `dirigent stop`: `stoppedAt`), it
  * isn't running now, and its conversation wasn't written since — one started
  * again (opened, sent a note, started in a terminal) is awake. Pure.
  */
@@ -220,6 +228,21 @@ export function wireRepos(
   const recorded = recordedRepos(s);
   if (recorded) return recorded.map((r) => r.alias);
   return sessionRepos(s, s.isGroup ? config() : null).map((r) => r.alias);
+}
+
+/**
+ * A repo's own checkout (`dirigent tree api` with no branch), not a worktree work made: its path is the configured repo's
+ * (as `baseCheckoutSession`). The Project view puts it first in its project's card. Config read once per change.
+ */
+export function isBaseCheckout(
+  s: Pick<WorktreeSession, 'target' | 'isGroup' | 'paths'>,
+  config: () => Pick<WorkConfig, 'repos'> | null = repoConfig,
+): boolean {
+  if (s.isGroup || !s.paths[0]) return false;
+  const repo = config()?.repos[s.target];
+  if (!repo) return false;
+  const norm = (p: string) => path.resolve(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return norm(s.paths[0]) === norm(repo);
 }
 
 let configCache: { key: string; value: Pick<WorkConfig, 'repos' | 'groups'> | null } | null = null;
@@ -322,7 +345,7 @@ function archiveInfo(id: string): { archive?: SessionArchiveInfo } {
 }
 
 /** Newest sign of life (ms): the hook update, Claude's last write, the
- *  `work tree` entry — the same rule as the dashboard's "Last active". */
+ *  `dirigent tree` entry — the same rule as the dashboard's "Last active". */
 export function lastActiveMs(w: Pick<SessionWire, 'lastAccessedAt' | 'lastActivity' | 'attention'>): number {
   return Math.max(Date.parse(w.lastAccessedAt) || 0, w.lastActivity ?? 0, w.attention ? Date.parse(w.attention.updatedAt) || 0 : 0);
 }

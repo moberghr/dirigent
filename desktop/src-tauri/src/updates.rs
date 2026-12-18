@@ -2,19 +2,19 @@
 //! hours the app looks for a newer release and downloads it; Velopack applies
 //! it the next time the app starts — or now, when you click Restart in the
 //! dashboard. The CLI in the new package gets its own runtime copy then
-//! (runtime.rs), and work web moves to it (a full work web replaces a running
+//! (runtime.rs), and dirigent web moves to it (a full dirigent web replaces a running
 //! one from another build).
 //!
 //! Where an update stands — `unmanaged` (a dev build: Velopack won't run),
 //! `checking`, `current`, `downloading` (with how far), `ready`, `installing`,
 //! `failed` — goes straight to the app's own window (`on_change`: main.rs
 //! sends it as a `work-desktop` event, so the card shows the app's version
-//! and a progress bar, whatever work web the window shows), and the window
+//! and a progress bar, whatever dirigent web the window shows), and the window
 //! asks for Check and Restart straight back (the sender `spawn` returns,
 //! through main.rs's navigation hook). The same also goes through two files
 //! in ~/.work, for a dashboard in a browser tab:
 //! - `desktop-update.json` (written here);
-//! - `desktop-request.json` (written by work web, read and removed here,
+//! - `desktop-request.json` (written by dirigent web, read and removed here,
 //!   every two seconds): `check` or `restart`.
 
 use std::fs;
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use velopack::sources::GithubSource;
 use velopack::{UpdateCheck, UpdateManager};
 
-pub const REPO: &str = "https://github.com/moberghr/cli-work-tree-manager";
+pub const REPO: &str = "https://github.com/moberghr/dirigent";
 
 /// How often it looks by itself.
 const EVERY: Duration = Duration::from_secs(6 * 3600);
@@ -64,11 +64,14 @@ pub enum PageAsk {
     Attention,
 }
 
-/// A navigation to http://work-desktop.invalid/<ask>, as an ask. Pure: anything else is none.
-pub fn page_ask(host: Option<&str>, path: &str) -> Option<PageAsk> {
-    if host != Some(ASK_HOST) {
+/// A navigation to http://work-desktop.invalid/<secret>/<ask>, as an ask. Pure: anything else is none — the same ask
+/// without this launch's secret too. The secret is what keeps a page framed in the window (a session's shown HTML,
+/// which runs its own scripts in a sandbox) from asking: only the window's own page is handed it (`ask_secret_script`).
+pub fn page_ask(host: Option<&str>, path: &str, secret: &str) -> Option<PageAsk> {
+    if host != Some(ASK_HOST) || secret.is_empty() {
         return None;
     }
+    let path = path.strip_prefix('/')?.strip_prefix(secret)?;
     match path {
         "/hello" => Some(PageAsk::Hello),
         "/check" => Some(PageAsk::Check),
@@ -83,6 +86,30 @@ pub fn page_ask(host: Option<&str>, path: &str) -> Option<PageAsk> {
             n.parse().ok().map(PageAsk::Badge)
         }
     }
+}
+
+/// This launch's ask secret: 128 bits, hex, made once. From std's `RandomState` (seeded from the OS's randomness):
+/// no crate for it, and it only has to be unguessable by a page in the window, for as long as the app runs.
+pub fn ask_secret() -> &'static str {
+    static SECRET: OnceLock<String> = OnceLock::new();
+    SECRET.get_or_init(|| {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        let half = |salt: u64| {
+            let mut h = RandomState::new().build_hasher();
+            h.write_u64(salt);
+            h.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+            h.finish()
+        };
+        format!("{:016x}{:016x}", half(1), half(2))
+    })
+}
+
+/// Run before the page's own scripts on every load: hands the window's own page the ask secret. Only the top window:
+/// on Windows WebView2 runs these scripts in every frame, a sandboxed one too, and a frame from another origin can't
+/// read the top window's variables.
+pub fn ask_secret_script(secret: &str) -> String {
+    format!("if (window === window.top) window.__workDesktopAsk = \"{secret}\";")
 }
 
 /// Run before the page's own scripts on every load, the dev app's too: it may show the Inbox count on the taskbar.
@@ -203,7 +230,7 @@ impl Reporter {
             f(&json);
         }
         let Some(file) = &self.file else { return };
-        // Temp then rename: work web never reads half a file.
+        // Temp then rename: dirigent web never reads half a file.
         let tmp = file.with_extension("json.tmp");
         if fs::write(&tmp, &json).is_ok() {
             let _ = fs::rename(&tmp, file);
@@ -260,7 +287,7 @@ pub fn spawn(log: fn(&str), work_dir: Option<PathBuf>) -> Sender<Request> {
                         log(&format!("updates: restarting into {}", asset.Version));
                         reporter.set(&State::Installing(asset.Version.clone()));
                         // Exits this app; Velopack applies the update and starts it again.
-                        // work web and the PTY host run from ~/.work/runtime, so they stay.
+                        // dirigent web and the PTY host run from ~/.work/runtime, so they stay.
                         if let Err(e) = um.apply_updates_and_restart(&asset) {
                             log(&format!("updates: applying {} failed: {e}", asset.Version));
                             reporter.set(&State::Failed(format!("applying {}: {e}", asset.Version)));
@@ -414,20 +441,44 @@ mod tests {
 
     #[test]
     fn the_window_asks_on_its_own_host_only() {
-        assert_eq!(page_ask(Some("work-desktop.invalid"), "/restart"), Some(PageAsk::Restart));
-        assert_eq!(page_ask(Some("work-desktop.invalid"), "/check"), Some(PageAsk::Check));
-        assert_eq!(page_ask(Some("work-desktop.invalid"), "/hello"), Some(PageAsk::Hello));
-        assert_eq!(page_ask(Some("work-desktop.invalid"), "/rm"), None);
-        assert_eq!(page_ask(Some("work-desktop.invalid"), "/badge/3"), Some(PageAsk::Badge(3)));
-        assert_eq!(page_ask(Some("work-desktop.invalid"), "/badge/0"), Some(PageAsk::Badge(0)));
-        assert_eq!(page_ask(Some("work-desktop.invalid"), "/attention"), Some(PageAsk::Attention));
+        let k = "0123456789abcdef0123456789abcdef";
+        let ask = |path: &str| page_ask(Some("work-desktop.invalid"), path, k);
+        assert_eq!(ask(&format!("/{k}/restart")), Some(PageAsk::Restart));
+        assert_eq!(ask(&format!("/{k}/check")), Some(PageAsk::Check));
+        assert_eq!(ask(&format!("/{k}/hello")), Some(PageAsk::Hello));
+        assert_eq!(ask(&format!("/{k}/rm")), None);
+        assert_eq!(ask(&format!("/{k}/badge/3")), Some(PageAsk::Badge(3)));
+        assert_eq!(ask(&format!("/{k}/badge/0")), Some(PageAsk::Badge(0)));
+        assert_eq!(ask(&format!("/{k}/attention")), Some(PageAsk::Attention));
         for bad in ["/badge/", "/badge/-1", "/badge/12345", "/badge/3x", "/badge/3/4", "/badge/%33"] {
-            assert_eq!(page_ask(Some("work-desktop.invalid"), bad), None, "{bad}");
+            assert_eq!(ask(&format!("/{k}{bad}")), None, "{bad}");
         }
-        assert_eq!(page_ask(Some("127.0.0.1"), "/badge/3"), None);
-        // work web's own pages navigate as usual.
-        assert_eq!(page_ask(Some("127.0.0.1"), "/restart"), None);
-        assert_eq!(page_ask(None, "/restart"), None);
+        assert_eq!(page_ask(Some("127.0.0.1"), &format!("/{k}/badge/3"), k), None);
+        // dirigent web's own pages navigate as usual.
+        assert_eq!(page_ask(Some("127.0.0.1"), &format!("/{k}/restart"), k), None);
+        assert_eq!(page_ask(None, &format!("/{k}/restart"), k), None);
+    }
+
+    #[test]
+    fn an_ask_without_the_secret_is_none() {
+        let k = "0123456789abcdef0123456789abcdef";
+        // A framed page (a session's shown HTML) doesn't have it: the old form, a wrong or partial secret, are nothing.
+        for bad in ["/restart", "/check", "/hello", "/badge/3", "/0123456789abcdef/restart", "/0123456789abcdef0123456789abcdeX/restart"] {
+            assert_eq!(page_ask(Some("work-desktop.invalid"), bad, k), None, "{bad}");
+        }
+        assert_eq!(page_ask(Some("work-desktop.invalid"), &format!("/{k}x/restart"), k), None);
+        // No secret: nothing is an ask.
+        assert_eq!(page_ask(Some("work-desktop.invalid"), "//restart", ""), None);
+    }
+
+    #[test]
+    fn the_secret_is_long_random_hex_and_only_the_top_window_gets_it() {
+        let k = ask_secret();
+        assert_eq!(k.len(), 32);
+        assert!(k.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(k, ask_secret(), "one a launch");
+        let js = ask_secret_script(k);
+        assert_eq!(js, format!("if (window === window.top) window.__workDesktopAsk = \"{k}\";"));
     }
 
     #[test]

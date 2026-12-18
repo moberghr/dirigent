@@ -11,7 +11,7 @@ const date = (iso: string) => {
 
 /**
  * What's new: every release's notes, newest first (GitHub Releases, read by
- * work web), opened on `focus` when given — the version just installed.
+ * dirigent web), opened on `focus` when given — the version just installed.
  * Links open outside the dashboard.
  */
 export function WhatsNew({
@@ -49,9 +49,9 @@ export function WhatsNew({
       aria-label="What's new"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="wd-modal wd-whats-new" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <div className="wd-modal wd-modal-xl wd-whats-new" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
         <header className="wd-modal-header">
-          <h2>{focus ? `What's new in work ${focus}` : "What's new"}</h2>
+          <h2>{focus ? `What's new in Dirigent ${focus}` : "What's new"}</h2>
           <Button variant="quiet" icon className="wd-modal-close" onClick={onClose} aria-label="Close" autoFocus>
             ×
           </Button>

@@ -1,3 +1,5 @@
+import { withKey } from '../../../state/keyboard.js';
+import { TempoSetup } from './TempoSetup.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TimeMonthWire } from '../../../../../core/api-types.js';
 import { fetchTimeMonth, gatherTimeMonth, postTimeDay, saveTimeDay } from '../../../api/panes.js';
@@ -141,7 +143,7 @@ export function TimeMonth({
             type="button"
             className="wd-btn-secondary"
             onClick={onAsk}
-            title="Talk the month over with the assistant (Ctrl+K): it sees every day's rows and why, and can change them (asking you first)"
+            title={`${withKey('Talk the month over with the assistant', 'ask')}: it sees every day's rows and why, and can change them (asking you first)`}
           >
             Ask about this month
           </button>
@@ -169,6 +171,12 @@ export function TimeMonth({
           Post {plan.days.length} day{plan.days.length === 1 ? '' : 's'} to Tempo…
         </button>
       </div>
+      {/* Posting off: why, and Set up Tempo right here (the day view has the same). */}
+      {m.posting && !m.posting.ready && (
+        <div className="wd-time-month-pad">
+          <TempoSetup posting={m.posting} />
+        </div>
+      )}
       {m.gatherError && <p className="wd-time-error-inline wd-time-month-pad">{m.gatherError}</p>}
       {error && (
         <p className="wd-time-error-inline wd-time-month-pad" role="alert">

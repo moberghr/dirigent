@@ -125,6 +125,29 @@ describe('the Month view (monthWireOf)', () => {
     expect(w.tickets.find((t) => t.key === 'NEW-1')).toMatchObject({ placeholder: true });
   });
 
+  it('reported (SD-434 at 130 h, 0.5 h of leave from Sunday commits): a weekend’s own suggestion is shown, not counted', () => {
+    const sat = w.days.find((d) => d.day === '2026-10-10')!;
+    expect(sat.entries.length).toBeGreaterThan(0); // shown in its column
+    const counted = (key: string) => w.tickets.find((t) => t.key === key)?.days ?? 0;
+    const onWorkdays = (key: string) => w.days.filter((d) => d.day !== '2026-10-10' && d.entries.some((e) => e.key === key)).length;
+    for (const e of sat.entries) expect(counted(e.key)).toBe(onWorkdays(e.key));
+    // Rows you saved on a weekend count.
+    const saved = monthWireOf('2026-10', '2026-10-30', S, [rec('2026-10-10', { edited: [{ key: 'APP-1', hours: 2 }] })]);
+    expect(saved.tickets.find((t) => t.key === 'APP-1')).toMatchObject({ hours: 2, days: 1 });
+  });
+
+  it('review: a weekend that is today (or names a placeholder) isn’t counted either', () => {
+    const sat = monthWireOf('2026-10', '2026-10-10', S, [rec('2026-10-10', {}, 'APP-1', 60)]);
+    const today = sat.days.find((d) => d.day === '2026-10-10')!;
+    expect(today).toMatchObject({ today: true, workday: false });
+    expect(today.entries.length).toBeGreaterThan(0);
+    // Each of its rows is counted only for the workdays that have it.
+    for (const e of today.entries)
+      expect(sat.tickets.find((t) => t.key === e.key)?.days ?? 0).toBe(
+        sat.days.filter((d) => d.workday && d.entries.some((x) => x.key === e.key)).length,
+      );
+  });
+
   it('a day already in Tempo stays out; one with nothing to post too', () => {
     const posted = rec('2026-10-02');
     const p = monthWireOf('2026-10', '2026-10-30', S, [posted]);
@@ -189,8 +212,8 @@ describe("a day's rows say how they got their hours (dayWireOf why)", () => {
         { key: 'APP-9', hours: 5.5 },
       ],
     });
-    expect(w.why['APP-1']).toMatch(/^Your hours\. work suggested: 51 min of Claude/);
-    expect(w.why['APP-9']).toBe('Your hours (work suggested none for it).');
+    expect(w.why['APP-1']).toMatch(/^Your hours\. Dirigent suggested: 51 min of Claude/);
+    expect(w.why['APP-9']).toBe('Your hours (Dirigent suggested none for it).');
   });
 
   it("the Month view's days carry it, for the grid's cells", () => {

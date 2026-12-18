@@ -4,7 +4,7 @@ import { agentOf } from '../core/agents/index.js';
 import { sessionFromArgs, sessionPositionals } from './shared/session-arg.js';
 import { formatConversation, READ_AS_DATA } from './shared/conversation-format.js';
 
-/** `work read` — a session's latest messages: yours, its agent's, its tool calls (agents/: the conversation, in work's own terms). */
+/** `dirigent read` — a session's latest messages: yours, its agent's, its tool calls (agents/: the conversation, in work's own terms). */
 export const readCommand: CommandModule = {
   command: 'read [target] [branch]',
   describe: "A session's latest messages — yours, its agent's and its tool calls (default: the session for this folder)",
@@ -17,7 +17,7 @@ export const readCommand: CommandModule = {
     if (!s) return;
     const agent = agentOf(s);
     if (!agent.conversation) {
-      console.error(chalk.red(`work can't read ${agent.name}'s conversations yet.`));
+      console.error(chalk.red(`Dirigent can't read ${agent.name}'s conversations yet.`));
       process.exitCode = 1;
       return;
     }
@@ -30,7 +30,13 @@ export const readCommand: CommandModule = {
       return;
     }
     if (entries.length === 0) {
-      console.error(chalk.yellow(`No conversation found for ${s.target} · ${s.branch}.`));
+      // Reported: a coordinator read this right after `dirigent child spawn` as "the task was lost" and sent it again.
+      // A Claude that just started writes nothing until its first turn is under way.
+      console.error(
+        chalk.yellow(
+          `No conversation found for ${s.target} · ${s.branch} yet. An agent that just started writes its first messages a little later: wait for its turn (\`dirigent wait\`) before sending it anything again.`,
+        ),
+      );
       return;
     }
     console.log(formatConversation(entries, agent.name));

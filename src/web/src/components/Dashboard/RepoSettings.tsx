@@ -94,8 +94,9 @@ export function RepoSettings({
               />
             </div>
             <p className="wd-setting-help">
-              Its sessions&apos; colour in the rail, the Sessions table, the Inbox and Ctrl+P, to tell projects apart. A session you colour
-              yourself (right-click it in the rail) keeps its own; No color there brings this one back. Not set (—): no colour.
+              Its sessions&apos; colour in the rail, the Sessions table, the Inbox and the session switcher, to tell projects apart. A
+              session you colour yourself (right-click it in the rail) keeps its own; No color there brings this one back. Not set (—): no
+              colour.
             </p>
           </div>
 
@@ -113,6 +114,41 @@ export function RepoSettings({
               />
             </div>
             <p className="wd-setting-help">What Start dev server runs in a session&apos;s checkout of it, with its port in $PORT.</p>
+          </div>
+
+          <div className="wd-setting">
+            <label className="wd-setting-label" htmlFor={`repo-${alias}-setup`}>
+              Setup script
+            </label>
+            <div className="wd-setting-control">
+              <SettingInput
+                id={`repo-${alias}-setup`}
+                kind={{ type: 'text', placeholder: 'npm install' }}
+                value={data.setupScript}
+                placeholder="npm install"
+                onSave={save('setupScript')}
+              />
+            </div>
+            <p className="wd-setting-help">
+              Runs in each new worktree of it, before the agent starts. Its folder is the worktree; $WORK_ROOT is the repo&apos;s own
+              checkout, $PORT the session&apos;s port.
+            </p>
+          </div>
+
+          <div className="wd-setting">
+            <label className="wd-setting-label" htmlFor={`repo-${alias}-archive`}>
+              Archive script
+            </label>
+            <div className="wd-setting-control">
+              <SettingInput
+                id={`repo-${alias}-archive`}
+                kind={{ type: 'text', placeholder: './cleanup.sh' }}
+                value={data.archiveScript}
+                placeholder="./cleanup.sh"
+                onSave={save('archiveScript')}
+              />
+            </div>
+            <p className="wd-setting-help">Runs before Dirigent removes a worktree of it (Archive, Remove, Cleanup).</p>
           </div>
 
           <div className="wd-setting">
@@ -155,6 +191,49 @@ export function RepoSettings({
             <p className="wd-setting-help">
               Things a review of this repo should look for, one a line, besides the ones every review is given (Settings → Reviews). They
               apply to its pull requests’ reviews and to a session’s own review.
+            </p>
+          </div>
+
+          <div className="wd-setting">
+            <label className="wd-setting-label" htmlFor={`repo-${alias}-plan`}>
+              Plan before building
+            </label>
+            <div className="wd-setting-control">
+              <SettingInput
+                id={`repo-${alias}-plan`}
+                kind={{
+                  type: 'choice',
+                  options: [
+                    { value: 'off', label: 'Off' },
+                    { value: 'data-model', label: 'When the data model is touched' },
+                    { value: 'always', label: 'Always' },
+                  ],
+                }}
+                value={data.planMode}
+                onSave={save('planMode')}
+              />
+            </div>
+            <p className="wd-setting-help">
+              Whether a session&apos;s agent must get its plan approved in the Plan tab before it edits files in this repo. Not set (—): the
+              global setting (Settings → Plans). A session&apos;s own choice still wins.
+            </p>
+          </div>
+
+          <div className="wd-setting">
+            <label className="wd-setting-label" htmlFor={`repo-${alias}-plan-paths`}>
+              Data-model paths
+            </label>
+            <div className="wd-setting-control">
+              <SettingInput
+                id={`repo-${alias}-plan-paths`}
+                kind={{ type: 'list', placeholder: '**/Models/**' }}
+                value={data.planPaths ?? NO_CHECKS}
+                onSave={save('planPaths')}
+              />
+            </div>
+            <p className="wd-setting-help">
+              Patterns, one a line, for files that count as the data model in this repo, besides the built-in ones (migrations, SQL,
+              schemas, entities). They matter when planning is set to &ldquo;When the data model is touched&rdquo;.
             </p>
           </div>
         </>

@@ -17,7 +17,7 @@ export const branchFor = (issue: Pick<PromptIssue, 'key'>): string => `feat/${is
 
 /**
  * A session is the issue's when it carries its key, or sits on its branch
- * (`work tree api feat/PAY-12` without --issue-key): the Jira watch skips
+ * (`dirigent tree api feat/PAY-12` without --issue-key): the Jira watch skips
  * such an issue, and Start links to that session instead of offering Start.
  */
 export function sessionIsForIssue(s: { branch: string; issueKey?: string }, issue: Pick<PromptIssue, 'key'>): boolean {
@@ -34,7 +34,7 @@ export function jiraPrompt(issue: PromptIssue, opts: { automatic?: boolean } = {
   if (opts.automatic) {
     lines.push(
       '',
-      "This session was started automatically when the issue was assigned to me (work's Jira watch picked this repository). If the issue doesn't belong here, don't start: say so on a line beginning with DECISION NEEDED:, and where you think it belongs.",
+      "This session was started automatically when the issue was assigned to me (Dirigent's Jira watch picked this repository). If the issue doesn't belong here, don't start: say so on a line beginning with DECISION NEEDED:, and where you think it belongs.",
     );
   }
   return lines.join('\n');
