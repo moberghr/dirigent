@@ -145,13 +145,13 @@ describe('the rail in groups', () => {
     expect(p.onPlace).toHaveBeenLastCalledWith('a', { pinned: false, section: op.id });
   });
 
-  it('a colored row: a bar down its edge (its place in the rail unchanged), its name in the card and for screen readers', () => {
+  it('a colored row: a wash on it (its place in the rail unchanged), its name in the card and for screen readers', () => {
     render({ layout: { ...LAYOUT, places: { ...LAYOUT.places, a: { color: 'orange' }, b: { section: 'x', color: 'blue' } } } });
     expect(shown()).toEqual(['# Pinned', 'feat/c', 'feat/old', '# Client X', 'feat/b', '# Waiting', '# Other', 'feat/a', 'feat/d']);
     const li = (branch: string) => row(branch).closest('li')!;
-    expect(li('feat/a').className).toContain('wd-dash-rail-colored wd-tag-orange');
+    expect(li('feat/a').className).toContain('wd-rail-own wd-tag-orange');
     expect(li('feat/b').className).toContain('wd-tag-blue');
-    expect(li('feat/d').className).not.toContain('wd-dash-rail-colored');
+    expect(li('feat/d').className).not.toContain('wd-rail-own');
     expect(row('feat/a').querySelector('.wd-visually-hidden')?.textContent).toBe('Color: Orange');
     const cardOf = (branch: string) => {
       vi.useFakeTimers();

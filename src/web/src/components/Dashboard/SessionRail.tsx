@@ -10,7 +10,6 @@ import {
   type RailGroup,
   type RailLayout,
   type SectionOp,
-  sessionColor,
 } from '../../../../core/rail/rail-layout.js';
 import { newSectionId, railMenuItems, tagClass } from '../../state/rail-menu.js';
 import { StatusIcon } from './StatusIcon.js';
@@ -37,6 +36,12 @@ import { Badge, Button, Input, Menu, Segmented, type MenuItem } from '../../ui/i
 import { modalOpen } from '../../state/modal-open.js';
 import { CARD_DESCRIBED_BY, RailHoverCard, useRailCard } from './RailHoverCard.js';
 import { usePermissionAnswer, type AnswerPrompt } from './PermissionAnswer.js';
+
+/** A row's place in its group's panel: the panel's color (a project's; none is neutral), and whether it ends it. */
+interface GroupPanel {
+  color?: RailColor;
+  end: boolean;
+}
 
 interface Props {
   sessions: SessionSummary[];
@@ -237,10 +242,10 @@ export function SessionRail({
       />
     );
   };
-  /** A row's place in a Project card: its classes and its edge's color (renderRow and the kids line share it). */
-  const cardPiece = (inCard: { color?: RailColor; end: boolean } | undefined) => ({
-    cls: inCard ? ` wd-rail-pcard${inCard.end ? ' wd-rail-pcard-end' : ''}` : '',
-    style: inCard?.color ? { ['--rail-pcard' as string]: `var(--tag-${inCard.color})` } : {},
+  /** A row's place in its group's panel: its classes and the panel's color (renderRow and the kids line share it). */
+  const panelPiece = (inPanel: GroupPanel | undefined) => ({
+    cls: inPanel ? ` wd-rail-panel${inPanel.color ? ' wd-rail-panel-colored' : ''}${inPanel.end ? ' wd-rail-panel-end' : ''}` : '',
+    style: inPanel?.color ? { ['--rail-group' as string]: `var(--tag-${inPanel.color})` } : {},
   });
   const visible = groups.flatMap(rowsOf);
   const groupOf = new Map(groups.flatMap((g) => g.sessions.map((s) => [s.id, g] as const)));
@@ -372,13 +377,13 @@ export function SessionRail({
 
   /**
    * A row. `oneLine`: Project's row under a project heading; under Older, which mixes projects and names none, a row
-   * keeps its two lines (the project among them), in every view. In the Project view it is also a piece of its
-   * project's card (`inCard`: the project's color, and whether it is the card's last row). There the project's color
-   * is the card's edge, so a row draws its own bar only for a color of its own. Every row has the hover card (no
+   * keeps its two lines (the project among them), in every view. Under a titled group it is a piece of the group's
+   * panel (`inPanel`: the panel's color — a project's, else none — and whether it is the panel's last row). A color
+   * of its own is a wash on the row, over the panel's. Every row has the hover card (no
    * tooltip: two hovers would cover each other); a screen reader gets its state and the agent's line from a hidden
    * description, the whole card while it shows.
    */
-  const renderRow = (s: SessionSummary, oneLine: boolean, inCard?: { color?: RailColor; end: boolean }) => {
+  const renderRow = (s: SessionSummary, oneLine: boolean, inPanel?: GroupPanel) => {
     // Under its coordinator: indented, a guide line down its left (rail-views.ts nestUnderCoordinators).
     const depth = nest.depth.get(s.id) ?? 0;
     const kind = displayStatus(s);
@@ -391,12 +396,17 @@ export function SessionRail({
     const summary = s.attention?.summary;
     const request = kind === 'needs_input' ? s.attention?.request : undefined;
     const descId = `wd-rail-desc-${s.id}`;
-    // Your color for it: a bar down the row's edge (its own spot, so never read as a status), one block with its neighbours of that color.
-    const own = layout.places[s.id]?.color;
-    const color = inCard ? (own && own !== inCard.color ? own : undefined) : sessionColor(layout, s);
-    const { cls: piece, style: cardStyle } = cardPiece(inCard);
-    const pieceStyle = { ...cardStyle, ...(depth ? { ['--rail-depth' as string]: String(depth) } : {}) } as React.CSSProperties;
-    const colored = (color ? ` wd-dash-rail-colored ${tagClass(color)}` : '') + piece + (depth ? ' wd-rail-child' : '');
+    // Your color for it: a wash on the row, over its group's. Its project's color is the chip on line 2 (and, in the
+    // Project view, its group's wash), never a mark on the row.
+    const color = layout.places[s.id]?.color;
+    const projectColor = layout.projectColors?.[s.target];
+    const { cls: piece, style: panelStyle } = panelPiece(inPanel);
+    const pieceStyle = {
+      ...panelStyle,
+      ...(projectColor ? { ['--rail-project' as string]: `var(--tag-${projectColor})` } : {}),
+      ...(depth ? { ['--rail-depth' as string]: String(depth) } : {}),
+    } as React.CSSProperties;
+    const colored = (color ? ` wd-rail-own ${tagClass(color)}` : '') + piece + (depth ? ' wd-rail-child' : '');
     if (onRename && renamingId === s.id) {
       return (
         <li key={s.id} className={colored.trim() || undefined} style={pieceStyle}>
@@ -506,7 +516,7 @@ export function SessionRail({
               </span>
               <span className="wd-dash-rail-line wd-dash-rail-sub">
                 <span className="wd-dash-rail-summary" data-rail-fill>
-                  {s.target}
+                  <span className="wd-rail-project">{s.target}</span>
                   {name.named ? ` · ${s.branch}` : ''}
                 </span>
                 {statusEl}
@@ -604,9 +614,14 @@ export function SessionRail({
             const older = g.key === OLDER_GROUP;
             const project = projectOfGroup(g.key);
             const dropHere = drop && 'group' in drop && drop.group === g.key;
-            // Project: each project a card — its heading the card's top, its rows the rest, the project's color its edge.
-            const cardColor = project !== null ? layout.projectColors?.[project] : undefined;
-            const cardStyle = cardColor ? ({ ['--rail-pcard' as string]: `var(--tag-${cardColor})` } as React.CSSProperties) : undefined;
+            // Every titled group but Older is a panel: its heading on top, its rows under it, washed in its project's
+            // color (the Project view) or neutral (Mine's, State's). Older is a label over plain rows.
+            const panel = g.title !== null && !older;
+            const projectColor = project !== null ? layout.projectColors?.[project] : undefined;
+            const showEmpty = mine && !isFoldedNow && g.sessions.length === 0;
+            const headStyle = projectColor
+              ? ({ ['--rail-group' as string]: `var(--tag-${projectColor})` } as React.CSSProperties)
+              : undefined;
             const home = project !== null ? cardHome(g.sessions) : null;
             const fold = (
               <span className="wd-dash-rail-group-caret" aria-hidden="true">
@@ -630,10 +645,12 @@ export function SessionRail({
                     className={
                       'wd-dash-rail-group' +
                       (dropHere ? ' wd-dash-rail-group-drop' : '') +
-                      (project !== null ? ' wd-dash-rail-group-project wd-rail-pcard wd-rail-pcard-head' : '') +
-                      (project !== null && rows.length === 0 ? ' wd-rail-pcard-end' : '')
+                      (project !== null ? ' wd-dash-rail-group-project' : '') +
+                      (panel ? ' wd-rail-panel wd-rail-panel-head' : '') +
+                      (panel && projectColor ? ' wd-rail-panel-colored' : '') +
+                      (panel && rows.length === 0 && !showEmpty ? ' wd-rail-panel-end' : '')
                     }
-                    style={cardStyle}
+                    style={headStyle}
                     onDragOver={(e) => {
                       if (!dragId || !canPlace) return;
                       if (older || inOlder(dragId)) {
@@ -646,11 +663,11 @@ export function SessionRail({
                     }}
                   >
                     {project !== null ? (
-                      // A card's top: fold it, its name (opens the repo's own checkout, when it has a session), the count, +.
+                      // A project's heading: fold it, its name (opens the repo's own checkout, when it has a session), the count, +.
                       <>
                         <button
                           type="button"
-                          className="wd-dash-rail-group-toggle wd-rail-pcard-fold"
+                          className="wd-dash-rail-group-toggle wd-rail-group-fold"
                           aria-expanded={!isFoldedNow}
                           aria-label={`${isFoldedNow ? 'Unfold' : 'Fold'} ${project}`}
                           title="Fold or unfold"
@@ -660,7 +677,7 @@ export function SessionRail({
                         </button>
                         <button
                           type="button"
-                          className="wd-rail-pcard-name"
+                          className="wd-rail-group-link"
                           onClick={() => (home ? onSelect(home.id) : toggle(g.key))}
                           title={home ? `Open ${project}'s own checkout (${home.branch})` : 'Fold or unfold'}
                         >
@@ -706,7 +723,7 @@ export function SessionRail({
                   </li>
                 )),
               ...(() => {
-                // Each row, and under a coordinator the line that folds its sessions: the last of them ends the card.
+                // Each row, and under a coordinator the line that folds its sessions: the last of them ends the panel.
                 // No kids line in a folded group: only the open row shows there (review: it drew "▾" with nothing under it).
                 const items = rows.flatMap((s) => [
                   { kind: 'row' as const, s },
@@ -716,13 +733,13 @@ export function SessionRail({
                     : []),
                 ]);
                 return items.map((it, i) => {
-                  const inCard = project !== null ? { color: cardColor, end: i === items.length - 1 } : undefined;
-                  if (it.kind === 'row') return renderRow(it.s, compact && !older, inCard);
+                  const inPanel = panel ? { color: projectColor, end: i === items.length - 1 && !showEmpty } : undefined;
+                  if (it.kind === 'row') return renderRow(it.s, compact && !older, inPanel);
                   const key = kidsKey(it.s.id);
                   const shut = folded(key);
                   const fam = familyOf(it.s.id);
                   const depth = (nest.depth.get(it.s.id) ?? 0) + 1;
-                  const piece = cardPiece(inCard);
+                  const piece = panelPiece(inPanel);
                   return (
                     <li
                       key={`k:${it.s.id}`}
@@ -750,8 +767,8 @@ export function SessionRail({
                   );
                 });
               })(),
-              mine && !isFoldedNow && g.sessions.length === 0 && (
-                <li key={`e:${g.key}`} className="wd-dash-rail-group-empty">
+              showEmpty && (
+                <li key={`e:${g.key}`} className={'wd-dash-rail-group-empty' + panelPiece(panel ? { end: true } : undefined).cls}>
                   {g.sectionId
                     ? `Drag a session here, or right-click one → Move to “${g.title}”.`
                     : 'Drag a session here to unpin it or take it out of its section.'}
@@ -767,7 +784,7 @@ export function SessionRail({
           if (!s) return null;
           const kind = displayStatus(s);
           const prs = prsFor?.(s) ?? [];
-          const color = sessionColor(layout, s);
+          const color = layout.places[s.id]?.color;
           const at = visible.indexOf(s);
           const other = otherBranchText(s);
           const behind = behindText(s);
