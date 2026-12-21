@@ -1,13 +1,17 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   claudeSkillsWith,
   isInstalled,
+  listedPlugins,
+  makeSessionOnlyWith,
   MARKETPLACE_NAME,
   MARKETPLACE_REPO,
   PLUGIN_SPEC,
   pluginSpecs,
+  userWideSetups,
   type ClaudeRun,
 } from '../../../src/core/agents/claude/skills.js';
 import { claudeAgent } from '../../../src/core/agents/claude/adapter.js';
@@ -17,143 +21,182 @@ import { installSkills, skillsDir } from '../../../src/core/agents/skills.js';
 import { SETTING_PATTERNS, SETTINGS } from '../../../src/core/settings/settings-schema.js';
 import { PLUGIN_NAME_PATTERN } from '../../../src/core/agents/claude/skills.js';
 
-const ONLY_WORK = () => [PLUGIN_SPEC];
+const MTK = 'mtk@moberg-plugins';
+const ONLY_MTK = () => [MTK];
 
-/** work's skills, given to each agent its own way (core/skills.ts, agents/: `skills`). Never runs a real `claude`. */
+/** Dirigent's skills and shipped plugins, given to each agent its own way (core/agents/skills.ts, agents/: `skills`). Never runs a real `claude`. */
 
 /** A `claude` CLI that answers from a script, and records what it was asked. */
-function fakeClaude(answers: {
-  version?: boolean;
-  list?: string;
-  add?: boolean;
-  install?: boolean;
-  installed?: string;
-  installErr?: string;
-}): { run: ClaudeRun; calls: string[][] } {
+function fakeClaude(
+  answers: {
+    version?: boolean;
+    list?: string;
+    add?: boolean;
+    install?: boolean | ((spec: string) => boolean);
+    installed?: string;
+    installErr?: string;
+    disable?: boolean;
+  } = {},
+): { run: ClaudeRun; calls: string[][]; envs: unknown[] } {
   const calls: string[][] = [];
-  const run: ClaudeRun = (args) => {
+  const envs: unknown[] = [];
+  const run: ClaudeRun = (args, env) => {
     calls.push(args);
+    envs.push(env);
     if (args[0] === '--version') return { ok: answers.version ?? true, stdout: '2.1.0' };
     if (args[1] === 'marketplace' && args[2] === 'list') return { ok: true, stdout: answers.list ?? '' };
-    if (args[1] === 'marketplace' && args[2] === 'add') return { ok: answers.add ?? true, stdout: '' };
-    if (args[1] === 'install') return { ok: answers.install ?? true, stdout: '', stderr: answers.installErr ?? '' };
+    if (args[1] === 'marketplace') return { ok: answers.add ?? true, stdout: '' };
+    if (args[1] === 'install') {
+      const ok = typeof answers.install === 'function' ? answers.install(args[2]!) : (answers.install ?? true);
+      return { ok, stdout: '', stderr: ok ? '' : (answers.installErr ?? '') };
+    }
+    if (args[1] === 'disable') return { ok: answers.disable ?? true, stdout: '' };
     if (args[1] === 'list') return { ok: true, stdout: answers.installed ?? '[]' };
-    return { ok: false, stdout: '' };
+    return { ok: true, stdout: '' };
   };
-  return { run, calls };
+  return { run, calls, envs };
 }
 
-describe('Claude Code’s skills: its plugin marketplace', () => {
-  it('registers the marketplace when it isn’t, then installs the plugin, user-wide', async () => {
-    const { run, calls } = fakeClaude({});
-    expect(await claudeSkillsWith(run, undefined, ONLY_WORK).install({ skillsDir: '/x' })).toEqual({
-      ok: true,
-      message: `installed the Claude Code plugin ${PLUGIN_SPEC}`,
-    });
-    expect(calls).toEqual([
-      ['--version'],
-      ['plugin', 'marketplace', 'list'],
-      ['plugin', 'marketplace', 'add', MARKETPLACE_REPO, '--scope', 'user', '--sparse', '.claude-plugin'],
-      ['plugin', 'install', PLUGIN_SPEC, '--scope', 'user'],
+const said = (calls: string[][]) => calls.map((c) => c.join(' '));
+
+describe('the plugins shipped with Dirigent: installed, on in its sessions only', () => {
+  it('mtk by default; the setting names others from moberg-plugins, or none — never Dirigent’s own, which is not installed', () => {
+    expect(pluginSpecs(null)).toEqual([MTK]);
+    expect(pluginSpecs({})).toEqual([MTK]);
+    expect(pluginSpecs({ claudePlugins: [] })).toEqual([]);
+    expect(pluginSpecs({ claudePlugins: ['docume', ' mtk ', 'docume'] })).toEqual(['docume@moberg-plugins', MTK]);
+    // Dirigent's own, a spec with its marketplace, a path, a flag: none of them is a name in moberg-plugins.
+    expect(pluginSpecs({ claudePlugins: ['work-tree', 'mtk@elsewhere', '../x', '--scope', 7] })).toEqual([]);
+    expect(new RegExp(PLUGIN_NAME_PATTERN).source).toBe(new RegExp(SETTING_PATTERNS.pluginName).source);
+    expect(SETTINGS.some((x) => x.path === 'claudePlugins')).toBe(true);
+  });
+
+  it('a first install registers the marketplace, installs user-wide, then turns the plugin off for other Claudes', async () => {
+    const { run, calls } = fakeClaude();
+    const r = await claudeSkillsWith(run, undefined, ONLY_MTK).install({ skillsDir: null });
+    expect(r.ok).toBe(true);
+    expect(r.message).toContain("on in Dirigent's sessions only");
+    expect(said(calls)).toEqual([
+      '--version',
+      'plugin marketplace list',
+      `plugin marketplace add ${MARKETPLACE_REPO} --scope user --sparse .claude-plugin`,
+      'plugin list --json',
+      `plugin install ${MTK} --scope user`,
+      `plugin disable ${MTK} --scope user`,
     ]);
   });
 
-  it('a known marketplace is not added again; an install that fails because it is installed already is fine', async () => {
-    const { run, calls } = fakeClaude({
-      list: `${MARKETPLACE_NAME}  github:${MARKETPLACE_REPO}`,
-      install: false,
-      installed: JSON.stringify([{ id: 'other@x' }, { id: PLUGIN_SPEC, scope: 'user' }]),
-    });
-    expect(await claudeSkillsWith(run, undefined, ONLY_WORK).install({ skillsDir: '/x' })).toEqual({
-      ok: true,
-      message: `the Claude Code plugin ${PLUGIN_SPEC} is installed`,
-    });
-    expect(calls.some((c) => c[2] === 'add')).toBe(false);
-    expect(calls.at(-1)).toEqual(['plugin', 'list', '--json']);
+  it('one installed before is only updated (the marketplace refreshed first): never installed again, which would turn it on', async () => {
+    const installed = JSON.stringify([{ id: MTK, enabled: false }]);
+    const { run, calls } = fakeClaude({ list: MARKETPLACE_NAME, installed });
+    const r = await claudeSkillsWith(run, undefined, ONLY_MTK).install({ skillsDir: null });
+    expect(r).toEqual({ ok: true, message: `the Claude Code plugin ${MTK} is installed` });
+    expect(said(calls)).toEqual([
+      '--version',
+      'plugin marketplace list',
+      `plugin marketplace update ${MARKETPLACE_NAME}`,
+      'plugin list --json',
+      `plugin update ${MTK}`,
+    ]);
   });
 
-  it('an install that fails and isn’t there is a failure, with its reason and how to do it by hand', async () => {
-    const { run } = fakeClaude({
-      install: false,
-      installErr: 'npm WARN x\nError: network unreachable\n',
-      installed: JSON.stringify([{ id: 'other@x' }]),
-    });
-    const r = await claudeSkillsWith(run, undefined, ONLY_WORK).install({ skillsDir: null });
+  it('one that can’t be installed fails the whole, saying which and how by hand; the others still are', async () => {
+    const { run } = fakeClaude({ install: (spec) => spec !== 'docume@moberg-plugins', installErr: 'network unreachable' });
+    const r = await claudeSkillsWith(run, undefined, () => ['docume@moberg-plugins', MTK]).install({ skillsDir: null });
     expect(r.ok).toBe(false);
-    expect(r.message).toContain('(Error: network unreachable)');
-    expect(r.message).toContain(`claude plugin install ${PLUGIN_SPEC} --scope user`);
+    expect(r.message).toContain('could not install the Claude Code plugin docume@moberg-plugins (network unreachable)');
+    expect(r.message).toContain('claude plugin install docume@moberg-plugins --scope user');
+    expect(r.message).toContain(`installed the Claude Code plugin ${MTK}`);
   });
 
-  it('reads `claude plugin list --json`', () => {
-    expect(isInstalled(JSON.stringify([{ id: PLUGIN_SPEC }]))).toBe(true);
-    expect(isInstalled(JSON.stringify([{ id: 'work-tree@elsewhere' }]))).toBe(false);
-    expect(isInstalled('not json')).toBe(false);
-    expect(isInstalled('{}')).toBe(false);
+  it('installed but not turned off is said, with how to do it by hand (dirigent web then tries again)', async () => {
+    const { run } = fakeClaude({ disable: false });
+    const r = await claudeSkillsWith(run, undefined, ONLY_MTK).install({ skillsDir: null });
+    expect(r.message).toMatch(/could not turn it off.*claude plugin disable mtk@moberg-plugins --scope user/);
+  });
+
+  it('nothing configured: nothing is run, and no marketplace is registered', async () => {
+    const { run, calls } = fakeClaude();
+    const r = await claudeSkillsWith(run, undefined, () => []).install({ skillsDir: null });
+    expect(r.ok).toBe(true);
+    expect(calls).toEqual([]);
   });
 
   it('no `claude` CLI, or a marketplace it can’t add: says so, installs nothing', async () => {
     const none = fakeClaude({ version: false });
-    expect(await claudeSkillsWith(none.run, undefined, ONLY_WORK).install({ skillsDir: '/x' })).toEqual({
+    expect(await claudeSkillsWith(none.run, undefined, ONLY_MTK).install({ skillsDir: null })).toEqual({
       ok: false,
       message: 'Claude Code (the `claude` CLI) is not installed',
     });
     expect(none.calls).toEqual([['--version']]);
     const refused = fakeClaude({ add: false });
-    expect(await claudeSkillsWith(refused.run, undefined, ONLY_WORK).install({ skillsDir: '/x' })).toMatchObject({
-      ok: false,
-      message: expect.stringContaining('marketplace add'),
-    });
+    const r = await claudeSkillsWith(refused.run, undefined, ONLY_MTK).install({ skillsDir: null });
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain(`claude plugin marketplace add ${MARKETPLACE_REPO}`);
     expect(refused.calls.some((c) => c[1] === 'install')).toBe(false);
+  });
+
+  it('reads `claude plugin list --json`: each plugin and whether it is on', () => {
+    const json = JSON.stringify([{ id: MTK, enabled: false }, { id: 'other@elsewhere' }]);
+    expect([...listedPlugins(json)]).toEqual([
+      [MTK, false],
+      ['other@elsewhere', true],
+    ]);
+    expect(isInstalled(json, MTK)).toBe(true);
+    expect(isInstalled(json, PLUGIN_SPEC)).toBe(false);
+    expect(isInstalled('not json', MTK)).toBe(false);
   });
 });
 
-describe('the Moberg toolkit shipped with work (asked for)', () => {
-  it('mtk comes with work’s plugin by default; the setting names others from moberg-plugins, or none', () => {
-    expect(pluginSpecs(null)).toEqual([PLUGIN_SPEC, 'mtk@moberg-plugins']);
-    expect(pluginSpecs({ claudePlugins: ['mtk', 'docume'] })).toEqual([PLUGIN_SPEC, 'mtk@moberg-plugins', 'docume@moberg-plugins']);
-    expect(pluginSpecs({ claudePlugins: [] })).toEqual([PLUGIN_SPEC]);
-    // Never another marketplace, never a bad name, never work's own twice.
-    expect(pluginSpecs({ claudePlugins: ['evil@elsewhere', 'Bad Name', 'work-tree', 'mtk'] })).toEqual([PLUGIN_SPEC, 'mtk@moberg-plugins']);
-    expect(SETTINGS.find((f) => f.path === 'claudePlugins')!.default).toEqual(['mtk']);
-    expect(SETTING_PATTERNS.pluginName).toBe(PLUGIN_NAME_PATTERN);
+describe('what earlier builds left for every Claude, made session-only', () => {
+  const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'user-wide-'));
+  /** A config folder: Dirigent's own plugin recorded at user scope, and plugins on or off in its settings. */
+  function folder(o: { own?: boolean; enabled?: Record<string, boolean> }): string {
+    const dir = tmp();
+    if (o.own) {
+      fs.mkdirSync(path.join(dir, 'plugins'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'plugins', 'installed_plugins.json'),
+        JSON.stringify({ plugins: { [PLUGIN_SPEC]: [{ scope: 'user', installPath: dir }] } }),
+      );
+    }
+    if (o.enabled) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ enabledPlugins: o.enabled }));
+    return dir;
+  }
+
+  it('lists only the folders that have something: Dirigent’s own plugin installed, a shipped plugin turned on', () => {
+    const both = folder({ own: true, enabled: { [MTK]: true } });
+    const off = folder({ enabled: { [MTK]: false } });
+    const clean = folder({});
+    const accounts = [
+      { name: 'default', dir: both },
+      { name: 'client', dir: off },
+      { name: 'other', dir: clean },
+    ];
+    expect(userWideSetups(accounts, [MTK])).toEqual([{ name: 'default', dir: both, ownPlugin: true, enabled: [MTK] }]);
   });
 
-  it('installs each into the account; one installed already is updated (the marketplace refreshed first)', async () => {
-    const calls: string[][] = [];
-    const run: ClaudeRun = (args) => {
-      calls.push(args);
-      if (args[1] === 'marketplace' && args[2] === 'list') return { ok: true, stdout: MARKETPLACE_NAME };
-      if (args[1] === 'install') return { ok: args[2] !== 'mtk@moberg-plugins', stdout: '' };
-      if (args[1] === 'list') return { ok: true, stdout: JSON.stringify([{ id: 'mtk@moberg-plugins' }]) };
-      return { ok: true, stdout: '' };
-    };
-    const r = await claudeSkillsWith(run, undefined, () => pluginSpecs(null)).install({ skillsDir: null });
-    expect(r).toEqual({
-      ok: true,
-      message: `installed the Claude Code plugin ${PLUGIN_SPEC}; the Claude Code plugin mtk@moberg-plugins is installed`,
-    });
-    expect(calls).toContainEqual(['plugin', 'marketplace', 'update', MARKETPLACE_NAME]);
-    expect(calls).toContainEqual(['plugin', 'update', 'mtk@moberg-plugins']);
+  it('uninstalls Dirigent’s own, turns the shipped ones off, in that folder; the marketplace stays while a plugin of it is installed', () => {
+    const dir = folder({ own: true, enabled: { [MTK]: true } });
+    const { run, calls, envs } = fakeClaude({ installed: JSON.stringify([{ id: MTK, enabled: false }]) });
+    const r = makeSessionOnlyWith(run, { name: 'client', dir, ownPlugin: true, enabled: [MTK] }, { ownPlugin: true });
+    expect(r.ok).toBe(true);
+    expect(said(calls)).toEqual([
+      `plugin uninstall ${PLUGIN_SPEC} --scope user`,
+      `plugin disable ${MTK} --scope user`,
+      'plugin list --json',
+    ]);
+    expect(envs.every((e) => (e as { CLAUDE_CONFIG_DIR?: string }).CLAUDE_CONFIG_DIR === dir)).toBe(true);
   });
 
-  it('one that can’t be installed fails the whole, saying which and how by hand; the others still are', async () => {
-    const run: ClaudeRun = (args) => {
-      if (args[1] === 'install') return args[2] === PLUGIN_SPEC ? { ok: true, stdout: '' } : { ok: false, stdout: '', stderr: 'not found' };
-      if (args[1] === 'list') return { ok: true, stdout: '[]' };
-      return { ok: true, stdout: MARKETPLACE_NAME };
-    };
-    const r = await claudeSkillsWith(run, undefined, () => pluginSpecs(null)).install({ skillsDir: null });
-    expect(r.ok).toBe(false);
-    expect(r.message).toContain('could not install the Claude Code plugin mtk@moberg-plugins (not found)');
-    expect(r.message).toContain(`installed the Claude Code plugin ${PLUGIN_SPEC}`);
-  });
-
-  it('an install that succeeds on one installed before changes nothing, so it is updated too (measured: the second install said "installed" again)', async () => {
-    const calls: string[][] = [];
-    const run: ClaudeRun = (args) => (calls.push(args), { ok: true, stdout: MARKETPLACE_NAME });
-    await claudeSkillsWith(run, undefined, () => pluginSpecs(null)).install({ skillsDir: null });
-    expect(calls).toContainEqual(['plugin', 'update', 'mtk@moberg-plugins']);
-    expect(calls).not.toContainEqual(['plugin', 'update', PLUGIN_SPEC]);
+  it('the marketplace goes when nothing of it is installed any more; `ownPlugin: false` leaves Dirigent’s own alone', () => {
+    const dir = folder({ own: true });
+    const gone = fakeClaude({ installed: '[]' });
+    makeSessionOnlyWith(gone.run, { name: 'client', dir, ownPlugin: true, enabled: [] }, { ownPlugin: true });
+    expect(said(gone.calls)).toContain(`plugin marketplace remove ${MARKETPLACE_NAME}`);
+    const kept = fakeClaude({ installed: JSON.stringify([{ id: PLUGIN_SPEC }]) });
+    makeSessionOnlyWith(kept.run, { name: 'client', dir, ownPlugin: true, enabled: [MTK] }, { ownPlugin: false });
+    expect(said(kept.calls)).toEqual([`plugin disable ${MTK} --scope user`, 'plugin list --json']);
   });
 });
 

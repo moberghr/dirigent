@@ -232,7 +232,7 @@ export interface RegistryDeps {
   sessionsPath?: string;
   cwdExists?: (cwd: string) => boolean;
   /** The tool as it is started (default: its agent's `sessionTool`, which gives a Claude work's hooks). */
-  sessionTool?: (tool: AiToolSpec) => AiToolSpec;
+  sessionTool?: (tool: AiToolSpec, o?: { env?: Record<string, string | undefined> }) => AiToolSpec;
   /** The folder whose `dirigent` / `wd` are this work, first on every agent's PATH (default: platform/own-work-path.ts). */
   ownWorkDir?: () => string | null;
   /** The output pacer's clock (tests). */
@@ -301,7 +301,7 @@ export class PtyRegistry {
   private readonly store: PtySessionsStore;
   private readonly cwdExists: (cwd: string) => boolean;
   private readonly keepEnvNames: () => string[];
-  private readonly sessionTool: (tool: AiToolSpec) => AiToolSpec;
+  private readonly sessionTool: (tool: AiToolSpec, o?: { env?: Record<string, string | undefined> }) => AiToolSpec;
   private readonly timers?: PacerTimers;
   private readonly ownWorkDir: () => string | null;
   private readonly windowsPty?: WindowsPty;
@@ -376,9 +376,6 @@ export class PtyRegistry {
     // `unsafeFlag`: neither is started with, nor written back — the entry this host records says it starts normally,
     // which is what lifts the one-release guards (sessions/legacy-unsafe.ts). REMOVE the strip with them next release.
     const { unsafeFlag: _retired, ...tool } = spec.tool as typeof spec.tool & { unsafeFlag?: unknown };
-    // Started — and recorded for a restore — with work's hooks for this process (`--settings`, a restore entry from
-    // before gets it too), never the user's settings' (agents/session-hooks.ts).
-    spec = { ...spec, tool: this.sessionTool(tool) };
 
     // A spawn from a shell keeps the variables config `hostEnv` names; a
     // restore — or a respawn without a shell (the Terminal tab) — runs with
@@ -390,6 +387,10 @@ export class PtyRegistry {
       ? keepEnv(definedEnv(applyEnvDelta(spec.env, agentEnv)), this.keepEnvNames())
       : (spec.keptEnv ?? existing?.spec.keptEnv);
     const env = this.launchEnv({ env: spec.env, keptEnv: kept, agentEnv });
+    // Started — and recorded for a restore — with work's hooks for this process (`--settings`, a restore entry from
+    // before gets it too), never the user's settings' (agents/session-hooks.ts). Told the environment it will run with:
+    // what an agent gets beside its hooks may depend on its config folder (Claude's plugin, claude/session-plugin.ts).
+    spec = { ...spec, tool: this.sessionTool(tool, { env: env ?? process.env }) };
     if (env) spec = { ...spec, env };
 
     // The grid it starts at: the one stated (a tab's, `dirigent attach`'s terminal's, a restore's own), else the last one a
@@ -1050,11 +1051,12 @@ export class PtyRegistry {
   private async resumeEntry(e: Entry, agentEnv?: EnvDelta): Promise<PtyInfo | null> {
     if (this.entries.get(e.id) !== e) return this.get(e.id); // killed meanwhile
     if (agentEnv) this.useAgentEnv(e, agentEnv);
-    // Its hooks as this build gives them (an entry started by an older host had none of its own).
-    e.spec = { ...e.spec, tool: this.sessionTool(e.spec.tool) };
     let pty: PtyLike;
     try {
       const env = e.env ?? this.launchEnv(e.spec);
+      // Its hooks as this build gives them (an entry started by an older host had none of its own), for the environment
+      // it starts with now (an account switch brought another config folder).
+      e.spec = { ...e.spec, tool: this.sessionTool(e.spec.tool, { env: env ?? process.env }) };
       pty = this.spawner({
         ...e.spec,
         env,

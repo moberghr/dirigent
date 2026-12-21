@@ -5,6 +5,7 @@ import { applyEnvDelta, type EnvDelta } from '../../platform/env-delta.js';
 import { atomicWriteFile, ensureFile, withFileLockSync } from '../../platform/fs-safe.js';
 import spawn from '../../platform/spawn.js';
 import { accountDirKey, defaultAccountDir } from './accounts.js';
+import { isManagedPlugin } from './skills.js';
 
 /**
  * Copy one Claude account's SETUP to another (reported: a second account starts empty — none of the first one's MCP
@@ -72,7 +73,11 @@ const MAPS = new Set(['enabledPlugins', 'extraKnownMarketplaces', 'mcpServers', 
  * (`_workHookOwner`: set up per account) or the target has it already; anything else is the source's value. What only
  * the target has stays. Pure.
  */
-export function mergeSettings(source: Record<string, unknown>, target: Record<string, unknown>): Record<string, unknown> {
+export function mergeSettings(
+  source: Record<string, unknown>,
+  target: Record<string, unknown>,
+  managed: (id: string) => boolean = isManagedPlugin,
+): Record<string, unknown> {
   const out: Record<string, unknown> = { ...target };
   for (const [key, value] of Object.entries(source)) {
     if (NEVER_COPIED.has(key)) continue;
@@ -96,7 +101,10 @@ export function mergeSettings(source: Record<string, unknown>, target: Record<st
       }
       out.permissions = merged;
     } else if (MAPS.has(key) && isObject(value)) {
-      out[key] = { ...(isObject(target[key]) ? target[key] : {}), ...value };
+      // Not the plugins Dirigent manages itself (skills.ts `isManagedPlugin`): its own is no longer installed — copying
+      // "on" would leave the target with a plugin turned on and not there — and each account's install sets the others.
+      const copied = key === 'enabledPlugins' ? Object.fromEntries(Object.entries(value).filter(([id]) => !managed(id))) : value;
+      out[key] = { ...(isObject(target[key]) ? target[key] : {}), ...copied };
     } else {
       out[key] = value;
     }
@@ -325,7 +333,8 @@ export function planSetupCopy(from: SetupAccount, to: SetupAccount, io: SetupIo 
   const enabled = objectAt(io.readJson(path.join(from.dir, 'settings.json')), 'enabledPlugins');
   const installed = objectAt(io.readJson(path.join(to.dir, 'plugins', 'installed_plugins.json')), 'plugins');
   for (const [id, on] of Object.entries(enabled))
-    if (on === true && !(id in installed)) items.push({ kind: 'plugin', name: id, does: 'adds', note: 'installed from its marketplace' });
+    if (on === true && !(id in installed) && !isManagedPlugin(id))
+      items.push({ kind: 'plugin', name: id, does: 'adds', note: 'installed from its marketplace' });
   const trust = trustToCopy(from, to, io);
   if (trust.length) {
     // The few nearest the top say the most: a folder trusts everything under it.
