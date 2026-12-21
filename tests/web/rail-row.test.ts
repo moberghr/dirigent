@@ -7,7 +7,9 @@ import {
   placeRailCard,
   railCard,
   railName,
-  railPillsFit,
+  RAIL_PILLS_START,
+  railPillsNext,
+  type RailPillsState,
   railPrMarks,
   railPrsText,
   railStatus,
@@ -206,19 +208,72 @@ describe('railPrMarks: a dot per PR, at most five, then +N', () => {
   });
 });
 
-describe('railPillsFit: numbered pills only when every one fits and the row’s text stays whole', () => {
+describe('railPillsNext: numbered pills only when every one fits and the row’s text stays whole', () => {
+  const line = 300;
+  const next = (prev: RailPillsState, m: { slack: number; current: number; pills: number; line?: number }) =>
+    railPillsNext(prev, { line, ...m });
+  const shown = { pills: true, failed: null };
+
   it('fits when the text’s spare room plus what the dots take covers the pills', () => {
-    expect(railPillsFit({ slack: 40, current: 20, pills: 60 })).toBe(true);
-    expect(railPillsFit({ slack: 39, current: 20, pills: 60 })).toBe(false);
+    expect(next(RAIL_PILLS_START, { slack: 40, current: 20, pills: 60 }).pills).toBe(true);
+    expect(next(RAIL_PILLS_START, { slack: 39, current: 20, pills: 60 }).pills).toBe(false);
   });
 
-  it('showing pills: they stay while the text is whole, go once it would be cut', () => {
-    expect(railPillsFit({ slack: 0, current: 60, pills: 60 })).toBe(true);
-    expect(railPillsFit({ slack: -1, current: 60, pills: 60 })).toBe(false);
+  it('showing pills: they stay while the text is whole (to a pixel’s rounding), go once it would be cut', () => {
+    expect(next(shown, { slack: 0, current: 60, pills: 60 })).toBe(shown);
+    expect(next(shown, { slack: -0.6, current: 60, pills: 60 })).toBe(shown);
+    expect(next(shown, { slack: -1.5, current: 60, pills: 60 }).pills).toBe(false);
   });
 
   it('nothing measured: dots', () => {
-    expect(railPillsFit({ slack: 0, current: 0, pills: 0 })).toBe(false);
+    expect(next(RAIL_PILLS_START, { slack: 0, current: 0, pills: 0 })).toBe(RAIL_PILLS_START);
+    expect(next(shown, { slack: 50, current: 60, pills: 0 }).pills).toBe(false);
+  });
+
+  /** Applies measures until the state stops changing (as React's setter does), failing past `max` steps. */
+  const settle = (start: RailPillsState, measure: (s: RailPillsState) => Parameters<typeof railPillsNext>[1], max = 10) => {
+    let s = start;
+    for (let i = 0; i < max; i++) {
+      const n = railPillsNext(s, measure(s));
+      if (n === s) return { state: s, steps: i };
+      s = n;
+    }
+    throw new Error('never settled');
+  };
+  // The 3.0.4 loop: with dots, the room beats the pills by a fraction of a pixel; with pills, the text is clipped to
+  // whole pixels and says it is short. Each says the other.
+  const boundary = (overshoot: number) => (s: RailPillsState) =>
+    s.pills ? { slack: -overshoot, current: 61.4, pills: 61.4, line } : { slack: 49.3, current: 12.4, pills: 61.4, line };
+
+  it('at the boundary it settles: dots → pills, kept within the rounding', () => {
+    const { state } = settle(RAIL_PILLS_START, boundary(0.7));
+    expect(state.pills).toBe(true);
+  });
+
+  it('at the boundary it settles even when pills are short by more than the rounding: back to dots, and it stays', () => {
+    const { state } = settle(RAIL_PILLS_START, boundary(3));
+    expect(state.pills).toBe(false);
+    expect(state.failed).toEqual({ line, pills: 61.4, room: 49.3 + 12.4 });
+  });
+
+  it('a wider rail brings pills back after they failed', () => {
+    const { state } = settle(RAIL_PILLS_START, boundary(3));
+    const wider = next(state, { slack: 60, current: 12.4, pills: 61.4, line: line + 10 });
+    expect(wider).toEqual({ pills: true, failed: null });
+  });
+
+  it('more room beside the text (a status gone) brings them back too; a sub-pixel more does not', () => {
+    const { state } = settle(RAIL_PILLS_START, boundary(3));
+    expect(next(state, { slack: 49.8, current: 12.4, pills: 61.4 })).toBe(state);
+    expect(next(state, { slack: 70, current: 12.4, pills: 61.4 }).pills).toBe(true);
+  });
+
+  it('a narrower rail drops pills, and widening back to where they fit brings them back', () => {
+    const narrower = next(shown, { slack: -20, current: 61.4, pills: 61.4, line: line - 20 });
+    expect(narrower.pills).toBe(false);
+    const dots = next(narrower, { slack: 30, current: 12.4, pills: 61.4, line: line - 20 });
+    expect(next(dots, { slack: 30, current: 12.4, pills: 61.4, line: line - 20 })).toBe(dots);
+    expect(next(dots, { slack: 50, current: 12.4, pills: 61.4, line }).pills).toBe(true);
   });
 
   it('each mark carries its pill: the number, its stage, a draft the watch hasn’t seen', () => {

@@ -4,6 +4,7 @@ import { createStartupQuestions } from '../core/status/startup-question.js';
 import type { SessionLocalReviewWire, SessionPlanWire } from '../core/api-types.js';
 import fs from 'node:fs';
 import { mountSessionControlRoutes } from './routes/session-control-routes.js';
+import { mountChildRoutes } from './routes/child-routes.js';
 import { defaultRunner } from '../core/pr/ship.js';
 import type { NotifyEvent } from '../core/api-types.js';
 import { sessionStacks } from '../core/stacks/stack-sessions.js';
@@ -70,7 +71,7 @@ import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { computeDiff } from '../core/diff/diff-pipeline.js';
 import { resolveRepoDiff } from '../core/diff/diff-scope.js';
-import { loadHistory, type WorktreeSession } from '../core/sessions/history.js';
+import { loadHistory, takeSwitchFollowUp, type WorktreeSession } from '../core/sessions/history.js';
 import { disposeAllWatchers, disposeSessionWatcher, findSession, subscribeSession } from '../core/sessions/web-state.js';
 import { createFsWatcher } from '../core/platform/fs-watcher.js';
 import { mountSessionCommentRoutes, watchWaitingNotes } from './routes/session-comment-routes.js';
@@ -171,6 +172,8 @@ import { defaultAccountLogins } from '../core/sessions/account-login-deps.js';
 import {
   accountSwitchNote,
   createAccountSwitcher,
+  nextStartFollowUp,
+  failedTurnWords,
   followUpNotes,
   interruptedBySwitch,
   restartedReady,
@@ -617,6 +620,17 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   // Driving a session from outside its terminal: send, start, stop, its screen (`dirigent send` …).
   mountSessionControlRoutes(app, { broadcast });
 
+  // Move a child to the top level (its coordinator lets go; both agents told, Activity says so).
+  mountChildRoutes(app, {
+    broadcast,
+    activity: (text, o) => {
+      const run = activity.start('children', 'A session moved to the top level');
+      run.note(text, o);
+      if (o.level === 'warn') run.fail(text);
+      else run.done(text);
+    },
+  });
+
   // Revert an uncommitted file/hunk and tell Claude (posts via the comment
   // route above, so it's delivered like any review note).
   mountRevertRoutes(app, { uncommitted: (s) => computeSessionDiff(s, 'uncommitted').repos });
@@ -732,6 +746,36 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   const ownerAnswers = defaultOwnerAnswers();
   /** Sessions whose switch follow-up runs now: the screen watch leaves their question to it. */
   const following = new Set<string>();
+  /** A switch's follow-up of `id`: its "whose conversation" question answered, and — `interrupted` — told to continue once
+   *  the Claude started after `since` is up (`followSwitch`). */
+  const followUp = (id: string, since: number, interrupted: boolean, failed = false) => {
+    following.add(id);
+    return followSwitch(
+      id,
+      {
+        asks: ownerQuestionShows,
+        answer: (sid) => ownerAnswers.answer(sid),
+        // Up: the host's own Claude for it, started after the switch stopped the old one, says it is at its prompt
+        // (Claude Code's state file, as a note's delivery asks; `restartedReady`).
+        ready: (sid) => restartedReady(agentsBySession(liveAgents(), loadHistory()).get(sid) ?? [], ptyPids(), since),
+        // As `dirigent send`: a published note, typed in now that it is idle.
+        send: async (sid, text) => {
+          const res = await app.request(`/api/sessions/${encodeURIComponent(sid)}/comments`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ side: 'general', status: 'published', body: text }),
+          });
+          if (!res.ok) throw new Error(`queueing it failed (${res.status})`);
+          // Held (its prompt not free): said so, not "told it to continue".
+          const outcome = outcomeFromWire(await res.json().catch(() => null));
+          return outcome.delivery === 'held' ? { held: outcome.held } : {};
+        },
+        // A turn an API error stopped: only while it is still the last one (your own message since carried it on).
+        ...(failed ? { stillDue: (sid: string) => typeof readStatus(sid)?.failedTurn === 'string' } : {}),
+      },
+      { interrupted },
+    ).finally(() => following.delete(id));
+  };
   const accountSwitcher = createAccountSwitcher(
     defaultAccountSwitchDeps({
       // What the agent and its status say, never its terminal printing (`interruptedBySwitch`): an idle Claude prints
@@ -746,36 +790,59 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       changed: () => broadcast('sessions-changed', { ts: Date.now() }),
       cancelRestart: accountLink.cancelRestart,
       consent: (id, to) => grantOwnerAnswer(ownerAnswers, id, to),
-      // After the restart: its "whose conversation" question answered, and the turn a switch interrupted continued once
-      // its Claude is up (an idle session isn't told anything).
-      carryOn: (id, since, { interrupted }) => {
-        following.add(id);
-        return followSwitch(
-          id,
-          {
-            asks: ownerQuestionShows,
-            answer: (sid) => ownerAnswers.answer(sid),
-            // Up: the host's own Claude for it, started after the switch stopped the old one, says it is at its prompt
-            // (Claude Code's state file, as a note's delivery asks; `restartedReady`).
-            ready: (sid) => restartedReady(agentsBySession(liveAgents(), loadHistory()).get(sid) ?? [], ptyPids(), since),
-            // As `dirigent send`: a published note, typed in now that it is idle.
-            send: async (sid, text) => {
-              const res = await app.request(`/api/sessions/${encodeURIComponent(sid)}/comments`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ side: 'general', status: 'published', body: text }),
-              });
-              if (!res.ok) throw new Error(`queueing it failed (${res.status})`);
-              // Held (its prompt not free): said so, not "told it to continue".
-              const outcome = outcomeFromWire(await res.json().catch(() => null));
-              return outcome.delivery === 'held' ? { held: outcome.held } : {};
-            },
-          },
-          { interrupted },
-        ).finally(() => following.delete(id));
-      },
+      // After the restart: its "whose conversation" question answered, and the turn a switch interrupted (or an API error
+      // had stopped) continued once its Claude is up (an idle session isn't told anything).
+      carryOn: (id, since, { interrupted, failed }) => followUp(id, since, interrupted, !!failed),
     }),
   );
+  /**
+   * A session a switch moved while it wasn't running (`WorktreeSession.switchFollowUp`) runs in the host again — opened,
+   * `dirigent start`, a message to it asleep, a wake, a restore: every start goes through the host, so its terminals are
+   * where it shows. Its follow-up is the switch's, however late: the consent for Claude Code's "whose conversation"
+   * question given again from now (the same checks, account-switch-owner.ts), the question answered, and `continue` when its
+   * turn had stopped on an API error and still is the last one (`nextStartFollowUp`). Taken once, due or not.
+   */
+  const followNextStarts = async (): Promise<void> => {
+    for (const t of ptyTerminals()) {
+      const session = findSession(t.id);
+      const mark = session?.switchFollowUp;
+      if (!session || !mark || following.has(t.id)) continue;
+      const id = t.id;
+      const decided = nextStartFollowUp(
+        mark,
+        Date.parse(t.startedAt),
+        agentOf(session).accounts?.current(session) ?? null,
+        readStatus(id),
+        shownState(session),
+      );
+      if (decided.act === 'wait') continue;
+      if (!(await takeSwitchFollowUp(session.target, session.branch, mark.at).catch(() => false))) continue;
+      const label = `${session.target} ${session.branch}`;
+      if (decided.act === 'drop') {
+        debugLog('INFO', `account switch: ${label}: started again; its switch's follow-up no longer applies (${decided.why}), dropped`);
+        continue;
+      }
+      const { failed } = decided;
+      grantOwnerAnswer(ownerAnswers, id, mark.to);
+      if (failed)
+        switchNote(
+          id,
+          `started on the ${mark.to} account; its turn had stopped on ${failedTurnWords(failed)}: Dirigent tells it to continue once it is ready`,
+          'info',
+        );
+      else debugLog('INFO', `account switch: ${label}: started on the ${mark.to} account; the switch's follow-up runs`);
+      // Its Claude started after the switch left this: one from before can't be up now (it wasn't running).
+      void followUp(id, Date.parse(mark.at), !!failed, !!failed).then(
+        (f) => followUpNotes(f, mark.to, failed ?? undefined).forEach(([text, level]) => switchNote(id, text, level)),
+        (err: unknown) =>
+          switchNote(
+            id,
+            `${failed ? "couldn't tell it to continue" : 'its follow-up failed'}: ${err instanceof Error ? err.message : String(err)}`,
+            'warn',
+          ),
+      );
+    }
+  };
   accountLink.connect(restarter, accountSwitcher);
   mountAccountRoutes(app, {
     switcher: accountSwitcher,
@@ -884,6 +951,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     ? null
     : setInterval(() => {
         void lookForStartupQuestions().catch(() => undefined);
+        void followNextStarts().catch(() => undefined);
         sayCarriedOn();
       }, STARTUP_QUESTION_EVERY_MS);
   startupTimer?.unref?.();
