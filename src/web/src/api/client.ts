@@ -1,5 +1,12 @@
 import type { Comment, CommentAuthor, CommentStatus, CommentSide } from '../../../core/comments/comment-types.js';
-import type { LastReplyWire, SessionBranchSpan, SessionCommit, SessionHistoryWire, UpdateFromMainWire } from '../../../core/api-types.js';
+import type {
+  DetachWire,
+  LastReplyWire,
+  SessionBranchSpan,
+  SessionCommit,
+  SessionHistoryWire,
+  UpdateFromMainWire,
+} from '../../../core/api-types.js';
 import { pointParam, type DiffPoint } from '../../../core/diff/diff-points.js';
 export type { DiffPoint } from '../../../core/diff/diff-points.js';
 export type { SessionBranchSpan, SessionBranchWire, SessionCommit } from '../../../core/api-types.js';
@@ -1100,6 +1107,17 @@ export async function stopSessionProcess(
     body: JSON.stringify({ pid, startedAt }),
   });
   const body = (await res.json().catch(() => ({}))) as import('../../../core/api-types.js').SessionProcessesWire & { error?: string };
+  if (!res.ok) throw new Error(body.error ?? `failed (${res.status})`);
+  return body;
+}
+
+/**
+ * Move a child session to the top level (`POST /api/sessions/:id/detach`): the session that started it no longer
+ * coordinates it — can't send to it or finish it — and both agents are told.
+ */
+export async function detachSession(sessionId: string): Promise<DetachWire> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/detach`, { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as DetachWire & { error?: string };
   if (!res.ok) throw new Error(body.error ?? `failed (${res.status})`);
   return body;
 }

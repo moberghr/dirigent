@@ -1550,7 +1550,9 @@ export type ActivityKind =
   | 'accounts'
   | 'processes'
   /** A note for a session's agent that waits (its prompt not free, or not found on screen). */
-  | 'notes';
+  | 'notes'
+  /** A coordinator's sessions: one moved to the top level (child-detach.ts). */
+  | 'children';
 
 /** One thing a run decided or noticed ("archived …", "kept … because …"). */
 export interface ActivityNote {
@@ -1656,6 +1658,14 @@ export type SendHow = 'typed' | 'next-turn' | 'held' | 'outside' | 'started';
 export type HeldWhy = 'typing' | 'draft' | 'unreadable' | 'old-host';
 
 /** POST /api/sessions/:id/send. */
+/** `POST /api/sessions/:id/detach`: it is at the top level now; whose agent was handed a note about it. */
+export interface DetachWire {
+  ok: true;
+  /** The session that coordinated it. */
+  parentId: string;
+  told: { child: boolean; coordinator: boolean };
+}
+
 export interface SendWire {
   how: SendHow;
   /** With `how: 'held'`: why. */

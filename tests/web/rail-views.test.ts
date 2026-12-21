@@ -343,6 +343,16 @@ describe('nestUnderCoordinators (asked for: sessions a coordinator started, grou
     expect(groups).toBe(plain);
   });
 
+  it('moved to the top level (no startedBy any more): back in its own place in the order, at depth 0', () => {
+    const order = { now: NOW, layout: { sections: [], places: {} }, order: ['k', 'x', 'boss'] };
+    const nested = groupsForView('mine', [session('k', { startedBy: 'boss' }), session('x'), session('boss')], order);
+    expect(nested.nest.depth.get('k')).toBe(1);
+    const moved = groupsForView('mine', [session('k'), session('x'), session('boss')], order);
+    expect(moved.groups.flatMap((x) => x.sessions.map((s) => s.id))).toEqual(['k', 'x', 'boss']);
+    expect(moved.nest.depth.has('k')).toBe(false);
+    expect(moved.nest.kids.has('boss')).toBe(false);
+  });
+
   it('review: groupsForView also gives the order before nesting — what a drag saves', () => {
     const sessions = [session('k', { startedBy: 'boss' }), session('x'), session('boss')];
     const v = groupsForView('mine', sessions, { now: NOW, layout: { sections: [], places: {} }, order: ['k', 'x', 'boss'] });

@@ -4,6 +4,7 @@ import { createStartupQuestions } from '../core/status/startup-question.js';
 import type { SessionLocalReviewWire, SessionPlanWire } from '../core/api-types.js';
 import fs from 'node:fs';
 import { mountSessionControlRoutes } from './routes/session-control-routes.js';
+import { mountChildRoutes } from './routes/child-routes.js';
 import { defaultRunner } from '../core/pr/ship.js';
 import type { NotifyEvent } from '../core/api-types.js';
 import { sessionStacks } from '../core/stacks/stack-sessions.js';
@@ -615,6 +616,17 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
 
   // Driving a session from outside its terminal: send, start, stop, its screen (`dirigent send` …).
   mountSessionControlRoutes(app, { broadcast });
+
+  // Move a child to the top level (its coordinator lets go; both agents told, Activity says so).
+  mountChildRoutes(app, {
+    broadcast,
+    activity: (text, o) => {
+      const run = activity.start('children', 'A session moved to the top level');
+      run.note(text, o);
+      if (o.level === 'warn') run.fail(text);
+      else run.done(text);
+    },
+  });
 
   // Revert an uncommitted file/hunk and tell Claude (posts via the comment
   // route above, so it's delivered like any review note).
