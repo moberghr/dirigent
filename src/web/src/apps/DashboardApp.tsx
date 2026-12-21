@@ -916,6 +916,7 @@ export function DashboardApp({
           onAddRepo={() => menuActions.addRepo(activeSession)}
           onAccount={menuActions.account ? () => menuActions.account!(activeSession) : undefined}
           onKeep={(keep) => menuActions.setKeep(activeSession, keep)}
+          onDetach={() => menuActions.detach(activeSession)}
           prs={prsFor(activeSession)}
           onShipped={backFromSession}
         />
