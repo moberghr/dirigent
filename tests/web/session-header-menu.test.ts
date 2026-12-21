@@ -3,6 +3,7 @@ import { resetKeyboard, setKeyPlatform, takeKeysConfig } from '../../src/web/src
 import type { DevServerState, SessionSummary } from '../../src/web/src/api/client.js';
 import { contextFooter, sessionHeaderItems, type HeaderMenuActions } from '../../src/web/src/state/session-header-menu.js';
 import { prNeedsLine } from '../../src/web/src/state/pr-tab.js';
+import { DETACH_HINT } from '../../src/web/src/state/session-menu.js';
 
 // A leader set, so the session actions have keys to show (by default they have none: the palette runs them).
 // Read as on Windows/Linux whatever runs the test: on a Mac the labels are ⌃ (the host's platform leaked in).
@@ -198,5 +199,20 @@ describe('Restart Claude (asked for: a way to restart a session from the app, to
       error: true,
     });
     expect(restartNote({ now: ['other'], later: [], failed: [] }, 's1').text).toContain('is not running');
+  });
+});
+
+describe('Move to top level (the rail menu’s item, on the header too)', () => {
+  it('only on a live session another one started, with the same hint, running the handler it is given', () => {
+    const detach = vi.fn();
+    const item = (s: SessionSummary, a: HeaderMenuActions = { ...actions(), detach }) =>
+      sessionHeaderItems(s, null, a).find((i) => i.label === 'Move to top level');
+    expect(item(session())).toBeUndefined();
+    expect(item(session({ startedBy: 'boss', archivedAt: '2026-12-21T00:00:00Z' }))).toBeUndefined();
+    expect(item(session({ startedBy: 'boss' }), actions())).toBeUndefined();
+    const it = item(session({ startedBy: 'boss' }));
+    expect(it?.hint).toBe(DETACH_HINT);
+    it!.run();
+    expect(detach).toHaveBeenCalledTimes(1);
   });
 });

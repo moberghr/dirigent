@@ -777,6 +777,12 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     return c.json({ ok: true, keep: body.keep });
   });
 
+  // Move to top level: the demo's sessions were started by nobody, so each is at the top level already (child-detach.ts).
+  app.post('/api/sessions/:id/detach', (c) => {
+    if (!scenario.list().some((w) => w.id === c.req.param('id'))) return c.json({ error: 'unknown session' }, 404);
+    return c.json({ error: 'it was not started by another session: it is at the top level already' }, 409);
+  });
+
   // Naming a session: accepted, not kept (the demo names them after their prompt).
   app.post('/api/sessions/:id/title', (c) => c.json({ ok: true }));
 

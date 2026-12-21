@@ -166,6 +166,22 @@ export function releaseChild(parentId: string, childId: string): boolean {
   });
 }
 
+/**
+ * Move a child to the top level (the rail's "Move to top level", `dirigent coordinate --detach`): whatever session
+ * started or adopted it lets go, and it is an ordinary session again — its coordinator can no longer send to it or
+ * finish it, and it reports to you. One read and one delete in one transaction. A session with no coordinator: said so.
+ */
+export function detachChild(childId: string): { ok: true; parentId: string } | { ok: false; error: string } {
+  return tx((d) => {
+    const row = d.prepare('SELECT data FROM session_parents WHERE session_id = ?').get(childId) as { data: string } | undefined;
+    const link = asLink(row ? json.parse(row.data) : null);
+    // An unreadable row is no link either, and must not keep it nested: it goes too.
+    if (row) d.prepare('DELETE FROM session_parents WHERE session_id = ?').run(childId);
+    if (!link) return { ok: false as const, error: 'it was not started by another session: it is at the top level already' };
+    return { ok: true as const, parentId: link.parentId };
+  });
+}
+
 // -- The checks (pure) ---------------------------------------------------------------------------------------------
 
 export const GRANT_HINT =
