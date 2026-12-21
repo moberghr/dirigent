@@ -15,6 +15,11 @@ import {
   assistantContextReview,
   readAssistantContext,
   writeAssistantContext,
+  assistantWentQuiet,
+  assistantLastPromptMs,
+  noteAssistantPrompt,
+  FRESH_AFTER_MS,
+  BUSY_OUTPUT_MS,
 } from '../../../src/core/agents/assistant.js';
 import { mountAssistantRoutes } from '../../../src/server/routes/assistant-routes.js';
 import { upsertSession } from '../../../src/core/sessions/history.js';
@@ -230,6 +235,25 @@ describe('what it sees', () => {
     writeAssistantContext('The user is looking at the cleanup tab.', 1_000_000);
     expect(readAssistantContext(1_000_000 + 60_000)).toBe('[dirigent dashboard] The user is looking at the cleanup tab.');
     expect(readAssistantContext(1_000_000 + CONTEXT_TTL_MS + 1)).toBeNull();
+  });
+});
+
+describe('when its conversation is over', () => {
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  it('quiet: no prompt for half an hour (or none recorded), and no output just now (it may still be answering)', () => {
+    expect(assistantWentQuiet(null, null, now)).toBe(true);
+    expect(assistantWentQuiet(now - FRESH_AFTER_MS + 1, null, now)).toBe(false);
+    expect(assistantWentQuiet(now - FRESH_AFTER_MS, null, now)).toBe(true);
+    expect(assistantWentQuiet(now - FRESH_AFTER_MS, now - BUSY_OUTPUT_MS + 1, now)).toBe(false);
+    expect(assistantWentQuiet(now - FRESH_AFTER_MS, now - BUSY_OUTPUT_MS, now)).toBe(true);
+  });
+
+  it('the last prompt is kept in its folder; none, or one that is not a time, reads as never', () => {
+    expect(assistantLastPromptMs()).toBeNull();
+    noteAssistantPrompt(now);
+    expect(assistantLastPromptMs()).toBe(now);
+    fs.writeFileSync(path.join(assistantDir(), 'last-prompt.json'), '{"at":"soon"}');
+    expect(assistantLastPromptMs()).toBeNull();
   });
 });
 

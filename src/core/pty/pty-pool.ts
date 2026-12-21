@@ -21,7 +21,7 @@ import { loadConfig } from '../platform/config.js';
 import { hasEnvDelta, type EnvDelta } from '../platform/env-delta.js';
 import { ensureHost, findHost, PtyHostClient, findHostPatient, PtyHostVersionError } from './pty-host-client.js';
 import { logSwallowed, swallow } from '../platform/best-effort.js';
-import { ASSISTANT_ID, prepareAssistantDir } from '../agents/assistant.js';
+import { ASSISTANT_ID, assistantLastPromptMs, assistantWentQuiet, prepareAssistantDir } from '../agents/assistant.js';
 import { accountLoginId, accountOfLoginId } from './account-login-id.js';
 import { accountLoginSpec } from './account-login.js';
 import type { Grid } from './terminal-size.js';
@@ -179,8 +179,16 @@ export async function resumePersistedSessions(): Promise<number> {
  */
 export { ASSISTANT_ID };
 
-/** The assistant runs config `assistantAgent` (Claude Code by default), in its folder written for that agent. */
-export function assistantSpec(): { cwd: string; tool: ReturnType<AgentAdapter['launch']['tool']>; agentEnv?: EnvDelta } {
+/**
+ * The assistant runs config `assistantAgent` (Claude Code by default), in its folder written for that agent. Started
+ * after its conversation went quiet (assistant.ts `FRESH_AFTER_MS`): a new one (`fresh`), not `--continue`.
+ */
+export function assistantSpec(now = Date.now()): {
+  cwd: string;
+  tool: ReturnType<AgentAdapter['launch']['tool']>;
+  agentEnv?: EnvDelta;
+  fresh?: boolean;
+} {
   const settings = agentSettings();
   const agent = assistantAgent(settings);
   // Work's own session, not any session's: the configured default account (`launch.env(null)`).
@@ -189,7 +197,21 @@ export function assistantSpec(): { cwd: string; tool: ReturnType<AgentAdapter['l
     cwd: prepareAssistantDir(agent),
     tool: sessionToolFor(agent.launch.tool(settings), { write: mayStartHost }),
     ...(hasEnvDelta(agentEnv) ? { agentEnv } : {}),
+    // Nothing runs when it is spawned: only when you last asked it something counts.
+    ...(assistantWentQuiet(assistantLastPromptMs(), null, now) ? { fresh: true } : {}),
   };
+}
+
+/**
+ * The pane opened: a running assistant whose conversation went quiet is stopped, so the terminal's next attach starts
+ * it with a new one (`assistantSpec`'s `fresh`). Kept mounted, the pane stays attached while hidden, so it never
+ * idle-sleeps and would otherwise carry one conversation on for as long as the dashboard is open. True when it stopped it.
+ */
+export async function freshenAssistant(now = Date.now()): Promise<boolean> {
+  if (!peekPty(ASSISTANT_ID)) return false;
+  if (!assistantWentQuiet(assistantLastPromptMs(), ptyLastOutputMs(ASSISTANT_ID), now)) return false;
+  await disposePty(ASSISTANT_ID);
+  return true;
 }
 
 /** The scratch folders of the session that started this one (session-children.ts), that exist and are safe to name; none for one nobody started. */
