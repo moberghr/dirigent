@@ -3,9 +3,12 @@
 Notable changes per release. Releases up to 1.16.0 are described in the
 [GitHub Releases](https://github.com/moberghr/dirigent/releases).
 
-## 3.0.6 — 2026-12-21
+## Unreleased
 
 - **Dirigent's skills and the Moberg toolkit no longer load in every Claude on your machine.** Installing Dirigent put its own plugin and `mtk` into your Claude Code setup, so their skills and hooks showed up in every Claude you started, not only in Dirigent's sessions. Now both load only in the sessions Dirigent starts. Dirigent's own skills come with each session and are no longer installed. `mtk` stays installed and up to date but is turned off outside Dirigent; Dirigent turns it off for you once, the first time it runs after this update. If you want `mtk` in every Claude, `claude plugin enable mtk@moberg-plugins` turns it back on and Dirigent leaves it that way. Dirigent's own plugin from an earlier version is not removed by itself: run `dirigent install-skills --session-only` to see what is installed and remove it. Restart Dirigent after updating, or a copy that is still running installs the old plugin again.
+
+## 3.0.6 — 2026-12-21
+
 - **Move a child session to the top level.** A session another one started (or adopted) has **Move to top level** in its rail menu and its page's ⋯ menu: the session that started it lets go — it can no longer send to it or finish it — and the row leaves its coordinator's nest for its own place in the rail. Both agents get a note (the child: report to you directly from now on; the coordinator: it is out of reach), typed in once their prompt is empty, and the coordinator's Activity says so. From a terminal: `dirigent coordinate --detach` in the child's folder (or with its repo and branch). It is yours to do: refused when an agent runs it, except the coordinator letting go of its own child. `dirigent report` in a session nothing coordinates now says nothing was sent and to report to you directly.
 
 ## 3.0.5 — 2026-12-21
