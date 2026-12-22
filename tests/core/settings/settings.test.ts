@@ -31,6 +31,7 @@ import { DEFAULT_TIME_SETTINGS } from '../../../src/core/time/allocate.js';
 import { APP_THEMES, DEFAULT_APP_THEME } from '../../../src/core/settings/app-theme.js';
 import { DEFAULT_TRUSTED_BOTS } from '../../../src/core/pr/pr-review.js';
 import { isIssueKey } from '../../../src/core/time/allocate.js';
+import { TASK_DESIGNS } from '../../../src/core/tasks/task-board.js';
 
 const field = (p: string) => settingAt(p)!;
 
@@ -79,6 +80,23 @@ describe('the settings schema (pure)', () => {
     const kind = field('theme').kind as { type: 'choice'; options: { value: string; label: string }[] };
     expect(kind.options.map((o) => o.value)).toEqual(['system', ...APP_THEMES.map((t) => t.id)]);
     expect(kind.options.slice(1).map((o) => o.label)).toEqual(APP_THEMES.map((t) => t.label));
+  });
+
+  it('the Tasks board has two Theme fields, and its design ids are the board module’s', () => {
+    expect(field('tasks.design').section).toBe('Theme');
+    expect(field('tasks.design').label).toBe('Tasks board design');
+    expect(field('tasks.design').default).toBe('cards');
+    expect(field('tasks.design').kind).toEqual({
+      type: 'choice',
+      options: TASK_DESIGNS.map((d) => ({ value: d.id, label: d.label })),
+    });
+    expect(checkSetting(field('tasks.design'), 'list')).toEqual({ ok: true, value: 'list' });
+    expect(checkSetting(field('tasks.design'), 'corkboard')).toMatchObject({ ok: false });
+    expect(field('tasks.tilt').section).toBe('Theme');
+    expect(field('tasks.tilt').label).toBe('Tilt the sticky notes');
+    expect(field('tasks.tilt').default).toBe(true);
+    expect(checkSetting(field('tasks.tilt'), false)).toEqual({ ok: true, value: false });
+    expect(checkSetting(field('tasks.tilt'), 'no')).toEqual({ ok: false, error: 'on or off' });
   });
 
   it('the terminal’s font size and font name are checked', () => {

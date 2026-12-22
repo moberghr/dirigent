@@ -14,6 +14,8 @@ interface Props {
   inboxCount?: number;
   /** Reviews ready that you haven't submitted (the Reviews tab's number). */
   reviewsCount?: number;
+  /** Tasks still open (the Tasks tab's number). */
+  tasksCount?: number;
   /** Narrow layouts: toggles the session drawer (the button only shows
    *  below the breakpoint, via CSS). */
   onToggleRail?: () => void;
@@ -25,8 +27,6 @@ interface Props {
   usage?: React.ReactNode;
   /** What work is doing in the background (ActivityIndicator): a small dot. */
   activity?: React.ReactNode;
-  /** The Tasks button and its panel (TasksPanel). */
-  tasks?: React.ReactNode;
   /** Help: version, updates, what's new, shortcuts (HelpMenu). */
   help?: React.ReactNode;
   /** Served by the dev server (`dirigent web --dev`): DEV next to the brand. */
@@ -46,6 +46,7 @@ const TABS: TabDef[] = [
   { key: 'sessions', label: 'Sessions', hotkey: 's' },
   { key: 'start', label: 'Start', hotkey: 'w' },
   { key: 'issues', label: 'Issues', hotkey: 'j' },
+  { key: 'tasks', label: 'Tasks', hotkey: 't' },
   { key: 'reviews', label: 'Reviews', hotkey: 'v' },
   { key: 'time', label: 'Time', hotkey: 'h' },
 ];
@@ -59,7 +60,7 @@ const TAB_OF: Partial<Record<DashboardRoute['tab'], DashboardRoute['tab']>> = {
 };
 
 /**
- * Top bar, kept short: brand, the tabs (Inbox, Sessions, Start, Jira), then Tasks, Ask, the background
+ * Top bar, kept short: brand, the tabs (Inbox, Sessions, Start, Issues, Tasks, Reviews, Time), then Ask, the background
  * jobs' dot, the version (Help: updates, what's new, shortcuts) and the theme menu (the app's theme, a setting — see
  * ThemeProvider). The session list is the rail beside every page; a
  * session's own page opens from it.
@@ -70,13 +71,13 @@ export function TopNav({
   onHome,
   inboxCount = 0,
   reviewsCount = 0,
+  tasksCount = 0,
   onToggleRail,
   railOpen = false,
   onAssistant,
   assistantOpen = false,
   usage,
   activity,
-  tasks,
   help,
   dev = false,
 }: Props) {
@@ -124,6 +125,11 @@ export function TopNav({
                   {reviewsCount}
                 </Badge>
               )}
+              {t.key === 'tasks' && tasksCount > 0 && (
+                <Badge kind="count" tone="neutral" className="wd-dash-tab-badge" aria-label={`${tasksCount} open`}>
+                  {tasksCount}
+                </Badge>
+              )}
               {/* What waits for you: the cue's coral, not a failure's red. */}
               {t.key === 'inbox' && inboxCount > 0 && (
                 <Badge kind="count" tone="cue" className="wd-dash-tab-badge" aria-label={`${inboxCount} need you`}>
@@ -135,7 +141,6 @@ export function TopNav({
         ))}
       </ul>
       <div className="wd-dash-topnav-spacer" />
-      {tasks}
       {onAssistant && (
         <Button
           size="sm"

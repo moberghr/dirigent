@@ -28,6 +28,8 @@ interface Props {
   /** Badge on the Inbox tab. */
   inboxCount?: number;
   reviewsCount?: number;
+  /** Tasks still open (the Tasks tab's number). */
+  tasksCount?: number;
   /** Open PRs per session, for the rail badges. */
   prsFor?: PrLookup;
   /** Opens / closes the Ctrl+K assistant (the top-nav button). */
@@ -39,8 +41,6 @@ interface Props {
   activity?: React.ReactNode;
   /** The top bar's Help button: version, updates, what's new, shortcuts (HelpMenu). */
   help?: React.ReactNode;
-  /** The top bar's Tasks button and panel. */
-  tasks?: React.ReactNode;
   /** The rail's drag order (session ids, top first) and what a drag sets. */
   sessionOrder?: string[];
   onReorderSessions?: (order: string[]) => void;
@@ -57,7 +57,7 @@ interface Props {
 /**
  * Three-region dashboard chrome:
  *   ┌──────────────────────────────────────────────────────┐
- *   │ TopNav (brand · Inbox Sessions … · Tasks Ask ●)      │
+ *   │ TopNav (brand · Inbox Sessions … Tasks … · Ask ●)    │
  *   ├──────┬───────────────────────────────────────────────┤
  *   │ Rail │           main slot (children)                │
  *   │      │                                               │
@@ -81,13 +81,13 @@ export function DashboardLayout({
   onNewWorktree,
   inboxCount,
   reviewsCount,
+  tasksCount,
   prsFor,
   onAssistant,
   assistantOpen,
   usage,
   activity,
   help,
-  tasks,
   sessionOrder,
   onReorderSessions,
   sessionMenu,
@@ -127,6 +127,7 @@ export function DashboardLayout({
         onHome={onHome}
         inboxCount={inboxCount}
         reviewsCount={reviewsCount}
+        tasksCount={tasksCount}
         onToggleRail={() => setRailOpen((o) => !o)}
         railOpen={railOpen}
         onAssistant={onAssistant}
@@ -134,7 +135,6 @@ export function DashboardLayout({
         usage={usage}
         activity={activity}
         help={help}
-        tasks={tasks}
       />
       <div
         ref={bodyRef}

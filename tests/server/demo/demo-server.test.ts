@@ -655,6 +655,153 @@ describe('demo server', () => {
   });
 });
 
+describe('the demo tasks board', () => {
+  type TaskWire = { id: number; text: string; done: boolean; color?: string; link?: string; position?: number };
+  const tasks = async () => (await get<{ tasks: TaskWire[] }>('/api/tasks')).tasks;
+  const patch = (id: number, body: unknown) => send('PATCH', `/api/tasks/${id}`, body);
+
+  it('is seeded with all six colours, one task linked to a session of the demo, long and multi-line texts, and some done', async () => {
+    const all = await tasks();
+    const open = all.filter((t) => !t.done);
+    expect(open.length).toBeGreaterThanOrEqual(7);
+    expect(all.filter((t) => t.done).length).toBeGreaterThanOrEqual(2);
+    expect(new Set(open.map((t) => t.color))).toEqual(new Set(['yellow', 'blue', 'green', 'pink', 'purple', 'white']));
+    expect(open.some((t) => t.text.includes('\n'))).toBe(true);
+    expect(open.some((t) => t.text.length > 100)).toBe(true);
+    const linked = all.filter((t) => t.link);
+    expect(linked).toHaveLength(1);
+    const live = await sessions();
+    expect(live.some((s) => `${s.target}:${s.branch}` === linked[0].link)).toBe(true);
+    // Listed in the board's order: the open ones first, by their positions.
+    expect(open.map((t) => t.position)).toEqual(open.map((_, i) => i));
+    expect(all.slice(0, open.length)).toEqual(open);
+  });
+
+  it('POST takes a colour and answers the task; a bad colour is a 400 that adds nothing', async () => {
+    const before = (await tasks()).length;
+    const made = (await (await send('POST', '/api/tasks', { text: 'Pink one', color: 'pink' })).json()) as {
+      task: TaskWire;
+      tasks: TaskWire[];
+    };
+    expect(made.task).toMatchObject({ text: 'Pink one', color: 'pink' });
+    expect(made.tasks[0].id).toBe(made.task.id); // a new task goes first
+    expect(made.tasks).toHaveLength(before + 1);
+    expect((await send('POST', '/api/tasks', { text: 'Teal one', color: 'teal' })).status).toBe(400);
+    expect(await tasks()).toHaveLength(before + 1);
+  });
+
+  it('PATCH takes a colour, links a session of the demo by its id and unlinks with null', async () => {
+    const target = (await tasks()).find((t) => !t.done && !t.link)!;
+    const live = (await sessions()).find((s) => !s.archivedAt)!;
+    const colored = (await (await patch(target.id, { color: 'purple' })).json()) as { task: TaskWire };
+    expect(colored.task.color).toBe('purple');
+    const linked = (await (await patch(target.id, { session: live.id })).json()) as { task: TaskWire; tasks: TaskWire[] };
+    expect(linked.task.link).toBe(`${live.target}:${live.branch}`);
+    expect(linked.tasks.find((t) => t.id === target.id)?.link).toBe(`${live.target}:${live.branch}`);
+    const unlinked = (await (await patch(target.id, { session: null })).json()) as { task: TaskWire };
+    expect(unlinked.task.link).toBeUndefined();
+  });
+
+  it('a refused PATCH changes nothing: a bad colour is a 400 and an unknown session a 404, whatever else the body carried', async () => {
+    const before = await tasks();
+    const target = before.find((t) => !t.done)!;
+    expect((await patch(target.id, { text: 'Changed', done: true, color: 'teal' })).status).toBe(400);
+    const unknown = await patch(target.id, { text: 'Changed', done: true, color: 'pink', session: 'no-such-session' });
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toEqual({ error: 'unknown session' });
+    expect((await patch(target.id, { session: 42 })).status).toBe(400);
+    expect((await patch(9999, { color: 'blue' })).status).toBe(404);
+    expect(await tasks()).toEqual(before);
+  });
+
+  it('a link comes only from a session id: text sent as a link is not kept', async () => {
+    const target = (await tasks()).find((t) => !t.done && !t.link)!;
+    await patch(target.id, { link: 'evil:somewhere' });
+    expect((await tasks()).find((t) => t.id === target.id)?.link).toBeUndefined();
+  });
+
+  it('PATCH done:false on a done task reopens it first in the list, with one tasks-changed', async () => {
+    const seen: string[] = [];
+    const done = (await tasks()).find((t) => t.done)!;
+    const off = scenario.subscribe((e) => seen.push(e.event));
+    const res = await patch(done.id, { done: false });
+    off();
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { task: TaskWire; tasks: TaskWire[] };
+    expect(body.task).toMatchObject({ id: done.id, done: false });
+    expect(body.tasks[0].id).toBe(done.id);
+    expect((await tasks())[0].id).toBe(done.id);
+    expect(seen.filter((e) => e === 'tasks-changed')).toHaveLength(1);
+  });
+
+  it('PATCH done:false on a task that is already open leaves it where it is', async () => {
+    const before = await tasks();
+    const open = before.filter((t) => !t.done);
+    const last = open[open.length - 1];
+    expect((await patch(last.id, { done: false })).status).toBe(200);
+    expect((await tasks()).map((t) => t.id)).toEqual(before.map((t) => t.id));
+  });
+
+  it('an empty PATCH answers the task unchanged and emits nothing; of a task that is not there, a 404', async () => {
+    const before = await tasks();
+    const target = before[0];
+    const seen: string[] = [];
+    const off = scenario.subscribe((e) => seen.push(e.event));
+    const res = await patch(target.id, {});
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { task: TaskWire }).task).toEqual(target);
+    expect((await patch(9999, {})).status).toBe(404);
+    off();
+    expect(await tasks()).toEqual(before);
+    expect(seen.filter((e) => e === 'tasks-changed')).toEqual([]);
+  });
+
+  it('POST keeps a link as the text it is sent (it is not looked up as a session)', async () => {
+    const made = (await (await send('POST', '/api/tasks', { text: 'Linked by hand', link: 'anything:at/all' })).json()) as {
+      task: TaskWire;
+    };
+    expect(made.task.link).toBe('anything:at/all');
+    expect((await tasks()).find((t) => t.id === made.task.id)?.link).toBe('anything:at/all');
+    expect((await send('POST', '/api/tasks', { text: 'x', link: 42 })).status).toBe(400);
+  });
+
+  it('POST /move puts an open task before another and answers {task, tasks}; a task that is not open is a 404', async () => {
+    const all = await tasks();
+    const open = all.filter((t) => !t.done);
+    const last = open[open.length - 1];
+    const res = await send('POST', `/api/tasks/${last.id}/move`, { before: open[0].id });
+    expect(res.status).toBe(200);
+    const moved = (await res.json()) as { task: TaskWire; tasks: TaskWire[] };
+    expect(moved.task.id).toBe(last.id);
+    expect(moved.tasks.filter((t) => !t.done).map((t) => t.id)).toEqual([last.id, ...open.slice(0, -1).map((t) => t.id)]);
+    expect((await tasks()).map((t) => t.id)).toEqual(moved.tasks.map((t) => t.id));
+
+    const atEnd = (await (await send('POST', `/api/tasks/${last.id}/move`, { before: null })).json()) as { tasks: TaskWire[] };
+    expect(atEnd.tasks.filter((t) => !t.done).map((t) => t.id)).toEqual([...open.slice(0, -1).map((t) => t.id), last.id]);
+
+    const before = await tasks();
+    const done = all.find((t) => t.done)!;
+    expect((await send('POST', `/api/tasks/${done.id}/move`, { before: open[0].id })).status).toBe(404);
+    expect((await send('POST', '/api/tasks/9999/move', { before: null })).status).toBe(404);
+    expect((await send('POST', `/api/tasks/${last.id}/move`, { before: 'x' })).status).toBe(400);
+    expect(await tasks()).toEqual(before);
+  });
+
+  it('every mutating route emits tasks-changed', async () => {
+    const seen: string[] = [];
+    const off = scenario.subscribe((e) => seen.push(e.event));
+    const target = (await tasks()).find((t) => !t.done)!;
+    const live = (await sessions()).find((s) => !s.archivedAt)!;
+    await send('POST', '/api/tasks', { text: 'x' });
+    await patch(target.id, { color: 'blue' });
+    await patch(target.id, { session: live.id });
+    await send('POST', `/api/tasks/${target.id}/move`, { before: null });
+    await send('DELETE', `/api/tasks/${target.id}`);
+    off();
+    expect(seen.filter((e) => e === 'tasks-changed')).toHaveLength(5);
+  });
+});
+
 describe("Fix it myself's sessions in the demo (#64 F010)", () => {
   it('a new session is made with no first prompt (never its name as one); the instruction arrives as a note it answers', async () => {
     const { demoReviewSessions } = await import('../../../src/server/demo/demo-server.js');

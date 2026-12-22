@@ -344,24 +344,109 @@ test('Today lists what each session did, and the palette gets there', async ({ p
   await expect(page).toHaveURL(/#\/s\/demo-api-feat-invoice-export\/diff$/);
 });
 
-test('Today is a view of Sessions, and Tasks is a panel in the top bar', async ({ page }) => {
+test('Today is a view of Sessions', async ({ page }) => {
   await page.goto(`${url}#/sessions`);
   await page.getByRole('button', { name: 'Today', exact: true }).click();
   await expect(page).toHaveURL(/#\/today$/);
   await expect(page.getByRole('tab', { name: 'Sessions' })).toHaveAttribute('aria-selected', 'true');
   await page.getByRole('button', { name: 'Now', exact: true }).click();
   await expect(page).toHaveURL(/#\/sessions$/);
+});
 
-  await page.getByRole('button', { name: 'Tasks', exact: true }).click();
-  const panel = page.getByRole('dialog', { name: 'Tasks' });
-  await expect(panel).toContainText('Rate-limit the public invoices API');
-  await page.keyboard.press('Escape');
-  await expect(panel).toHaveCount(0);
-  // The palette's Tasks opens it, and again closes it (a popover leaves the keys working).
-  await runCommand(page, 'Tasks (open / close)');
-  await expect(panel).toBeVisible();
-  await runCommand(page, 'Tasks (open / close)');
-  await expect(panel).toHaveCount(0);
+test('Tasks is a page of notes: its count, a note added, the session chip, the filter and the three designs', async ({ page }) => {
+  await page.goto(`${url}#/sessions`);
+  // The tab sits in the top bar with the open count (the demo has 8 open and 3 done).
+  const tab = page.getByRole('tab', { name: /^Tasks/ });
+  await expect(tab.locator('.wd-dash-tab-badge')).toHaveText('8');
+  await tab.click();
+  await expect(page).toHaveURL(/#\/tasks$/);
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+
+  const board = page.locator('ul.wd-task-board').first();
+  const notes = board.locator('li[data-task-note]');
+  await expect(notes).toHaveCount(8);
+  await expect(notes.first()).toContainText('Rate-limit the public invoices API');
+  // A note linked to a live session shows it as a chip, and opens it.
+  const linked = notes.filter({ hasText: 'brand filter' });
+  await expect(linked.locator('.wd-task-note-chip')).toContainText('feat/search-filters');
+
+  // Quick add puts a note first and moves the count.
+  await page.getByLabel('New task').fill('Check the e2e note');
+  await page.getByRole('button', { name: 'Add note' }).click();
+  await expect(notes).toHaveCount(9);
+  await expect(notes.first()).toContainText('Check the e2e note');
+  await expect(tab.locator('.wd-dash-tab-badge')).toHaveText('9');
+
+  // The filter: Done shows the pile, All shows both.
+  const filter = page.getByRole('tablist', { name: 'Show' });
+  await expect(filter.getByRole('tab', { name: 'Open · 9' })).toHaveAttribute('aria-selected', 'true');
+  await filter.getByRole('tab', { name: 'Done · 3' }).click();
+  await expect(page.locator('ul.wd-task-pile li[data-task-note]')).toHaveCount(3);
+  await expect(page.locator('ul.wd-task-board:not(.wd-task-pile)')).toHaveCount(0);
+  await filter.getByRole('tab', { name: 'All · 12' }).click();
+  await expect(page.locator('ul.wd-task-pile li[data-task-note]')).toHaveCount(3);
+  await expect(notes).toHaveCount(9);
+  await filter.getByRole('tab', { name: 'Open · 9' }).click();
+
+  // The design: Cards is the default; the menu switches to Sticky notes and List.
+  await expect(page.locator('ul.wd-task-board-cards')).toBeVisible();
+  await page.getByRole('button', { name: 'Design' }).click();
+  await expect(page.getByRole('menuitemradio')).toHaveCount(3);
+  await expect(page.getByRole('menuitemradio', { name: 'Cards' })).toHaveAttribute('aria-checked', 'true');
+  await page.getByRole('menuitemradio', { name: 'Sticky notes' }).click();
+  await expect(page.locator('ul.wd-task-board-sticky')).toBeVisible();
+  await page.getByRole('button', { name: 'Design' }).click();
+  await page.getByRole('menuitemradio', { name: 'List' }).click();
+  await expect(page.locator('ul.wd-task-board-list')).toBeVisible();
+  await expect(page.locator('ul.wd-task-board-list li[data-task-note]')).toHaveCount(9);
+
+  // The linked note's chip opens its session.
+  await linked.locator('.wd-task-note-chip').click();
+  await expect(page).toHaveURL(/#\/s\/[^/]*search-filters/);
+  await expect(page.locator('.wd-session-detail-header')).toContainText('feat/search-filters');
+});
+
+test('Start a worktree on a note: New worktree on todo/<its slug>, and the note shows the new session once it is created', async ({
+  page,
+}) => {
+  await page.goto(`${url}#/tasks`);
+  const note = (text: string) => page.locator('ul.wd-task-board li[data-task-note]', { hasText: text });
+  const dialog = page.locator('.wd-modal');
+
+  // Closed without creating: the note stays unlinked.
+  await note('Remove the old checkout feature flag').getByRole('button', { name: 'Start a worktree' }).click();
+  await expect(dialog.locator('input[name="branch"]')).toHaveValue('todo/remove-the-old-checkout-feature-flag');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(note('Remove the old checkout feature flag').locator('.wd-task-note-chip')).toHaveCount(0);
+  await expect(note('Remove the old checkout feature flag').getByRole('button', { name: 'Start a worktree' })).toBeVisible();
+
+  // Created: the app opens the new session; back on Tasks, the note shows its chip.
+  await note('Rate-limit the public invoices API').getByRole('button', { name: 'Start a worktree' }).click();
+  await expect(dialog.locator('input[name="branch"]')).toHaveValue('todo/rate-limit-the-public-invoices-api');
+  // More than one project: it is yours to pick.
+  await dialog.getByPlaceholder('Type to find a project…').click();
+  await dialog.getByRole('option').first().click();
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(page).toHaveURL(/\/term$/);
+  await page.getByRole('tab', { name: /^Tasks/ }).click();
+  const chip = note('Rate-limit the public invoices API').locator('button.wd-task-note-chip');
+  await expect(chip).toContainText('todo/rate-limit-the-public-invoices-api');
+  // The other note is still unlinked.
+  await expect(note('Remove the old checkout feature flag').locator('.wd-task-note-chip')).toHaveCount(0);
+});
+
+test('the palette goes to Tasks, and a note is marked done from its strip', async ({ page }) => {
+  await page.goto(`${url}#/sessions`);
+  await expect(page.getByRole('tab', { name: /^Tasks/ })).toBeVisible();
+  // `g t` is the leader's (none is set by default): the palette runs the same command.
+  await runCommand(page, 'Go to Tasks');
+  await expect(page).toHaveURL(/#\/tasks$/);
+  const first = page.locator('ul.wd-task-board li[data-task-note]').first();
+  await first.getByRole('button', { name: 'Mark done' }).click();
+  await expect(page.locator('ul.wd-task-pile')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Done · 4' }).click();
+  await expect(page.locator('ul.wd-task-pile li[data-task-note]', { hasText: 'Rate-limit the public invoices API' })).toHaveCount(1);
 });
 
 test('a split-view diff lays its columns out at full width', async ({ page }) => {

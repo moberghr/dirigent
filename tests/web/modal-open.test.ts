@@ -14,8 +14,8 @@ describe('modalOpen: what takes the keyboard from the shortcuts', () => {
     }
   });
 
-  it('a popover (Tasks, Activity, the legend) does not: g t closes the panel it opened', () => {
-    document.body.innerHTML = '<div role="dialog" data-popover aria-label="Tasks"></div>';
+  it('a popover (Activity, the legend) does not: the shortcuts keep working while it is open', () => {
+    document.body.innerHTML = '<div role="dialog" data-popover aria-label="Activity"></div>';
     expect(modalOpen()).toBe(false);
     document.body.innerHTML = '';
     expect(modalOpen()).toBe(false);

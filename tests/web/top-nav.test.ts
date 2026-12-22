@@ -1,23 +1,17 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, createElement, useState } from 'react';
+import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { SessionSummary } from '../../src/web/src/api/client.js';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const h = vi.hoisted(() => ({ tasks: [{ id: 1, text: 'Fix the CSV export', done: false, createdAt: '' }] }));
 vi.mock('../../src/web/src/api/events.js', () => ({ useSse: () => {} }));
-vi.mock('../../src/web/src/api/panes.js', async (orig) => ({
-  ...(await orig<typeof import('../../src/web/src/api/panes.js')>()),
-  fetchTasks: async () => ({ tasks: h.tasks }),
-}));
 
 import { TopNav } from '../../src/web/src/components/Dashboard/TopNav.js';
 import { AssistantPanel } from '../../src/web/src/components/Dashboard/AssistantPanel.js';
 import { setKeyPlatform, takeKeysConfig } from '../../src/web/src/state/keyboard.js';
 import { NowTodayToggle } from '../../src/web/src/components/Dashboard/NowTodayToggle.js';
-import { TasksPanel } from '../../src/web/src/components/Dashboard/TasksPanel.js';
 import { backgroundLine, railDetails } from '../../src/web/src/components/Dashboard/SessionRail.js';
 
 let container: HTMLDivElement;
@@ -31,21 +25,30 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
 });
-const flush = () =>
-  act(async () => {
-    await new Promise((r) => setTimeout(r, 0));
-  });
 const tabs = () =>
   [...container.querySelectorAll('[role="tab"]')].map((t) =>
     t.getAttribute('aria-selected') === 'true' ? `[${t.textContent}]` : t.textContent,
   );
 
 describe('TopNav', () => {
-  it('a short bar: Inbox (with its count), Sessions, Start, Jira, Reviews, Time; no version, no scope pill', () => {
+  it('a short bar: Inbox (with its count), Sessions, Start, Issues, Tasks, Reviews, Time; no version, no scope pill', () => {
     act(() => root.render(createElement(TopNav, { active: 'inbox', onSelect: () => {}, onHome: () => {}, inboxCount: 3 })));
-    expect(tabs()).toEqual(['[Inbox3]', 'Sessions', 'Start', 'Issues', 'Reviews', 'Time']);
+    expect(tabs()).toEqual(['[Inbox3]', 'Sessions', 'Start', 'Issues', 'Tasks', 'Reviews', 'Time']);
     expect(container.querySelector('.wd-dash-version')).toBeNull();
     expect(container.textContent).not.toMatch(/v\d|dev/);
+  });
+
+  it('Tasks is a tab with its open count while there are any; no Tasks button or panel is left', () => {
+    const render = (tasksCount?: number) =>
+      act(() => root.render(createElement(TopNav, { active: 'tasks', onSelect: () => {}, onHome: () => {}, tasksCount })));
+    render(4);
+    expect(tabs()).toEqual(['Inbox', 'Sessions', 'Start', 'Issues', '[Tasks4]', 'Reviews', 'Time']);
+    expect(container.querySelector('[aria-label="4 open"]')).not.toBeNull();
+    expect(container.querySelector('.wd-topnav-btn')).toBeNull();
+    expect(container.querySelector('.wd-tasks-popover, .wd-tasks-panel')).toBeNull();
+    render(0);
+    expect(tabs()).toContain('[Tasks]');
+    expect(container.querySelector('[aria-label$=" open"]')).toBeNull();
   });
 
   it('Today and Clean up are Sessions views: Sessions shows as current', () => {
@@ -65,31 +68,6 @@ describe('NowTodayToggle', () => {
     expect(today.getAttribute('aria-pressed')).toBe('false');
     act(() => today.click());
     expect(onChange).toHaveBeenCalledWith('today');
-  });
-});
-
-describe('TasksPanel', () => {
-  function Harness({ onPick }: { onPick: (t: unknown) => void }) {
-    const [open, setOpen] = useState(false);
-    return createElement(TasksPanel, { open, onOpenChange: setOpen, onPick });
-  }
-  const panel = () => container.querySelector('.wd-tasks-panel');
-
-  it('opens under its button, lists the tasks, and Esc or a click elsewhere closes it', async () => {
-    act(() => root.render(createElement(Harness, { onPick: () => {} })));
-    expect(panel()).toBeNull();
-    act(() => container.querySelector<HTMLButtonElement>('.wd-topnav-btn')!.click());
-    await flush();
-    expect(panel()!.textContent).toContain('Fix the CSV export');
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    });
-    expect(panel()).toBeNull();
-    act(() => container.querySelector<HTMLButtonElement>('.wd-topnav-btn')!.click());
-    act(() => {
-      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    });
-    expect(panel()).toBeNull();
   });
 });
 

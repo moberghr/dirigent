@@ -1,0 +1,490 @@
+/* The Tasks page (TasksTab, TaskNote, LinkSessionDialog). Its own stylesheet, loaded after dashboard.css (main.tsx).
+   Its controls are the shared pieces (ui/ui.css): this places them and draws the page's own elements — the board, a
+   note, its strip, its tools (+ ✓ ↶) and its session chip — in three designs: Sticky notes, Cards and List
+   (`.wd-task-board-<design>`, Settings `tasks.design`). A note is `li.wd-task-note.wd-note-<colour>`. */
+
+/* ---- A note's colour --------------------------------------------------------------------------------------------- */
+
+/* Sticky notes: six papers, the same in every app theme (paper is paper): a lighter top, the paper, a darker strip, one
+   dark ink that reads on all three (4.5:1 or better: tests/web/tasks-style.test.ts). Cards and List: `--note-edge`,
+   the session colours of the theme, a pink of the page's own and the theme's border for white. */
+.wd-note-yellow {
+  --note-paper-top: #fffbd0;
+  --note-paper: #fff19c;
+  --note-strip: #f6df72;
+  --note-ink: #3b3212;
+  --note-edge: var(--tag-yellow);
+}
+.wd-note-blue {
+  --note-paper-top: #e6f2ff;
+  --note-paper: #cde3fb;
+  --note-strip: #afd0f3;
+  --note-ink: #13304f;
+  --note-edge: var(--tag-blue);
+}
+.wd-note-green {
+  --note-paper-top: #ebf8de;
+  --note-paper: #d3eebd;
+  --note-strip: #b6dd98;
+  --note-ink: #1d3a10;
+  --note-edge: var(--tag-green);
+}
+.wd-note-pink {
+  --note-paper-top: #ffe9f3;
+  --note-paper: #fcd2e5;
+  --note-strip: #f3b4d0;
+  --note-ink: #4a1530;
+  --note-edge: var(--task-pink);
+}
+.wd-note-purple {
+  --note-paper-top: #f1e9ff;
+  --note-paper: #e1d2fb;
+  --note-strip: #cbb6f1;
+  --note-ink: #2e1a50;
+  --note-edge: var(--tag-purple);
+}
+.wd-note-white {
+  --note-paper-top: #ffffff;
+  --note-paper: #f4f4f0;
+  --note-strip: #e3e3dc;
+  --note-ink: #2a2a2a;
+  --note-edge: var(--border);
+}
+
+/* The menu's colour row (the shared MenuSwatches paints a swatch from `--tag`): each paper's strip, the white one
+   with an edge that shows on a light menu (a 1.5 px rim under the white, in the swatch's own background). */
+.wd-note-swatch-yellow {
+  --tag: #f6df72;
+}
+.wd-note-swatch-blue {
+  --tag: #afd0f3;
+}
+.wd-note-swatch-green {
+  --tag: #b6dd98;
+}
+.wd-note-swatch-pink {
+  --tag: #f3b4d0;
+}
+.wd-note-swatch-purple {
+  --tag: #cbb6f1;
+}
+.wd-note-swatch-white {
+  --tag: linear-gradient(#fff 0 0) center / calc(100% - 3px) calc(100% - 3px) no-repeat, #8c959f;
+}
+
+/* ---- The page ---------------------------------------------------------------------------------------------------- */
+
+.wd-tab-tasks {
+  /* Cards' and List's pink: the page's own (the session colours have none), one for each base. */
+  --task-pink: #d6409f;
+  --note-gap: var(--space-4);
+}
+:root[data-theme='dark'] .wd-tab-tasks {
+  --task-pink: #e48cc0;
+}
+
+/* The scroller under the header; its width decides List's layout (a container: the menus and dialogs sit outside it). */
+.wd-task-page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-4) var(--space-6) var(--space-8);
+  container: tasks / inline-size;
+}
+
+/* Quick add: the field, Add note, and the quiet line beside them (under them once it doesn't fit). */
+.wd-task-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-6);
+}
+.wd-task-add-field {
+  flex: 1 1 240px;
+  min-width: 0;
+  max-width: 480px;
+}
+.wd-task-add-hint {
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.wd-task-pile-title {
+  margin-top: var(--space-8);
+}
+
+/* ---- The board, and what every note has ------------------------------------------------------------------------- */
+
+.wd-task-board {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--note-gap);
+}
+
+.wd-task-note {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-radius: var(--radius-sm);
+}
+.wd-task-note:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.wd-task-note[draggable='true'] {
+  cursor: grab;
+}
+.wd-task-note-dragging {
+  opacity: 0.45;
+}
+
+/* Where a dragged note would land: an accent line in the gap on that side (left / right on a board, above / below in List). */
+.wd-task-note-drop-before::after,
+.wd-task-note-drop-after::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  pointer-events: none;
+}
+.wd-task-note-drop-before::after {
+  left: calc(var(--note-gap) / -2 - 1.5px);
+}
+.wd-task-note-drop-after::after {
+  right: calc(var(--note-gap) / -2 - 1.5px);
+}
+
+/* The strip on top: + (to the quick-add field) and ✓, or ↶ once done. */
+.wd-task-note-strip {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  flex-shrink: 0;
+  padding: var(--space-1);
+}
+.wd-task-note-tool {
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-lg);
+  line-height: 1;
+  cursor: pointer;
+}
+.wd-task-note-tool:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.wd-task-note-tool:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Its text: its own line breaks, a long word broken, scrolled inside the note when there is more than fits. */
+.wd-task-note-text {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0 var(--space-3);
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+.wd-task-note-done .wd-task-note-text {
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+/* The text box while it is edited (TextArea): where it sits; its look is the piece's. */
+.wd-task-note-edit {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 var(--space-2);
+  resize: none;
+}
+
+/* The foot: the session chip or Start a worktree, and the age on the right. */
+.wd-task-note-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-xs);
+}
+.wd-task-note-start {
+  min-width: 0;
+}
+.wd-task-note-age {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.wd-task-note-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+  height: var(--control-h-sm);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--note-chip-border, var(--border));
+  border-radius: var(--radius-sm);
+  background: var(--note-chip-bg, transparent);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+button.wd-task-note-chip:hover {
+  background: var(--note-chip-hover, var(--hover));
+}
+.wd-task-note-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.wd-task-note-chip-archived {
+  border-style: dashed;
+}
+.wd-task-note-chip-gone {
+  border-style: dotted;
+  font-style: italic;
+  cursor: default;
+}
+.wd-task-note-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+
+/* ---- Sticky notes ------------------------------------------------------------------------------------------------ */
+
+/* Square paper notes in a wrapping grid, each the same size whatever its text (that scrolls inside it). */
+.wd-task-board-sticky {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 184px), 216px));
+  gap: var(--space-6) var(--space-4);
+  padding: var(--space-1);
+}
+.wd-task-board-sticky .wd-task-note {
+  aspect-ratio: 1;
+  color: var(--note-ink);
+  background: linear-gradient(to bottom, var(--note-paper-top), var(--note-paper));
+  border-radius: var(--radius-sm);
+  box-shadow:
+    0 1px 1px rgba(0, 0, 0, 0.12),
+    0 6px 12px -4px rgba(0, 0, 0, 0.3);
+  transform: rotate(var(--note-tilt, 0deg));
+  transition:
+    transform 0.12s ease-out,
+    box-shadow 0.12s ease-out;
+  --note-chip-border: rgba(0, 0, 0, 0.18);
+  --note-chip-bg: rgba(255, 255, 255, 0.45);
+  --note-chip-hover: rgba(255, 255, 255, 0.75);
+}
+.wd-task-board-sticky .wd-task-note:hover,
+.wd-task-board-sticky .wd-task-note:focus-visible {
+  transform: rotate(0deg) translateY(-2px);
+  box-shadow:
+    0 1px 1px rgba(0, 0, 0, 0.12),
+    0 10px 18px -6px rgba(0, 0, 0, 0.35);
+}
+.wd-task-board-sticky .wd-task-note-strip {
+  background: var(--note-strip);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  padding: 0 var(--space-1);
+}
+.wd-task-board-sticky .wd-task-note-text {
+  padding: var(--space-2) var(--space-3) 0;
+  font-family: var(--font-hand);
+  font-size: var(--text-lg);
+  line-height: 1.45;
+}
+.wd-task-board-sticky .wd-task-note-done {
+  filter: saturate(0.6);
+}
+@media (prefers-reduced-motion: reduce) {
+  .wd-task-board-sticky .wd-task-note {
+    transition: none;
+  }
+}
+
+/* ---- Cards ------------------------------------------------------------------------------------------------------- */
+
+/* The app's own flat card: its surface, border and type; the note's colour only as the 3 px top edge. */
+.wd-task-board-cards {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+}
+.wd-task-board-cards .wd-task-note {
+  min-height: 132px;
+  max-height: 260px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--note-edge);
+  border-radius: var(--radius-lg);
+  font-size: var(--text-md);
+  line-height: 1.5;
+}
+.wd-task-board-cards .wd-task-note-strip,
+.wd-task-board-cards .wd-task-note-foot,
+.wd-task-board-cards .wd-task-note-done .wd-task-note-text {
+  color: var(--muted);
+}
+.wd-task-board-cards .wd-task-note-tool:hover,
+.wd-task-board-cards .wd-task-note-tool:focus-visible {
+  color: var(--fg);
+}
+
+/* ---- List -------------------------------------------------------------------------------------------------------- */
+
+/* One row a note: its colour square, the text, the chip and age, ✓. Dense, for many tasks. */
+.wd-task-board-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  border-top: 1px solid var(--border);
+}
+.wd-task-board-list .wd-task-note {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: 'square text foot strip';
+  align-items: center;
+  column-gap: var(--space-3);
+  min-height: var(--control-h-lg);
+  padding: var(--space-1) var(--space-2);
+  color: var(--fg);
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  font-size: var(--text-md);
+  line-height: 1.5;
+}
+.wd-task-board-list .wd-task-note:hover {
+  background: var(--hover);
+}
+.wd-task-board-list .wd-task-note::before {
+  content: '';
+  grid-area: square;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--note-edge);
+}
+.wd-task-board-list .wd-task-note:focus-visible {
+  outline-offset: -2px;
+}
+.wd-task-board-list .wd-task-note-strip {
+  grid-area: strip;
+  padding: 0;
+  color: var(--muted);
+}
+.wd-task-board-list .wd-task-note-tool:hover {
+  color: var(--fg);
+}
+/* A row has no + (the quick-add field is right above). */
+.wd-task-board-list .wd-task-note-tool-add {
+  display: none;
+}
+/* Three whole lines at most (the row's line height is 1.5), longer text scrolls inside the row. The space above and
+   below is a margin, outside the capped box: inside it, it would cut the third line. */
+.wd-task-board-list .wd-task-note-text {
+  grid-area: text;
+  max-height: 4.5em;
+  margin: var(--space-1) 0;
+  padding: 0;
+}
+.wd-task-board-list .wd-task-note-edit {
+  grid-area: text;
+  margin: var(--space-1) 0;
+}
+.wd-task-board-list .wd-task-note-foot {
+  grid-area: foot;
+  min-width: 0;
+  max-width: 320px;
+  padding: 0;
+  color: var(--muted);
+}
+.wd-task-board-list .wd-task-note.wd-task-note-done {
+  color: var(--muted);
+}
+/* The line above or below the row, not beside it. */
+.wd-task-board-list .wd-task-note-drop-before::after,
+.wd-task-board-list .wd-task-note-drop-after::after {
+  left: 0;
+  right: 0;
+  top: auto;
+  bottom: auto;
+  width: auto;
+  height: 3px;
+}
+.wd-task-board-list .wd-task-note-drop-before::after {
+  top: -1.5px;
+}
+.wd-task-board-list .wd-task-note-drop-after::after {
+  bottom: -1.5px;
+}
+/* Narrow: the chip and age go under the text. */
+@container tasks (max-width: 560px) {
+  .wd-task-board-list .wd-task-note {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'square text strip'
+      '. foot foot';
+  }
+  .wd-task-board-list .wd-task-note-foot {
+    max-width: none;
+    padding-bottom: var(--space-1);
+  }
+}
+@media (max-width: 720px) {
+  .wd-task-page {
+    padding: var(--space-3) var(--space-4) var(--space-6);
+  }
+}
+
+/* ---- Link to a session (LinkSessionDialog) ----------------------------------------------------------------------- */
+
+.wd-task-link-filter {
+  width: 100%;
+}
+.wd-task-link-list {
+  list-style: none;
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+/* A row's name: its status icon centred on the text's line, the name cut with an ellipsis when it is long. */
+.wd-task-link-row-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  vertical-align: top;
+}
+.wd-task-link-row-branch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wd-task-link-empty {
+  margin: var(--space-3) 0 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+}

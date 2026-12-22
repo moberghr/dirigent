@@ -13,7 +13,8 @@ src/
     spa-handler.ts, terminal-ws.ts, presence.ts, loop-watch.ts, shared-fetch.ts
   core/                     every piece of logic, by feature — both front-ends call it
     api-types.ts            the wire types every front-end shares (SPA included)
-    tasks.ts                `dirigent todo`
+    tasks.ts                `dirigent todo` and the Tasks page's store
+    tasks/                  the Tasks board's pure part (task-board.ts: colours, designs, order, link text; import-free, shared with the SPA and the demo)
     agents/                 the agent interface (types.ts), the registry (index.ts), the
                             Ctrl+K assistant, skills, group instructions;
       claude/               everything Claude Code's (only index.ts imports it)
@@ -52,7 +53,7 @@ src/
                             package root, work's own binary (work-bin), launching editors/URLs (launch), agent-shell (whether a process runs under an agent's shell)
   completions/              shell completions
   web/src/                  the React SPA (Vite → dist/web): apps/, components/, state/, hooks/
-                            (components/Plan/: the Plan tab's data model, diagram, code, decisions, threads; state/plan/, one file per section)
+                            (components/Plan/: the Plan tab's data model, diagram, code, decisions, threads; state/plan/, one file per section; components/Tasks/: the Tasks page's note and link dialog, styles/pages/tasks.css)
 tests/                      mirrors src/ (tests/core/<feature>/, tests/server/, tests/commands/, …)
 ```
 

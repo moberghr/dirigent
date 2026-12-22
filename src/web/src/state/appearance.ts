@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { isAppThemeId, resolveAppTheme, type AppThemeId, type ResolvedAppTheme } from '../../../core/settings/app-theme.js';
 import { resolveTerminalStyle, type TerminalStyle } from '../../../core/settings/terminal-style.js';
+import { asTaskDesign, type TaskDesign } from '../../../core/tasks/task-board.js';
 import type { SettingsWire } from '../../../core/api-types.js';
 import { fetchSettings, saveSetting } from '../api/panes.js';
 import { useSse } from '../api/events.js';
@@ -20,6 +21,9 @@ import { takeKeysConfig } from './keyboard.js';
  * named theme's own colours in tokens.css) and `--term-bg` / `--term-fg` (what the stylesheets paint around a terminal:
  * its padding, the "Connecting…" cover, the deck's slot). The boot script in index.html paints the same from the cache
  * before the first frame, so nothing flashes; in dirigent web the cache mirrors config.json for the next load.
+ *
+ * The Tasks board's look (`tasks.design`, `tasks.tilt`) is kept here too: a choice of look made on its page, saved in
+ * config.json as the theme is, and read with the same settings.
  */
 
 const STORAGE_KEY = 'wd:theme';
@@ -34,16 +38,22 @@ export interface AppThemeState {
   setting: boolean;
 }
 
+/** How the Tasks board looks: its design (default Cards) and whether sticky notes tilt (default on). */
+export interface TaskBoardState {
+  design: TaskDesign;
+  tilt: boolean;
+}
+
 // The last settings read (null until the page has them).
 let values: Record<string, unknown> | null = null;
 let colors: Record<string, string> | null = null;
 // This page keeps its theme in config.json: its settings answered (dirigent web, the dashboard and its diff and review pages
 // alike; `wd` has none, its server says 404).
 let fromSettings = false;
-// Saves of the theme not answered yet, and the latest one's choice: a read that crosses them may predate them, so the
-// theme chosen stands until the last is answered, and the page settles from that answer (what config.json now holds).
-let saving = 0;
-let savingTheme: AppThemeId = 'system';
+// Saves not answered yet, per setting (the theme, the board's design and tilt): how many, and the latest one's value. A
+// read that crosses them may predate them, so the value chosen stands until the last is answered, and the page settles
+// from that answer (what config.json now holds).
+const pending = new Map<string, { count: number; value: unknown }>();
 // The browser's cache of the app theme; null when it has none (or none that fits).
 let cached: AppThemeId | null = null;
 let osDark = false;
@@ -51,6 +61,7 @@ let media: MediaQueryList | null = null;
 
 let appState: AppThemeState = { app: resolveAppTheme('system', false), choice: 'system', setting: false };
 let terminal: TerminalStyle = resolveTerminalStyle({});
+let board: TaskBoardState = { design: 'cards', tilt: true };
 const listeners = new Set<() => void>();
 
 // This page has asked for the settings (at its start: DashboardApp), and no read has failed since — after one, the next
@@ -118,21 +129,32 @@ function stamp(): void {
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
+/** A setting as the page shows it: a save not answered yet, else the last read (undefined until read). */
+function shownValue(path: string): unknown {
+  const p = pending.get(path);
+  return p ? p.value : values?.[path];
+}
+
 /**
- * Derive the theme and the terminal's style from what the page knows. A part that comes out the same keeps its object
- * (so `useSyncExternalStore` sees no change, and no terminal refits for an unrelated setting); only a real change is
- * stamped on `<html>` and told to the subscribers.
+ * Derive the theme, the terminal's style and the Tasks board's look from what the page knows. A part that comes out the
+ * same keeps its object (so `useSyncExternalStore` sees no change, and no terminal refits for an unrelated setting);
+ * only a real change is told to the subscribers, and only one of the theme or the terminal is stamped on `<html>`.
  */
 function recompute(force = false): void {
-  const choice: AppThemeId = values ? (isAppThemeId(values.theme) ? values.theme : 'system') : (cached ?? 'system');
+  // Until the settings are read the cache paints the theme, unless a save of it is pending.
+  const theme = pending.has('theme') || values ? shownValue('theme') : (cached ?? 'system');
+  const choice: AppThemeId = isAppThemeId(theme) ? theme : 'system';
   const nextApp: AppThemeState = { app: resolveAppTheme(choice, osDark), choice, setting: fromSettings };
   const nextTerminal = resolveTerminalStyle(values ?? {}, colors ?? undefined, nextApp.app.terminal);
+  const nextBoard: TaskBoardState = { design: asTaskDesign(shownValue('tasks.design')), tilt: shownValue('tasks.tilt') !== false };
   const appChanged = !same(nextApp, appState);
   const terminalChanged = !same(nextTerminal, terminal);
+  const boardChanged = !same(nextBoard, board);
   if (appChanged) appState = nextApp;
   if (terminalChanged) terminal = nextTerminal;
-  if (!appChanged && !terminalChanged && !force) return;
-  stamp();
+  if (boardChanged) board = nextBoard;
+  if (!appChanged && !terminalChanged && !boardChanged && !force) return;
+  if (appChanged || terminalChanged || force) stamp();
   for (const l of listeners) l();
 }
 
@@ -150,15 +172,44 @@ export function loadAppearance(): Promise<void> {
   return current;
 }
 
-/** Take the settings config.json holds (a read's, or a save's answer); the cache mirrors them once no save is pending. */
+/**
+ * Take the settings config.json holds (a read's, or a save's answer). A setting with a save pending keeps the value
+ * chosen (`pending` stands over `values` in `recompute`); the cache mirrors the theme once no save of it is pending.
+ */
 function take(wire: SettingsWire): void {
   fromSettings = true;
-  values = saving > 0 ? { ...wire.values, theme: savingTheme } : wire.values;
+  values = wire.values;
   colors = wire.terminalColors ?? null;
   // The keys ride on the same read (one per change for the page): state/keyboard.ts resolves them.
   takeKeysConfig(wire.keys);
   recompute();
-  if (saving === 0) writeCache(appState.choice);
+  if (!pending.has('theme')) writeCache(appState.choice);
+}
+
+/**
+ * Save one of the page's look settings: the page shows `value` at once and config.json is written. The page settles
+ * from the last pending save's answer; a failed save takes the value back off the page (the last read's, or a later
+ * save's still pending) and reads the settings again, so the page shows what is really kept.
+ */
+function saveLook(path: string, value: unknown): void {
+  pending.set(path, { count: (pending.get(path)?.count ?? 0) + 1, value });
+  recompute();
+  const answered = (): boolean => {
+    const p = pending.get(path);
+    if (p && --p.count > 0) return false;
+    pending.delete(path);
+    return true;
+  };
+  saveSetting(path, value).then(
+    (wire) => {
+      if (answered()) take(wire);
+    },
+    () => {
+      answered();
+      recompute();
+      void loadAppearance();
+    },
+  );
 }
 
 async function readUntilCurrent(): Promise<void> {
@@ -214,20 +265,7 @@ export function preloadAppearance(): void {
  */
 export function setAppTheme(id: AppThemeId): void {
   if (fromSettings) {
-    values = { ...(values ?? {}), theme: id };
-    saving++;
-    savingTheme = id;
-    recompute();
-    saveSetting('theme', id).then(
-      (wire) => {
-        saving--;
-        if (saving === 0) take(wire);
-      },
-      () => {
-        saving--;
-        void loadAppearance();
-      },
-    );
+    saveLook('theme', id);
     return;
   }
   writeCache(id);
@@ -261,6 +299,26 @@ export function useAppTheme(): AppThemeState {
   return useSyncExternalStore(subscribeAppearance, getAppTheme);
 }
 
+/** The Tasks board's look now: a save not answered yet, else the settings as read, else the defaults (Cards, tilted). */
+export function getTaskBoard(): TaskBoardState {
+  return board;
+}
+
+/** The Tasks board's look, redrawn when it changes (a pick on the page, Settings, another tab's save). */
+export function useTaskBoard(): TaskBoardState {
+  return useSyncExternalStore(subscribeAppearance, getTaskBoard);
+}
+
+/**
+ * Choose the Tasks board's design or tilt (the page's Design menu). Written as `setAppTheme` is in dirigent web: the page
+ * changes at once and config.json is written (`tasks.design`, `tasks.tilt`); a failed save puts the old value back. A
+ * value the board already has is not saved again. The board is a page of the dashboard, whose settings always answer.
+ */
+export function setTaskBoard(patch: Partial<TaskBoardState>): void {
+  if (patch.design !== undefined && patch.design !== board.design) saveLook('tasks.design', patch.design);
+  if (patch.tilt !== undefined && patch.tilt !== board.tilt) saveLook('tasks.tilt', patch.tilt);
+}
+
 // Another tab changed the cached theme (the `storage` event only fires in OTHER documents, and only on a real change,
 // so no loop). A page whose theme is a setting asks config.json (a diff page has no event stream to hear the save on);
 // in `wd` the cache is the choice.
@@ -284,8 +342,8 @@ export function _resetAppearance(): void {
   values = null;
   colors = null;
   fromSettings = false;
-  saving = 0;
-  savingTheme = 'system';
+  pending.clear();
+  board = { design: 'cards', tilt: true };
   requested = false;
   reading = false;
   current = Promise.resolve();

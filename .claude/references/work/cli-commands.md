@@ -93,8 +93,8 @@ dirigent completion [--install]                        # Shell completions
 dirigent run <cmd...> [--target <a>] [--branch <b>] [--all] [--parallel] [--jobs N] [--halt-on-error]  # Run a shell command across worktrees (bare run needs --all; Ctrl-C kills the whole fleet)
 dirigent broadcast <prompt|-> [--target <a>] [--branch <b>] [--all]  # Queue a prompt to every live session; delivered on each session's next turn via UserPromptSubmit hook (bare broadcast needs --all)
 
-dirigent todo                                          # List open tasks
-dirigent todo add <text>                               # Add a task
+dirigent todo                                          # List open tasks in the Tasks board's order (newest first until you drag); a note's colour is named after its text when it is not yellow
+dirigent todo add <text> [--color <name>]              # Add a task; colour: yellow (default), blue, green, pink, purple, white
 dirigent todo done <id>                                # Mark task complete
 dirigent todo undo <id>                                # Mark task incomplete
 dirigent todo edit <id> <text>                         # Edit task text

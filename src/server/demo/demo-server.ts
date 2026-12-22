@@ -78,6 +78,7 @@ import { DemoRepoError } from './demo-repos.js';
 import { createDemoSettings, mountDemoSettings } from './demo-settings.js';
 import { mountDemoPlans } from './demo-plan.js';
 import type { PlanMode } from '../../core/plan/plan-types.js';
+import { isTaskColor, type TaskColor } from '../../core/tasks/task-board.js';
 
 /**
  * `dirigent web --demo`: the real dashboard SPA against an in-memory API.
@@ -1393,20 +1394,56 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     return c.json({ ok: true });
   });
   app.get('/api/tasks', (c) => c.json({ tasks: scenario.taskList() }));
+  // The same three routes as the real server's, checked by hand (the demo has no zod): a body that is off is a 400
+  // and a session that isn't in this world a 404, both before anything is written.
   app.post('/api/tasks', async (c) => {
     const body = await json(c);
-    return typeof body.text === 'string' && body.text.trim()
-      ? c.json({ tasks: scenario.addTask(body.text.trim()) })
-      : c.json({ error: 'text required' }, 400);
+    if (typeof body.text !== 'string' || !body.text.trim()) return c.json({ error: 'text required' }, 400);
+    if (body.color !== undefined && !isTaskColor(body.color)) return c.json({ error: 'unknown colour' }, 400);
+    if (body.link !== undefined && typeof body.link !== 'string') return c.json({ error: 'link must be text' }, 400);
+    return c.json(scenario.addTask(body.text.trim(), body.color, body.link));
   });
   app.patch('/api/tasks/:id', async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isFinite(id)) return c.json({ error: 'invalid id' }, 400);
     const body = await json(c);
-    const patch: { text?: string; done?: boolean } = {};
-    if (typeof body.text === 'string') patch.text = body.text;
-    if (typeof body.done === 'boolean') patch.done = body.done;
-    return c.json({ tasks: scenario.updateTask(Number(c.req.param('id')), patch) });
+    const patch: { text?: string; done?: boolean; color?: TaskColor; link?: string | null } = {};
+    if (body.text !== undefined) {
+      if (typeof body.text !== 'string' || !body.text) return c.json({ error: 'text must be text' }, 400);
+      patch.text = body.text;
+    }
+    if (body.done !== undefined) {
+      if (typeof body.done !== 'boolean') return c.json({ error: 'done must be true or false' }, 400);
+      patch.done = body.done;
+    }
+    if (body.color !== undefined) {
+      if (!isTaskColor(body.color)) return c.json({ error: 'unknown colour' }, 400);
+      patch.color = body.color;
+    }
+    if (body.session === null) patch.link = null;
+    else if (body.session !== undefined) {
+      if (typeof body.session !== 'string') return c.json({ error: 'session must be an id' }, 400);
+      const link = scenario.sessionTaskLink(body.session);
+      if (!link) return notFound(c);
+      patch.link = link;
+    }
+    const done = scenario.updateTask(id, patch);
+    return done ? c.json(done) : c.json({ error: 'not found' }, 404);
   });
-  app.delete('/api/tasks/:id', (c) => c.json({ tasks: scenario.deleteTask(Number(c.req.param('id'))) }));
+  app.post('/api/tasks/:id/move', async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isFinite(id)) return c.json({ error: 'invalid id' }, 400);
+    const body = await json(c);
+    const before = body.before;
+    if (before !== null && !(typeof before === 'number' && Number.isInteger(before)))
+      return c.json({ error: 'before must be a task id or null' }, 400);
+    const moved = scenario.moveTask(id, before);
+    return moved ? c.json(moved) : c.json({ error: 'not found' }, 404);
+  });
+  app.delete('/api/tasks/:id', (c) => {
+    const tasks = scenario.deleteTask(Number(c.req.param('id')));
+    return tasks ? c.json({ tasks }) : c.json({ error: 'not found' }, 404);
+  });
 
   // -- live updates ------------------------------------------------------------
   const listeners = new Set<(e: DemoEvent) => void>();

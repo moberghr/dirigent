@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 import type { CommandModule } from 'yargs';
 import { getTasks, addTask, completeTask, uncompleteTask, removeTask, editTask } from '../core/tasks.js';
+import { TASK_COLORS, isTaskColor, taskColor } from '../core/tasks/task-board.js';
 
 export const todoCommand: CommandModule = {
   command: 'todo [action]',
@@ -16,6 +17,11 @@ export const todoCommand: CommandModule = {
         type: 'boolean',
         default: false,
         alias: 'a',
+      })
+      .option('color', {
+        describe: "The new task's colour (with add)",
+        choices: TASK_COLORS,
+        type: 'string',
       })
       .strict(false),
   handler: async (argv) => {
@@ -33,8 +39,10 @@ export const todoCommand: CommandModule = {
       for (const t of filtered) {
         const check = t.done ? chalk.green('✓') : chalk.gray('○');
         const text = t.done ? chalk.strikethrough.gray(t.text) : t.text;
+        const color = taskColor(t);
+        const colorName = color === 'yellow' ? '' : chalk.gray(` (${color})`);
         const link = t.link ? chalk.blue(` [${t.link}]`) : '';
-        console.log(`  ${check} ${chalk.gray(`#${t.id}`)} ${text}${link}`);
+        console.log(`  ${check} ${chalk.gray(`#${t.id}`)} ${text}${colorName}${link}`);
       }
       return;
     }
@@ -42,11 +50,18 @@ export const todoCommand: CommandModule = {
     if (action === 'add') {
       const text = rest.join(' ');
       if (!text) {
-        console.error('Usage: dirigent todo add <text>');
+        console.error('Usage: dirigent todo add <text> [--color <yellow|blue|green|pink|purple|white>]');
         process.exitCode = 1;
         return;
       }
-      const task = await addTask(text);
+      // yargs refuses a colour outside `choices` before we get here; this is for a caller that skips it.
+      const color = argv.color === undefined ? undefined : isTaskColor(argv.color) ? argv.color : null;
+      if (color === null) {
+        console.error(`Unknown colour: ${String(argv.color)}. Colours: ${TASK_COLORS.join(', ')}`);
+        process.exitCode = 1;
+        return;
+      }
+      const task = await addTask(text, undefined, color);
       console.log(chalk.green(`Added #${task.id}: ${task.text}`));
       return;
     }

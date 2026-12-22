@@ -1,0 +1,1086 @@
+{
+  "slug": "tasks-board",
+  "date": "2026-12-20",
+  "scope": "new-feature",
+  "security_impact": "none",
+  "baseline_area": "tasks",
+  "delta": {
+    "adds": [
+      "Tasks top-bar tab (#/tasks, go.tasks)",
+      "A task's colour and position",
+      "POST /api/tasks/:id/move",
+      "Settings tasks.design and tasks.tilt",
+      "dirigent todo add --color"
+    ],
+    "modifies": [
+      "GET /api/tasks order",
+      "POST /api/tasks body",
+      "PATCH /api/tasks/:id body",
+      "dirigent todo list order"
+    ],
+    "removes": [
+      "The Tasks panel in the top bar (TasksPanel)",
+      "The keymap command tasks.toggle"
+    ]
+  },
+  "change_manifest": [
+    {
+      "path": "src/core/tasks/task-board.ts",
+      "action": "create",
+      "purpose": "Pure: colours, designs, order, move, link text",
+      "mechanical": false
+    },
+    {
+      "path": "src/core/tasks.ts",
+      "action": "modify",
+      "purpose": "color, position; ordered getTasks; first on add and reopen; setTaskColor, setTaskLink, moveTask",
+      "mechanical": false
+    },
+    {
+      "path": "src/core/settings/settings-schema.ts",
+      "action": "modify",
+      "purpose": "tasks.design, tasks.tilt in Theme",
+      "mechanical": false
+    },
+    {
+      "path": "src/core/settings/keymap.ts",
+      "action": "modify",
+      "purpose": "go.tasks replaces tasks.toggle",
+      "mechanical": false
+    },
+    {
+      "path": "src/server/routes/panes-routes.ts",
+      "action": "modify",
+      "purpose": "Colour on POST; colour and session on PATCH; POST /api/tasks/:id/move",
+      "mechanical": false
+    },
+    {
+      "path": "src/server/demo/scenario.ts",
+      "action": "modify",
+      "purpose": "Demo tasks with colour, order and a link; colour, link, move",
+      "mechanical": false
+    },
+    {
+      "path": "src/server/demo/demo-server.ts",
+      "action": "modify",
+      "purpose": "The same three routes, checked by hand",
+      "mechanical": false
+    },
+    {
+      "path": "src/commands/todo.ts",
+      "action": "modify",
+      "purpose": "--color; the list in the board's order",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/api/panes.ts",
+      "action": "modify",
+      "purpose": "TaskItem.color / position; createTask, updateTask, moveTask",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/state/dashboard-route.ts",
+      "action": "modify",
+      "purpose": "The tasks tab; #/tasks",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/state/appearance.ts",
+      "action": "modify",
+      "purpose": "useTaskBoard, setTaskBoard",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/state/task-board.ts",
+      "action": "create",
+      "purpose": "Pure view logic: filter, counts, tilt, link, menu, drop",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/state/modal-open.ts",
+      "action": "modify",
+      "purpose": "Its comment names the Tasks panel",
+      "mechanical": true
+    },
+    {
+      "path": "src/web/src/components/Dashboard/tabs/TasksTab.tsx",
+      "action": "modify",
+      "purpose": "The page: header, quick add, board, pile, drag, keys",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/components/Tasks/TaskNote.tsx",
+      "action": "create",
+      "purpose": "One note",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/components/Tasks/LinkSessionDialog.tsx",
+      "action": "create",
+      "purpose": "Pick a session to link",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/components/Dashboard/TopNav.tsx",
+      "action": "modify",
+      "purpose": "The Tasks tab and its count; the panel slot goes",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/components/Dashboard/DashboardLayout.tsx",
+      "action": "modify",
+      "purpose": "tasksCount in place of the tasks slot",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/apps/DashboardApp.tsx",
+      "action": "modify",
+      "purpose": "The tab's page, the count, go.tasks, linking on create",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/components/Dashboard/TasksPanel.tsx",
+      "action": "delete",
+      "purpose": "The panel",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/styles/pages/tasks.css",
+      "action": "create",
+      "purpose": "The board and its three designs",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/styles/dashboard.css",
+      "action": "modify",
+      "purpose": "The panel's and the old list's rules go",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/styles/tokens.css",
+      "action": "modify",
+      "purpose": "--font-hand",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/main.tsx",
+      "action": "modify",
+      "purpose": "Import tasks.css",
+      "mechanical": true
+    },
+    {
+      "path": ".claude/references/work/tasks.md",
+      "action": "create",
+      "purpose": "The area's reference",
+      "mechanical": false
+    },
+    {
+      "path": ".claude/references/work/session-navigation.md",
+      "action": "modify",
+      "purpose": "Top bar, popovers",
+      "mechanical": false
+    },
+    {
+      "path": ".claude/references/work/cli-commands.md",
+      "action": "modify",
+      "purpose": "--color",
+      "mechanical": false
+    },
+    {
+      "path": ".claude/references/work/source-layout.md",
+      "action": "modify",
+      "purpose": "core/tasks/",
+      "mechanical": false
+    },
+    {
+      "path": "CLAUDE.md",
+      "action": "modify",
+      "purpose": "tasks.md in the Reference table",
+      "mechanical": false
+    },
+    {
+      "path": "docs/features.md",
+      "action": "modify",
+      "purpose": "Tasks is a page",
+      "mechanical": false
+    },
+    {
+      "path": "docs/reference.md",
+      "action": "modify",
+      "purpose": "g t, dirigent todo --color, the retired tasks.toggle",
+      "mechanical": false
+    },
+    {
+      "path": "tests/core/tasks/task-board.test.ts",
+      "action": "create",
+      "purpose": "The pure module: colours, designs, order, move, link text",
+      "mechanical": false
+    },
+    {
+      "path": "tests/core/tasks.test.ts",
+      "action": "create",
+      "purpose": "The store: colour, position, first on add and reopen, moveTask",
+      "mechanical": false
+    },
+    {
+      "path": "tests/architecture/boundaries.test.ts",
+      "action": "modify",
+      "purpose": "core/tasks/task-board.js in SPA_SHARED",
+      "mechanical": false
+    },
+    {
+      "path": "tests/architecture/demo-separation.test.ts",
+      "action": "modify",
+      "purpose": "core/tasks/task-board.js in the demo's allowed core modules",
+      "mechanical": false
+    },
+    {
+      "path": "tests/core/settings/settings.test.ts",
+      "action": "modify",
+      "purpose": "tasks.design, tasks.tilt; design ids equal TASK_DESIGNS",
+      "mechanical": false
+    },
+    {
+      "path": "tests/core/settings/keymap.test.ts",
+      "action": "modify",
+      "purpose": "go.tasks; no tasks.toggle",
+      "mechanical": false
+    },
+    {
+      "path": "tests/server/routes/panes-routes.test.ts",
+      "action": "modify",
+      "purpose": "Colour, session link and unlink, move, the refusals, the broadcast",
+      "mechanical": false
+    },
+    {
+      "path": "tests/server/demo/demo-server.test.ts",
+      "action": "modify",
+      "purpose": "The demo's same routes",
+      "mechanical": false
+    },
+    {
+      "path": "tests/commands/todo.test.ts",
+      "action": "create",
+      "purpose": "--color, a bad colour, the list's order",
+      "mechanical": false
+    },
+    {
+      "path": "tests/web/task-board.test.ts",
+      "action": "create",
+      "purpose": "The SPA's pure view logic",
+      "mechanical": false
+    },
+    {
+      "path": "tests/web/appearance.test.ts",
+      "action": "modify",
+      "purpose": "useTaskBoard, setTaskBoard",
+      "mechanical": false
+    },
+    {
+      "path": "tests/web/tasks-tab.test.ts",
+      "action": "modify",
+      "purpose": "The page: quick add, filter, menu, chip, drag, keys, design",
+      "mechanical": false
+    },
+    {
+      "path": "tests/web/tasks-style.test.ts",
+      "action": "create",
+      "purpose": "Paper contrast; Cards from theme tokens only",
+      "mechanical": false
+    },
+    {
+      "path": "tests/web/top-nav.test.ts",
+      "action": "modify",
+      "purpose": "The Tasks tab and its count; no panel",
+      "mechanical": false
+    },
+    {
+      "path": "tests/web/dashboard-route.test.ts",
+      "action": "modify",
+      "purpose": "#/tasks is the Tasks tab",
+      "mechanical": false
+    },
+    {
+      "path": "tests/web/tasks-panel.test.ts",
+      "action": "delete",
+      "purpose": "The panel's test goes with it",
+      "mechanical": false
+    },
+    {
+      "path": "e2e/demo.spec.ts",
+      "action": "modify",
+      "purpose": "The Tasks tab in the demo, in a browser",
+      "mechanical": false
+    },
+    {
+      "path": "src/cli.ts",
+      "action": "modify",
+      "purpose": "The help line of dirigent todo add names --color",
+      "mechanical": false
+    },
+    {
+      "path": ".claude/references/work/configuration.md",
+      "action": "modify",
+      "purpose": "tasks.design, tasks.tilt among the config keys",
+      "mechanical": false
+    },
+    {
+      "path": "tests/web/modal-open.test.ts",
+      "action": "modify",
+      "purpose": "A test's title names the Tasks panel",
+      "mechanical": true
+    },
+    {
+      "path": "tests/core/platform/db.test.ts",
+      "action": "modify",
+      "purpose": "Amended in B8: the state export round-trip test took the last listed task as the highest id; the list is now in the board's order",
+      "mechanical": false
+    },
+    {
+      "path": "src/web/src/hooks/use-task-start.ts",
+      "action": "create",
+      "purpose": "Amended in the review fix round: useTaskStart moved out of the page component (architecture review)",
+      "mechanical": false
+    },
+    {
+      "path": "tests/web/use-task-start.test.ts",
+      "action": "create",
+      "purpose": "Amended in the review fix round: the hook's tests moved with it",
+      "mechanical": false
+    },
+    {
+      "path": "docs/assets/screens/",
+      "action": "create",
+      "purpose": "Added at the user's request after approval (2026-12-20): screenshots of the three designs and the page's features (tasks-*.png), one shown in docs/features.md",
+      "mechanical": true
+    }
+  ],
+  "public_contracts": [
+    {
+      "kind": "endpoint",
+      "signature": "GET /api/tasks ({tasks}, now in the board's order)",
+      "change": "modified",
+      "surface": "internal-tooling"
+    },
+    {
+      "kind": "endpoint",
+      "signature": "POST /api/tasks {text, link?, color?}",
+      "change": "modified",
+      "surface": "internal-tooling"
+    },
+    {
+      "kind": "endpoint",
+      "signature": "PATCH /api/tasks/:id {text?, done?, color?, session?}",
+      "change": "modified",
+      "surface": "internal-tooling"
+    },
+    {
+      "kind": "endpoint",
+      "signature": "POST /api/tasks/:id/move {before: number | null} -> {task, tasks}",
+      "change": "new",
+      "surface": "internal-tooling"
+    },
+    {
+      "kind": "endpoint",
+      "signature": "hash route #/tasks (the Tasks tab; was an old link landing on Sessions)",
+      "change": "modified",
+      "surface": "internal-tooling"
+    },
+    {
+      "kind": "schema",
+      "signature": "state.db tasks.data JSON: optional color, position (no schema version change)",
+      "change": "modified",
+      "surface": "internal-tooling"
+    },
+    {
+      "kind": "cli-flag",
+      "signature": "dirigent todo add <text> --color <yellow|blue|green|pink|purple|white>",
+      "change": "new",
+      "surface": "external"
+    },
+    {
+      "kind": "cli-flag",
+      "signature": "dirigent todo (the list in the board's order; a new task first)",
+      "change": "modified",
+      "surface": "external"
+    },
+    {
+      "kind": "schema",
+      "signature": "config.json settings: tasks.design (sticky|cards|list), tasks.tilt (bool)",
+      "change": "new",
+      "surface": "external"
+    },
+    {
+      "kind": "method",
+      "signature": "keymap command go.tasks (leader g t)",
+      "change": "new",
+      "surface": "external"
+    },
+    {
+      "kind": "method",
+      "signature": "keymap command tasks.toggle",
+      "change": "removed",
+      "surface": "external"
+    }
+  ],
+  "success_criteria": [
+    {
+      "id": "SC1",
+      "description": "Tasks is a tab between Issues and Reviews with its open count; no Tasks button or panel is left; go.tasks (g t under the leader) replaces tasks.toggle.",
+      "verification": "npx vitest run tests/web/top-nav.test.ts tests/core/settings/keymap.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, every test in both files passed"
+    },
+    {
+      "id": "SC2",
+      "description": "#/tasks parses to the Tasks tab and the Tasks tab's hash is #/tasks.",
+      "verification": "npx vitest run tests/web/dashboard-route.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, every test passed"
+    },
+    {
+      "id": "SC3",
+      "description": "A task keeps a colour and a position; a row without them reads yellow, in id order; a new or reopened task is first; getTasks() returns the board's order.",
+      "verification": "npx vitest run tests/core/tasks.test.ts tests/core/tasks/task-board.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, every test in both files passed"
+    },
+    {
+      "id": "SC4",
+      "description": "moveTask reorders only open tasks, in one transaction, and a task added from another connection meanwhile is still listed.",
+      "verification": "npx vitest run tests/core/tasks.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, every test passed"
+    },
+    {
+      "id": "SC5",
+      "description": "The routes take a colour, a session link (and unlink) and a move, refuse a bad colour (400), an unknown session (404) and a move of a task that is not open (404), and broadcast tasks-changed; the demo implements the same routes.",
+      "verification": "npx vitest run tests/server/routes/panes-routes.test.ts tests/server/demo/demo-server.test.ts tests/architecture",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, every test passed"
+    },
+    {
+      "id": "SC6",
+      "description": "dirigent todo add <text> --color blue stores blue; a bad colour adds nothing and exits 1; dirigent todo lists in the board's order.",
+      "verification": "npx vitest run tests/commands/todo.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, every test passed"
+    },
+    {
+      "id": "SC7",
+      "description": "On the page: quick add adds a yellow note first; Open / Done / All with their counts filter; the check mark marks done; a done note has Reopen; + on a note puts the keyboard in the quick-add field.",
+      "verification": "npx vitest run tests/web/tasks-tab.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, every test passed"
+    },
+    {
+      "id": "SC8",
+      "description": "A note's right-click menu has Start a worktree from it, Link to a session, Edit text, the colour swatches, Mark done and Delete, and each does it.",
+      "verification": "npx vitest run tests/web/tasks-tab.test.ts tests/web/task-board.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, every test in both files passed"
+    },
+    {
+      "id": "SC9",
+      "description": "A linked note shows its session's chip and a click opens the session; an unlinked note's Start a worktree asks for a worktree on todo/<slug>; a worktree created that way links the task.",
+      "verification": "npx vitest run tests/web/tasks-tab.test.ts tests/web/task-board.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, every test in both files passed"
+    },
+    {
+      "id": "SC10",
+      "description": "Dropping a note on another's first half moves it before that note, on its second half after it; Alt+Up / Alt+Down on a focused note move it one place.",
+      "verification": "npx vitest run tests/web/tasks-tab.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, every test passed"
+    },
+    {
+      "id": "SC11",
+      "description": "The page's Design menu switches between Sticky notes, Cards and List and saves tasks.design; Tilt saves tasks.tilt; both are settings in the Theme section with defaults cards and true, and the design ids in the schema equal TASK_DESIGNS.",
+      "verification": "npx vitest run tests/web/tasks-tab.test.ts tests/web/appearance.test.ts tests/core/settings/settings.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, every test in the three files passed"
+    },
+    {
+      "id": "SC12",
+      "description": "Each of the six sticky papers has its ink at 4.5:1 or better; the Cards design's surfaces and text come only from theme tokens; no rule of tasks.css restyles a shared piece.",
+      "verification": "npx vitest run tests/web/tasks-style.test.ts tests/web/ui.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, every test in both files passed"
+    },
+    {
+      "id": "SC13",
+      "description": "The whole project is green.",
+      "verification": "npm run typecheck && npm run lint && npm run format:check && npm test && npm run build",
+      "evidence_channel": "script-output",
+      "observable": "the chain exits 0"
+    },
+    {
+      "id": "SC14",
+      "description": "The demo shows the Tasks tab end to end in a real browser.",
+      "verification": "npm run test:e2e -- e2e/demo.spec.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, every test of e2e/demo.spec.ts passed"
+    },
+    {
+      "id": "SC15",
+      "description": "The reference docs say what is now true: no file under .claude/references/work/, docs/features.md, docs/reference.md or src still describes a Tasks panel, and no code names tasks.toggle (the docs name it once, to say it is retired and what to bind instead).",
+      "verification": "grep -rn \"TasksPanel\\|Tasks panel\\|Tasks is a panel\" .claude/references/work docs/features.md docs/reference.md src; grep -rn \"tasks\\.toggle\" src",
+      "evidence_channel": "script-output",
+      "observable": "both greps print nothing"
+    }
+  ],
+  "test_manifest": [
+    {
+      "path": "tests/core/tasks/task-board.test.ts",
+      "covers": [
+        "SC3"
+      ]
+    },
+    {
+      "path": "tests/core/tasks.test.ts",
+      "covers": [
+        "SC3",
+        "SC4"
+      ]
+    },
+    {
+      "path": "tests/architecture/boundaries.test.ts",
+      "covers": [
+        "SC5"
+      ]
+    },
+    {
+      "path": "tests/architecture/demo-separation.test.ts",
+      "covers": [
+        "SC5"
+      ]
+    },
+    {
+      "path": "tests/core/settings/settings.test.ts",
+      "covers": [
+        "SC11"
+      ]
+    },
+    {
+      "path": "tests/core/settings/keymap.test.ts",
+      "covers": [
+        "SC1"
+      ]
+    },
+    {
+      "path": "tests/server/routes/panes-routes.test.ts",
+      "covers": [
+        "SC5"
+      ]
+    },
+    {
+      "path": "tests/server/demo/demo-server.test.ts",
+      "covers": [
+        "SC5"
+      ]
+    },
+    {
+      "path": "tests/commands/todo.test.ts",
+      "covers": [
+        "SC6"
+      ]
+    },
+    {
+      "path": "tests/web/task-board.test.ts",
+      "covers": [
+        "SC8",
+        "SC9"
+      ]
+    },
+    {
+      "path": "tests/web/appearance.test.ts",
+      "covers": [
+        "SC11"
+      ]
+    },
+    {
+      "path": "tests/web/tasks-tab.test.ts",
+      "covers": [
+        "SC7",
+        "SC8",
+        "SC9",
+        "SC10",
+        "SC11"
+      ]
+    },
+    {
+      "path": "tests/web/tasks-style.test.ts",
+      "covers": [
+        "SC12"
+      ]
+    },
+    {
+      "path": "tests/web/top-nav.test.ts",
+      "covers": [
+        "SC1"
+      ]
+    },
+    {
+      "path": "tests/web/dashboard-route.test.ts",
+      "covers": [
+        "SC2"
+      ]
+    },
+    {
+      "path": "e2e/demo.spec.ts",
+      "covers": [
+        "SC14"
+      ]
+    },
+    {
+      "path": "tests/web/use-task-start.test.ts",
+      "covers": [
+        "SC9"
+      ]
+    }
+  ],
+  "out_of_scope": [
+    "Free placement of notes, and a corkboard design",
+    "Keeping the Tasks panel, or any quick-add popover from other pages",
+    "Shipping a font; a per-note font or size",
+    "Due dates, reminders, tags, search, or selecting several notes",
+    "dirigent todo subcommands for moving, linking or recolouring an existing task, and --json",
+    "Tasks from Jira or GitHub issues, or sync with either",
+    "A state.db schema version bump or a new table",
+    "A guided-tour step for Tasks",
+    "A migration of tasks.toggle key bindings",
+    "The pre-existing gap that /api/tasks has no body-size limit of its own",
+    "A CHANGELOG.md entry (written with the release)",
+    "bash.exe.stackdump (untracked, pre-existing)",
+    "Renaming the keymap group 'Rail row' of row.move-up / row.move-down"
+  ],
+  "assumptions": [
+    "[VERIFIED:src/core/settings/keymap.ts] A tasks.toggle binding in a user's config.json is kept and runs nothing once the command is gone; no migration is written",
+    "[VERIFIED:tests/architecture/demo-separation.test.ts] The demo may not import zod and may import only listed core modules",
+    "[VERIFIED:tasks/lessons.md] A page that makes a new call breaks every test whose mock of api/panes.js lacks it; B5 runs all of tests/web",
+    "[VERIFIED:tests/web/session-rail-order.test.ts] jsdom has no DragEvent; drag tests build a plain Event with dataTransfer",
+    "[DECIDED:user 2026-12-20] The filter opens on Open and the Done pile lists every done note, the newest first",
+    "[DECIDED:user 2026-12-20] A task added with dirigent todo add also goes first, so dirigent todo lists the newest first until reordered",
+    "[DECIDED:user 2026-12-20] Cards is the default design (tasks.design: cards); Sticky notes and List are picked on the page"
+  ],
+  "risks": [
+    "The handwriting face differs by computer; no font is shipped. Mitigation: the note's size does not depend on the face",
+    "DashboardApp.tsx and dashboard.css are edited in B5 and B7. Mitigation: B7 depends on B5",
+    "e2e/demo.spec.ts has a test of the Tasks panel that fails from B5 until B8 rewrites it; the e2e suite is not part of npm test",
+    "dirty-worktree: bash.exe.stackdump untracked, not touched",
+    "Rollback: revert the branch's merge; rows keep color and position in their JSON, which the older code ignores"
+  ],
+  "plan": {
+    "batches": [
+      {
+        "id": "B1",
+        "files": [
+          "src/core/tasks/task-board.ts",
+          "src/core/tasks.ts",
+          "tests/core/tasks/task-board.test.ts",
+          "tests/core/tasks.test.ts",
+          "tests/architecture/boundaries.test.ts"
+        ],
+        "acceptance": "SC3, SC4: a task keeps a colour and a position; a row without them reads yellow in id order; a bad stored colour or position is dropped as the row is read; add and reopen put the task first; getTasks() returns the board's order; moveTask reorders only open tasks in one tx() and returns null for a task that is not open; setTaskColor and setTaskLink exist; task-board.js is in SPA_SHARED",
+        "verification": "npx vitest run tests/core/tasks.test.ts tests/core/tasks/task-board.test.ts tests/architecture && npm run typecheck && npm run lint",
+        "boundary": "task-board.ts imports nothing, so the SPA and the demo can share it; every read-then-write of a task is one tx() with no await inside; stored rows are shape-checked, never cast; SCHEMA_VERSION stays 17; addTask's existing callers compile unchanged",
+        "depends": [],
+        "depends_rationale": "independent: first batch; shares no file with B5 and reads no type another batch creates",
+        "governing_constraints": [
+          "§0.1",
+          "§0.2",
+          "§2.5",
+          "§2.7",
+          "§2.8",
+          "§4.1",
+          "§4.2",
+          "§5.2",
+          "§5.5"
+        ]
+      },
+      {
+        "id": "B2",
+        "files": [
+          "src/core/settings/settings-schema.ts",
+          "tests/core/settings/settings.test.ts"
+        ],
+        "acceptance": "SC11 (settings half): tasks.design (choice sticky | cards | list, default cards) and tasks.tilt (bool, default true) are fields of the Theme section; the design ids in the schema equal TASK_DESIGNS; no new section",
+        "verification": "npx vitest run tests/core/settings/settings.test.ts tests/web/settings-page.test.ts && npm run typecheck && npm run lint",
+        "boundary": "The schema stays import-free: the three design ids are written in it and a test holds them equal to TASK_DESIGNS; the Settings page's section list does not change",
+        "depends": [
+          "B1"
+        ],
+        "governing_constraints": [
+          "§0.1",
+          "§4.1",
+          "settings.md: a setting a user would change is in SETTINGS"
+        ]
+      },
+      {
+        "id": "B3",
+        "files": [
+          "src/server/routes/panes-routes.ts",
+          "src/server/demo/scenario.ts",
+          "src/server/demo/demo-server.ts",
+          "tests/server/routes/panes-routes.test.ts",
+          "tests/server/demo/demo-server.test.ts",
+          "tests/architecture/demo-separation.test.ts"
+        ],
+        "acceptance": "SC5: POST takes a colour; PATCH takes a colour and a session id (or null to unlink); POST /api/tasks/:id/move answers {task, tasks}; a bad colour is 400, an unknown session 404, a move of a task that is not open 404, each changing nothing; every mutating route broadcasts tasks-changed; the demo answers the same routes the same way and seeds tasks with colours and one link",
+        "verification": "npx vitest run tests/server/routes/panes-routes.test.ts tests/server/demo/demo-server.test.ts tests/architecture && npm run typecheck && npm run lint",
+        "boundary": "Routes stay thin over core/tasks.ts; every mutating route is POST or PATCH behind refuseReason and GET /api/tasks changes nothing; a refused request changes nothing: PATCH checks the colour and looks the session up before its first write, in the demo too; a link is stored only from a session id the server looks up itself (findSessionById), never from text the browser sent; the demo imports no zod and no core module outside its allowed list",
+        "depends": [
+          "B1"
+        ],
+        "governing_constraints": [
+          "§1.5",
+          "§2.1",
+          "§2.7",
+          "§0.1",
+          "§4.1"
+        ]
+      },
+      {
+        "id": "B4",
+        "files": [
+          "src/commands/todo.ts",
+          "tests/commands/todo.test.ts",
+          ".claude/references/work/cli-commands.md",
+          "src/cli.ts"
+        ],
+        "acceptance": "SC6: dirigent todo add <text> --color blue stores blue; a colour that is not one of the six adds nothing and exits 1; dirigent todo lists in the board's order and names a note's colour after its text when it is not yellow; cli-commands.md says so",
+        "verification": "npx vitest run tests/commands/todo.test.ts && npm run typecheck && npm run lint",
+        "boundary": "The command stays a thin yargs front over core/tasks.ts and is the only place that prints; done, undo, rm, edit and --all behave as before",
+        "depends": [
+          "B1"
+        ],
+        "governing_constraints": [
+          "§2.1",
+          "§2.2",
+          "§2.7",
+          "§4.1"
+        ]
+      },
+      {
+        "id": "B5",
+        "files": [
+          "src/web/src/state/dashboard-route.ts",
+          "src/core/settings/keymap.ts",
+          "src/web/src/components/Dashboard/TopNav.tsx",
+          "src/web/src/components/Dashboard/DashboardLayout.tsx",
+          "src/web/src/apps/DashboardApp.tsx",
+          "src/web/src/components/Dashboard/TasksPanel.tsx",
+          "src/web/src/state/modal-open.ts",
+          "src/web/src/styles/dashboard.css",
+          "tests/web/top-nav.test.ts",
+          "tests/web/dashboard-route.test.ts",
+          "tests/core/settings/keymap.test.ts",
+          "tests/web/tasks-panel.test.ts",
+          "tests/web/modal-open.test.ts"
+        ],
+        "acceptance": "SC1, SC2: Tasks is a tab between Issues and Reviews with an open count while it is above zero; #/tasks opens it and is its hash; go.tasks (g t) opens it and tasks.toggle is gone; TasksPanel, its test and its CSS rules are deleted; the tab shows today's list (TasksTab as it is)",
+        "verification": "npx vitest run tests/web tests/core/settings/keymap.test.ts && npm run typecheck && npm run lint",
+        "boundary": "The list inside the tab behaves as it does today (the board is B7's); nothing of Tasks is a popover any more; a tasks.toggle binding in a user's config is kept and runs nothing, with no migration; a test whose api/panes.js mock lacks fetchTasks gets the call added and is named in the batch report",
+        "depends": [],
+        "depends_rationale": "independent: shares no file with B1 and uses only today's fetchTasks and TasksTab",
+        "governing_constraints": [
+          "§0.1",
+          "§0.3",
+          "§2.3",
+          "§4.1",
+          "session-navigation.md: popovers carry data-popover",
+          "web-ui.md: use the shared pieces"
+        ]
+      },
+      {
+        "id": "B6",
+        "files": [
+          "src/web/src/api/panes.ts",
+          "src/web/src/state/task-board.ts",
+          "src/web/src/state/appearance.ts",
+          "tests/web/task-board.test.ts",
+          "tests/web/appearance.test.ts"
+        ],
+        "acceptance": "SC8 and SC9 (the pure half), SC11 (the page's half): TaskItem has color and position; createTask, updateTask and moveTask send the new bodies; state/task-board.ts has TaskFilter, taskCounts, shownTasks, tiltOf, linkedSession, noteMenu, dropBefore and beforeIdForDrop; useTaskBoard and setTaskBoard change the page at once, save the setting, and put the old value back when the save fails",
+        "verification": "npx vitest run tests/web/task-board.test.ts tests/web/appearance.test.ts tests/web/tasks-tab.test.ts && npm run typecheck && npm run lint",
+        "boundary": "state/task-board.ts is pure (no React, no fetch); the colours and designs come from core/tasks/task-board.js, never a second list; a change of tasks.design or tasks.tilt reaches useTaskBoard's subscribers and a read that crosses a save does not put the old value back (recompute and take in appearance.ts cover only the theme today); today's TasksTab still compiles and passes its test",
+        "depends": [
+          "B1",
+          "B2"
+        ],
+        "governing_constraints": [
+          "§0.1",
+          "§0.3",
+          "§2.3",
+          "§4.1"
+        ]
+      },
+      {
+        "id": "B7",
+        "files": [
+          "src/web/src/components/Dashboard/tabs/TasksTab.tsx",
+          "src/web/src/components/Tasks/TaskNote.tsx",
+          "src/web/src/components/Tasks/LinkSessionDialog.tsx",
+          "src/web/src/apps/DashboardApp.tsx",
+          "src/web/src/styles/pages/tasks.css",
+          "src/web/src/styles/dashboard.css",
+          "src/web/src/styles/tokens.css",
+          "src/web/src/main.tsx",
+          "tests/web/tasks-tab.test.ts",
+          "tests/web/tasks-style.test.ts"
+        ],
+        "acceptance": "SC7 to SC12: the board with quick add, the Open / Done / All filter and the Done pile; a note with its strip, in-place edit, session chip or Start a worktree, age and tilt; the right-click menu per the spec's table; Link to a session; a worktree started from a note links the task; drag and Alt+Up / Alt+Down reorder open notes; the Design menu and Tilt save their settings; the three designs in tasks.css with --font-hand; the old list rules leave dashboard.css",
+        "verification": "npx vitest run tests/web && npm run typecheck && npm run lint && npm run format:check",
+        "boundary": "A page places a shared piece and never restyles one: tasks.css styles only the page's own classes (the menu's swatches get --tag from a class of the page's own); task text is React text, never HTML; the SPA sends a session id, never a path or a name; the sticky papers are fixed colours, Cards and List take surface and text only from theme tokens; --font-hand is in the shared :root block and the Cards pink is the page's own property, so no theme block of tokens.css gains a property; no drag library and no font file",
+        "depends": [
+          "B5",
+          "B6"
+        ],
+        "governing_constraints": [
+          "§0.1",
+          "§0.3",
+          "§2.3",
+          "§4.1",
+          "web-ui.md: a page never restyles a shared piece",
+          "web-ui.md: a new size is a new token",
+          "web-ui.md: use the shared pieces"
+        ]
+      },
+      {
+        "id": "B8",
+        "files": [
+          "e2e/demo.spec.ts",
+          ".claude/references/work/tasks.md",
+          ".claude/references/work/session-navigation.md",
+          ".claude/references/work/source-layout.md",
+          "CLAUDE.md",
+          "docs/features.md",
+          "docs/reference.md",
+          ".claude/references/work/configuration.md"
+        ],
+        "acceptance": "SC13, SC14, SC15: the demo's Tasks tab works end to end in a browser; tasks.md is the area's reference and is listed in CLAUDE.md; session-navigation.md, source-layout.md, docs/features.md and docs/reference.md say what is now true; the whole project is green",
+        "verification": "npm run test:e2e -- e2e/demo.spec.ts && npm run typecheck && npm run lint && npm run format:check && npm test && npm run build",
+        "boundary": "The docs describe what was built; no behaviour changes in this batch; tasks.toggle is named only where the docs say it is retired",
+        "depends": [
+          "B3",
+          "B4",
+          "B7"
+        ],
+        "governing_constraints": [
+          "§4.1",
+          "CLAUDE.md: when you change behaviour, update that area's file"
+        ]
+      }
+    ]
+  },
+  "implement": {
+    "completed_batches": [
+      {
+        "batch_id": "B1",
+        "actual_files": [
+          "src/core/tasks/task-board.ts",
+          "src/core/tasks.ts",
+          "tests/core/tasks/task-board.test.ts",
+          "tests/core/tasks.test.ts",
+          "tests/architecture/boundaries.test.ts"
+        ],
+        "build": {
+          "ok": true,
+          "evidence": "exit=0 npm run typecheck && npm run lint; log .mtk/evidence/20261220-143015-B1-build-1496.log. npm run format:check exit=0 (.mtk/evidence/20261220-143144-B1-format-1837.log)"
+        },
+        "tests": {
+          "ok": true,
+          "evidence": "exit=0 npx vitest run tests/core/tasks.test.ts tests/core/tasks/task-board.test.ts tests/architecture: 12 files, 118 tests passed; log .mtk/evidence/20261220-143001-B1-tests-1059.log"
+        },
+        "behavioral_diff": "A task carries an optional colour (one of six, absent reads as yellow) and a position. getTasks() returns the board's order: position, else id, ties to the lower id. addTask(text, link?, color?) and uncompleteTask put the task first. New in tasks.ts: setTaskColor, setTaskLink, moveTask (reorders only open tasks in one tx(), null for a task that is not open). A stored colour or position that is not valid is dropped as the row is read. core/tasks/task-board.ts is import-free and in SPA_SHARED.",
+        "deviations": [],
+        "implementer_model": "sonnet"
+      },
+      {
+        "batch_id": "B5",
+        "actual_files": [
+          "src/web/src/state/dashboard-route.ts",
+          "src/core/settings/keymap.ts",
+          "src/web/src/components/Dashboard/TopNav.tsx",
+          "src/web/src/components/Dashboard/DashboardLayout.tsx",
+          "src/web/src/apps/DashboardApp.tsx",
+          "src/web/src/components/Dashboard/TasksPanel.tsx",
+          "src/web/src/state/modal-open.ts",
+          "src/web/src/styles/dashboard.css",
+          "tests/web/top-nav.test.ts",
+          "tests/web/dashboard-route.test.ts",
+          "tests/core/settings/keymap.test.ts",
+          "tests/web/tasks-panel.test.ts",
+          "tests/web/modal-open.test.ts"
+        ],
+        "build": {
+          "ok": true,
+          "evidence": "exit=0 npm run typecheck && npm run lint (.mtk/evidence/20261220-143734-B5-typecheck-lint-1294.log); format:check exit=0 (.mtk/evidence/20261220-143956-B5-format2-1712.log)"
+        },
+        "tests": {
+          "ok": true,
+          "evidence": "exit=0 npx vitest run tests/web tests/core/settings/keymap.test.ts: 206 files, 1983 tests passed (.mtk/evidence/20261220-144016-B5-final-1745.log)"
+        },
+        "behavioral_diff": "Tasks is a top-bar tab between Issues and Reviews with a neutral open-count badge while any task is open; #/tasks opens it and g t (go.tasks) goes to it. The Tasks button and its popover panel are gone, as is the tasks.toggle command; a tasks.toggle binding in a user's config is kept and runs nothing. The tab shows today's TasksTab unchanged (props: onPick), and picking a task still opens New worktree on todo/<slug>. DashboardApp keeps tasksCount (fetchTasks, refreshed on tasks-changed and when the event stream opens).",
+        "deviations": [],
+        "implementer_model": "sonnet"
+      },
+      {
+        "batch_id": "B2",
+        "actual_files": [
+          "src/core/settings/settings-schema.ts",
+          "tests/core/settings/settings.test.ts"
+        ],
+        "build": {
+          "ok": true,
+          "evidence": "exit=0 typecheck + lint in .mtk/evidence/20261220-144419-B2-verify-576.log; format:check exit=0 (.mtk/evidence/20261220-144547-B2-format-1683.log)"
+        },
+        "tests": {
+          "ok": true,
+          "evidence": "exit=0; 2 files, 34 tests passed (settings.test.ts, settings-page.test.ts); .mtk/evidence/20261220-144419-B2-verify-576.log"
+        },
+        "behavioral_diff": "Settings, `dirigent settings` and config.json know two more keys under Theme: tasks.design (sticky | cards | list, default cards, label 'Tasks board design') and tasks.tilt (bool, default true, label 'Tilt the sticky notes'). A value outside the three design ids is refused. Nothing reads them yet.",
+        "deviations": [],
+        "implementer_model": "sonnet"
+      },
+      {
+        "batch_id": "B3",
+        "actual_files": [
+          "src/server/routes/panes-routes.ts",
+          "src/server/demo/scenario.ts",
+          "src/server/demo/demo-server.ts",
+          "tests/server/routes/panes-routes.test.ts",
+          "tests/server/demo/demo-server.test.ts",
+          "tests/architecture/demo-separation.test.ts"
+        ],
+        "build": {
+          "ok": true,
+          "evidence": "exit=0 typecheck + lint (.mtk/evidence/20261220-145220-B3-verify-774.log); format:check exit=0 (.mtk/evidence/20261220-145353-B3-format-1499.log)"
+        },
+        "tests": {
+          "ok": true,
+          "evidence": "exit=0; panes-routes + demo-server + tests/architecture: 12 files, 144 tests passed (.mtk/evidence/20261220-145220-B3-verify-774.log)"
+        },
+        "behavioral_diff": "POST /api/tasks takes a colour; PATCH /api/tasks/:id takes {text?, done?, color?, session?} where session is a session id (null unlinks) that the server looks up and stores as target:branch. A bad colour is 400 and an unknown session 404 'unknown session', both before any write. New POST /api/tasks/:id/move {before: number|null} answers {task, tasks}, 404 when the task is not open. Every mutating route broadcasts tasks-changed. The demo answers the same routes the same way (POST and PATCH answer {task, tasks}); its world has 8 open tasks in six colours (one linked to web:feat/search-filters, a live demo session) and 3 done.",
+        "deviations": [],
+        "implementer_model": "sonnet"
+      },
+      {
+        "batch_id": "B4",
+        "actual_files": [
+          "src/commands/todo.ts",
+          "src/cli.ts",
+          "tests/commands/todo.test.ts",
+          ".claude/references/work/cli-commands.md"
+        ],
+        "build": {
+          "ok": true,
+          "evidence": "exit=0 typecheck + lint (.mtk/evidence/20261220-150010-B4-verify-1004.log); format:check exit=0 (.mtk/evidence/20261220-145938-B4-format-1848.log)"
+        },
+        "tests": {
+          "ok": true,
+          "evidence": "exit=0; tests/commands/todo.test.ts 7 passed (.mtk/evidence/20261220-150010-B4-verify-1004.log)"
+        },
+        "behavioral_diff": "dirigent todo add <text> --color <yellow|blue|green|pink|purple|white> stores that colour; a colour outside the six adds nothing and exits 1. dirigent todo lists in the board's order (newest first until reordered) and names a note's colour after its text when it is not yellow. The help line and cli-commands.md name --color. done, undo, rm, edit and --all behave as before.",
+        "deviations": [],
+        "implementer_model": "sonnet"
+      },
+      {
+        "batch_id": "B6",
+        "actual_files": [
+          "src/web/src/api/panes.ts",
+          "src/web/src/state/task-board.ts",
+          "src/web/src/state/appearance.ts",
+          "tests/web/task-board.test.ts",
+          "tests/web/appearance.test.ts"
+        ],
+        "build": {
+          "ok": true,
+          "evidence": "exit=0 typecheck + lint (.mtk/evidence/20261220-150846-B6-verify-394.log); format:check exit=0 (.mtk/evidence/20261220-151014-B6-format-1123.log)"
+        },
+        "tests": {
+          "ok": true,
+          "evidence": "exit=0; 3 files, 62 tests passed (task-board, appearance, tasks-tab); all of tests/web: 206 files, 1990 tests passed (.mtk/evidence/20261220-150846-B6-verify-394.log)"
+        },
+        "behavioral_diff": "api/panes.ts: TaskItem has color and position; createTask(text, {link?, color?}); updateTask(id, {text?, done?, color?, session?: string|null}); new moveTask(id, before) posts to /api/tasks/:id/move. state/appearance.ts: useTaskBoard() returns {design, tilt} (default cards / true) and redraws when tasks.design or tasks.tilt changes; setTaskBoard(patch) changes the page at once and saves; a read during a save does not bring the old value back; a failed save puts the old value back. state/task-board.ts (pure): TaskFilter ('open'|'done'|'all'), taskCounts -> {open, done, all}, shownTasks(tasks, filter) -> {open, done}, tiltOf(id), linkedSession(task, sessions) -> {state:'live'|'archived', session, name} | {state:'gone', name} | null, noteMenu(task, ctx) -> entries in the shared Menu's shape (ctx: sessions + start, link, openSession, unlink, edit, color, done, reopen, remove; swatches wd-note-swatch-<colour>, current marked), dropBefore(rect, x, y, design), beforeIdForDrop(openIds, overId, before).",
+        "deviations": [],
+        "implementer_model": "opus"
+      },
+      {
+        "batch_id": "B7",
+        "actual_files": [
+          "src/web/src/components/Dashboard/tabs/TasksTab.tsx",
+          "src/web/src/components/Tasks/TaskNote.tsx",
+          "src/web/src/components/Tasks/LinkSessionDialog.tsx",
+          "src/web/src/apps/DashboardApp.tsx",
+          "src/web/src/styles/pages/tasks.css",
+          "src/web/src/styles/dashboard.css",
+          "src/web/src/styles/tokens.css",
+          "src/web/src/main.tsx",
+          "tests/web/tasks-tab.test.ts",
+          "tests/web/tasks-style.test.ts"
+        ],
+        "build": {
+          "ok": true,
+          "evidence": "typecheck and lint passed inside the B7-verify chain (.mtk/evidence/20261220-152847-B7-verify-1426.log); format:check flagged only .impeccable/hook.cache.json (a git-excluded plugin cache, not repo content); with it left out exit=0 (.mtk/evidence/20261220-153237-B7-format-repo-1004.log)"
+        },
+        "tests": {
+          "ok": true,
+          "evidence": "npx vitest run tests/web: 207 files, 2023 tests passed (.mtk/evidence/20261220-152847-B7-verify-1426.log); tasks-tab.test.ts 24, tasks-style.test.ts 13"
+        },
+        "behavioral_diff": "The Tasks tab is a board of notes in Sticky notes, Cards (default) or List, switched by a Design menu that saves tasks.design and tasks.tilt. Quick add puts a yellow note first; Open / Done / All with counts filter; done notes form a pile with Reopen. A right-click (or the menu key) gives Start a worktree, Link to a session..., Open its session, Unlink, Edit text, six colour swatches, Mark done, Reopen and Delete. A note shows its session's chip, which opens the session; a worktree started from a note links the task once created. Notes reorder by drag and by Alt+Up / Alt+Down.",
+        "deviations": [
+          {
+            "kind": "extra-contract",
+            "detail": "TasksTab.tsx exports useTaskStart(openNew) -> {start, created, forget}, used by DashboardApp for Start a worktree.",
+            "justification": "Internal to the SPA, in a batch file; keeps the linking testable without mounting DashboardApp."
+          },
+          {
+            "kind": "extra-contract",
+            "detail": "LinkSessionDialog.tsx exports sessionsMatching(sessions, query), the dialog's pure filter.",
+            "justification": "A helper in the new component's own file."
+          },
+          {
+            "kind": "other",
+            "detail": "npm run format:check fails locally only on .impeccable/hook.cache.json, a git-excluded cache an editor plugin hook writes in the worktree.",
+            "justification": "Not repo content, never committed; CI does not see it."
+          }
+        ],
+        "implementer_model": "opus"
+      },
+      {
+        "batch_id": "B8",
+        "actual_files": [
+          "e2e/demo.spec.ts",
+          ".claude/references/work/tasks.md",
+          ".claude/references/work/session-navigation.md",
+          ".claude/references/work/source-layout.md",
+          ".claude/references/work/configuration.md",
+          "CLAUDE.md",
+          "docs/features.md",
+          "docs/reference.md",
+          "tests/core/platform/db.test.ts"
+        ],
+        "build": {
+          "ok": true,
+          "evidence": "exit=0 typecheck + lint + prettier --check (without .impeccable) + build (.mtk/evidence/20261220-155405-B8-final-144.log); npm run test:e2e -- e2e/demo.spec.ts: 32 passed; SC15 greps print nothing"
+        },
+        "tests": {
+          "ok": true,
+          "evidence": "npm test exit=1 with exactly the 5 failures of the baseline: 3 files failed, 677 passed (680); 5 failed, 7226 passed, 33 skipped (7264); stack.test.ts 1, stack-retarget.test.ts 3, behind-main.test.ts 1"
+        },
+        "behavioral_diff": "The demo's Tasks tab is covered end to end in a browser (count, add, chip, filter, the three designs, Go to Tasks from the palette, mark done). .claude/references/work/tasks.md is the Tasks area's reference, listed in CLAUDE.md. The navigation, layout, configuration, features and reference docs say Tasks is a page (g t, dirigent todo --color) and that a tasks.toggle binding is retired (bind go.tasks). No behaviour changed in this batch.",
+        "deviations": [
+          {
+            "kind": "extra-file",
+            "detail": "tests/core/platform/db.test.ts: the state export round-trip test assumed getTasks() lists the highest id last; it now takes the highest id.",
+            "justification": "getTasks() is newest-first since B1 (approved); the assertion follows the approved behaviour, it is not relaxed."
+          }
+        ],
+        "implementer_model": "sonnet"
+      }
+    ],
+    "behavioral_diff": "Tasks is a top-bar tab between Issues and Reviews with its open count (#/tasks, g t / go.tasks); the Tasks button, its panel and the tasks.toggle command are gone. The page is a board of notes in three designs (Sticky notes, Cards by default, List), picked in a Design menu and saved as tasks.design / tasks.tilt. A note has a colour (six), a place set by drag or Alt+Up / Alt+Down, and a link to a session shown as a chip; its menu starts a worktree from it (which links it), links or unlinks it, recolours, edits, marks done, reopens or deletes. Open / Done / All filter with counts; done notes form a pile. A new or reopened task goes first; getTasks() and dirigent todo list in the board's order; dirigent todo add takes --color. POST /api/tasks takes a colour, PATCH a colour and a session id (the server looks it up), POST /api/tasks/:id/move reorders; a refused request changes nothing. The demo answers the same routes and seeds notes in all six colours."
+  }
+}

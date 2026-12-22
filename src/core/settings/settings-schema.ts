@@ -352,6 +352,29 @@ export const SETTINGS: readonly SettingField[] = [
     kind: { type: 'number', min: 1, max: 2 },
     default: 1,
   },
+  // The ids are written here because the schema imports nothing; a test holds them equal to TASK_DESIGNS.
+  {
+    path: 'tasks.design',
+    section: 'Theme',
+    label: 'Tasks board design',
+    help: 'How the Tasks page shows your tasks. The page has a Design menu too, which saves here.',
+    kind: {
+      type: 'choice',
+      options: [
+        { value: 'sticky', label: 'Sticky notes' },
+        { value: 'cards', label: 'Cards' },
+        { value: 'list', label: 'List' },
+      ],
+    },
+    default: 'cards',
+  },
+  bool(
+    'tasks.tilt',
+    'Theme',
+    'Tilt the sticky notes',
+    'Each sticky note sits at a slight angle. Only the Sticky notes design tilts.',
+    true,
+  ),
   // ---- Pull requests
   bool(
     'prWatch.autoArchive',

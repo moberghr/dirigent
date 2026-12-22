@@ -8,12 +8,12 @@
  *   `#/cleanup`                       → Clean up: worktrees that can go (from Sessions)
  *   `#/start`                         → Start: new worktree and PRs to start from
  *   `#/issues`                       → Issues: what is assigned to you (Jira today), to start from
+ *   `#/tasks`                         → Tasks: your to-dos, as notes on a board
  *   `#/accounts`                      → Claude accounts: add, log in, the default, remove
  *   `#/settings`                      → Settings: Dirigent's settings (config.json), by section
  *   `#/repos/<alias>`                 → Repos, with that repo's settings open
  *   `#/prs`                           → (old) Start, which has them now
  *   `#/jira`                          → (old) Issues
- *   `#/tasks`                         → (old) Sessions: Tasks is a panel in the top bar now
  *   `#/s/<sessionId>`                → Session detail (default: terminal sub-tab)
  *   `#/s/<sessionId>/term`           → Session detail · terminal
  *   `#/s/<sessionId>/diff`           → Session detail · diff (comments included)
@@ -36,10 +36,22 @@
  */
 
 export type DashboardTab =
-  'inbox' | 'today' | 'sessions' | 'cleanup' | 'start' | 'issues' | 'reviews' | 'time' | 'repos' | 'accounts' | 'settings' | 'welcome';
+  | 'inbox'
+  | 'today'
+  | 'sessions'
+  | 'cleanup'
+  | 'start'
+  | 'issues'
+  | 'tasks'
+  | 'reviews'
+  | 'time'
+  | 'repos'
+  | 'accounts'
+  | 'settings'
+  | 'welcome';
 
 /** Pages that no longer exist, and where their links land now. */
-const OLD_TAB: Record<string, DashboardTab> = { tasks: 'sessions', prs: 'start', jira: 'issues' };
+const OLD_TAB: Record<string, DashboardTab> = { prs: 'start', jira: 'issues' };
 export type SessionSubTab = 'diff' | 'term' | 'pr' | 'code' | 'branches' | 'review' | 'timeline' | 'plan';
 
 /** Sub-tabs that no longer exist, and where their links land now. */

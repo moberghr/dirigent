@@ -16,6 +16,9 @@
   /* Monospace: code, a branch's name, a time ("4m"). --mono is what rules already asked for (with fallbacks). */
   --font-mono: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
   --mono: var(--font-mono);
+  /* Handwriting: the Tasks page's sticky notes. Faces already on the computer (Windows, macOS, then any cursive):
+     Dirigent ships no font. Theme-independent, so here and in no theme's block. */
+  --font-hand: 'Segoe Print', 'Bradley Hand', 'Chalkboard SE', 'Comic Sans MS', cursive;
   /* Text: a label on a row, most controls, body text, a row's title, a page's title. */
   /* A badge's text (a count, a tag: "on GitHub", "#221"): the size they already were. */
   --text-2xs: 10px;

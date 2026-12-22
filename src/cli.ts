@@ -131,7 +131,7 @@ function showHelp() {
   );
   console.log('  dirigent attach [target] [branch]                  - Attach this terminal to a session (Ctrl+] detaches)');
   console.log('  dirigent todo                                      - List tasks');
-  console.log('  dirigent todo add <text>                           - Add a task');
+  console.log('  dirigent todo add <text> [--color <name>]          - Add a task (yellow, blue, green, pink, purple, white)');
   console.log('  dirigent todo done <id>                            - Mark task complete');
   console.log('  dirigent todo rm <id>                              - Remove a task');
   console.log('  dirigent completion --install                      - Install shell completions');

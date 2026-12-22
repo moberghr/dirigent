@@ -21,6 +21,7 @@ import './styles/pages/sessions.css';
 import './styles/pages/session.css';
 import './styles/pages/rail.css';
 import './styles/pages/reviews.css';
+import './styles/pages/tasks.css';
 import './styles/pages/plan.css';
 import './styles/pages/plan-diagram.css';
 import './styles/pages/plan-data-model.css';

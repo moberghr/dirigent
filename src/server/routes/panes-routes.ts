@@ -17,7 +17,9 @@ import type { ActivityLog } from '../../core/platform/activity.js';
 /** How long the open-PR list is reused before a background refresh. */
 export const PRS_TTL_MS = 120_000;
 import { fetchJiraPane, type JiraIssue } from '../../core/jira/jira.js';
-import { addTask, completeTask, editTask, getTasks, removeTask, uncompleteTask } from '../../core/tasks.js';
+import { addTask, getTasks, moveTask, patchTask, removeTask, type TaskPatch } from '../../core/tasks.js';
+import { TASK_COLORS, taskLink } from '../../core/tasks/task-board.js';
+import { findSessionById } from '../../core/sessions/history.js';
 
 export interface PanesMountOptions {
   /** Server-level broadcast so mutations emit *-changed events. */
@@ -188,13 +190,15 @@ export function mountPanesRoutes(app: Hono, opts: PanesMountOptions): void {
 
   app.get('/api/tasks', (c) => c.json({ tasks: getTasks() }));
 
+  const taskColorSchema = z.enum(TASK_COLORS);
   const newTaskSchema = z.object({
     text: z.string().min(1),
     link: z.string().optional(),
+    color: taskColorSchema.optional(),
   });
   app.post('/api/tasks', zValidator('json', newTaskSchema), async (c) => {
-    const { text, link } = c.req.valid('json');
-    const task = await addTask(text, link);
+    const { text, link, color } = c.req.valid('json');
+    const task = await addTask(text, link, color);
     opts.broadcast('tasks-changed', { id: task.id });
     return c.json({ task, tasks: getTasks() });
   });
@@ -202,6 +206,9 @@ export function mountPanesRoutes(app: Hono, opts: PanesMountOptions): void {
   const editSchema = z.object({
     text: z.string().min(1).optional(),
     done: z.boolean().optional(),
+    color: taskColorSchema.optional(),
+    // A session's id, or null to take the link off: the server finds the session, the page never sends a name or a path.
+    session: z.string().nullable().optional(),
   });
   app.patch('/api/tasks/:id', zValidator('json', editSchema), async (c) => {
     const id = Number(c.req.param('id'));
@@ -209,16 +216,37 @@ export function mountPanesRoutes(app: Hono, opts: PanesMountOptions): void {
       return c.json({ error: 'invalid id' }, 400);
     }
     const body = c.req.valid('json');
-    let updated = null;
-    if (typeof body.text === 'string') {
-      updated = await editTask(id, body.text);
+    // Everything that can refuse is checked before the first write, so a refused request changes nothing.
+    let link: string | null | undefined;
+    if (typeof body.session === 'string') {
+      const session = findSessionById(body.session);
+      if (!session) return c.json({ error: 'unknown session' }, 404);
+      link = taskLink(session.target, session.branch);
+    } else if (body.session === null) {
+      link = null;
     }
-    if (typeof body.done === 'boolean') {
-      updated = body.done ? await completeTask(id) : await uncompleteTask(id);
-    }
+    const patch: TaskPatch = {};
+    if (body.text !== undefined) patch.text = body.text;
+    if (body.color !== undefined) patch.color = body.color;
+    if (link !== undefined) patch.link = link;
+    if (body.done !== undefined) patch.done = body.done;
+    // One transaction: all of it or, for a task that isn't there, nothing. An empty patch changes nothing to tell.
+    const updated = await patchTask(id, patch);
     if (!updated) return c.json({ error: 'not found' }, 404);
-    opts.broadcast('tasks-changed', { id });
+    if (Object.keys(patch).length > 0) opts.broadcast('tasks-changed', { id });
     return c.json({ task: updated, tasks: getTasks() });
+  });
+
+  // Put an open task before another one (`before: null`: at the end); the answer is the list as it now stands.
+  const moveSchema = z.object({ before: z.number().int().nullable() });
+  app.post('/api/tasks/:id/move', zValidator('json', moveSchema), async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isFinite(id)) return c.json({ error: 'invalid id' }, 400);
+    const { before } = c.req.valid('json');
+    const moved = await moveTask(id, before);
+    if (!moved) return c.json({ error: 'not found' }, 404);
+    opts.broadcast('tasks-changed', { id });
+    return c.json({ task: moved, tasks: getTasks() });
   });
 
   app.delete('/api/tasks/:id', async (c) => {

@@ -68,7 +68,7 @@ Set a leader in Settings → Keyboard (`Ctrl+Space`, say). Press it, then a plai
 | `t` | Open in a terminal | `y` | Copy branch name |
 | `]` / `[` | Next / previous comment or story | `Del` | Delete |
 
-Then `g` and a letter goes to a page: `g i` Inbox, `g s` Sessions, `g d` Today, `g w` Start, `g j` Issues, `g h` Time, `g v` Reviews, `g r` Repos & groups, `g a` Claude accounts, `g ,` Settings, `g c` Clean up, `g t` Tasks.
+Then `g` and a letter goes to a page: `g i` Inbox, `g s` Sessions, `g d` Today, `g w` Start, `g j` Issues, `g h` Time, `g v` Reviews, `g r` Repos & groups, `g a` Claude accounts, `g ,` Settings, `g c` Clean up, `g t` Tasks (a page of notes: `Alt+↑` / `Alt+↓` move the focused note). Tasks was a panel before, and its `tasks.toggle` command is retired: a key you bound to it runs nothing now, so bind `go.tasks` instead.
 
 ---
 
@@ -111,7 +111,7 @@ dirigent ci                               # its pull requests' checks
 dirigent snooze --for 2h | --until fri | --off
 dirigent pin | color --set blue | note | block --pr <url>
 dirigent section --to "This week" | rail --view state | order --before api:feat/x
-dirigent todo                             # the Tasks list
+dirigent todo [add <text> --color blue]   # the Tasks page's list (newest first); a note's colour
 ```
 
 ### Reviews and pull requests

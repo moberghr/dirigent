@@ -69,6 +69,7 @@ const SPA_SHARED = new Set([
   'src/core/jira/jira-board.js',
   'src/core/jira/jira-prompt.js',
   'src/core/rail/snooze.js',
+  'src/core/tasks/task-board.js', // pure, import-free: a note's colour, the board's designs and order, a link's text
   'src/core/rail/rail-layout.js',
   'src/core/conversations/work-time-view.js',
   'src/core/rail/blocks.js',

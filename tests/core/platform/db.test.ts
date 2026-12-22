@@ -327,7 +327,8 @@ describe('dirigent state --export', () => {
     clearCommentStoreCache();
     try {
       expect(snapshot()).toEqual(before);
-      expect((await addTask('next')).id).toBe(before.tasks.at(-1)!.id + 1);
+      // getTasks() is in the board's order (the newest first), so the last id is the highest, not the last listed.
+      expect((await addTask('next')).id).toBe(Math.max(...before.tasks.map((t) => t.id)) + 1);
     } finally {
       fs.rmSync(home2, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }

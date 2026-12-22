@@ -41,6 +41,7 @@ import type { AgentState } from '../../core/status/attention.js';
 import type { PullRequestInfo } from '../../core/pr/pr.js';
 import type { JiraIssue } from '../../core/jira/jira.js';
 import type { Task } from '../../core/tasks.js';
+import { firstPosition, orderAfterMove, orderTasks, taskLink, type TaskColor } from '../../core/tasks/task-board.js';
 import { DemoAccounts, demoSwitch, type DemoAccountUser } from './demo-accounts.js';
 import { accountOfLoginId } from '../../core/pty/account-login-id.js';
 
@@ -760,10 +761,38 @@ export class DemoScenario {
       60 * 3,
     ).baseBranch = 'feat/tax-rates';
 
+    // The board as it would look after a week: open notes in the six colours (one linked to a session, some long or
+    // several lines), listed in their order, and a few done.
+    const note = (text: string, color: TaskColor, minutesAgo: number, extra: Partial<Task> = {}): Task => ({
+      id: this.nextTaskId++,
+      text,
+      done: false,
+      createdAt: this.iso(minutesAgo),
+      color,
+      ...extra,
+    });
+    const open = [
+      note('Rate-limit the public invoices API', 'yellow', 300),
+      note('Add the brand filter to the search page, and check its empty state', 'green', 420, {
+        link: taskLink('web', 'feat/search-filters'),
+      }),
+      note('Ask design about the empty cart illustration:\n- the new one has no dark variant\n- send Ivana the Figma link', 'pink', 600),
+      note('Remove the old checkout feature flag', 'blue', 900),
+      note('Bump the Node base image to 24 and re-run the integration suite before Friday', 'purple', 1500),
+      note('Call the bank about the settlement report format', 'white', 1800),
+      note(
+        "Write up how the invoice export handles time zones: the CSV uses the account's zone, the PDF the viewer's. Put a line in the docs so support stops asking.",
+        'yellow',
+        2400,
+      ),
+      note("Review Ivana's tax report PR once its checks are green", 'blue', 2900),
+    ];
+    open.forEach((t, i) => (t.position = i));
     this.tasks = [
-      { id: this.nextTaskId++, text: 'Rate-limit the public invoices API', done: false, createdAt: this.iso(300) },
-      { id: this.nextTaskId++, text: 'Remove the old checkout feature flag', done: false, createdAt: this.iso(900) },
-      { id: this.nextTaskId++, text: 'Write release notes for 3.4', done: true, createdAt: this.iso(2000), doneAt: this.iso(200) },
+      ...open,
+      note('Write release notes for 3.4', 'yellow', 2000, { done: true, doneAt: this.iso(200) }),
+      note('Rotate the staging API keys', 'green', 3000, { done: true, doneAt: this.iso(1000) }),
+      note('Fix the typo on the pricing page', 'pink', 4000, { done: true, doneAt: this.iso(2500) }),
     ];
 
     // The day moves on while you look: agents finish and ask for things.
@@ -1939,30 +1968,87 @@ export class DemoScenario {
     ];
   }
 
+  /** The tasks in the board's order, like the real store's. */
   taskList(): Task[] {
-    return this.tasks;
+    return orderTasks(this.tasks);
   }
 
-  addTask(text: string): Task[] {
-    this.tasks = [...this.tasks, { id: this.nextTaskId++, text, done: false, createdAt: new Date(this.now()).toISOString() }];
+  /** The link text of a session of this world (`target:branch`), or null for an id it doesn't have. */
+  sessionTaskLink(sessionId: string): string | null {
+    const s = this.sessions.get(sessionId);
+    return s ? taskLink(s.target, s.branch) : null;
+  }
+
+  /** A new task goes first, as in the real store. */
+  addTask(text: string, color?: TaskColor, link?: string): { task: Task; tasks: Task[] } {
+    const task: Task = {
+      id: this.nextTaskId++,
+      text,
+      done: false,
+      createdAt: new Date(this.now()).toISOString(),
+      position: firstPosition(this.tasks),
+      ...(color ? { color } : {}),
+      ...(link ? { link } : {}),
+    };
+    this.tasks = [...this.tasks, task];
     this.emit('tasks-changed');
-    return this.tasks;
+    return { task, tasks: this.taskList() };
   }
 
-  updateTask(id: number, patch: Partial<Pick<Task, 'text' | 'done'>>): Task[] {
-    this.tasks = this.tasks.map((t) =>
-      t.id === id
-        ? { ...t, ...patch, doneAt: patch.done ? new Date(this.now()).toISOString() : patch.done === false ? undefined : t.doneAt }
-        : t,
+  /**
+   * `link: null` takes the link off; `done: false` reopens a done task first, an open one stays where it is. Null for a
+   * task that isn't there; an empty patch answers the task as it is and emits nothing, as the real store does.
+   */
+  updateTask(
+    id: number,
+    patch: { text?: string; done?: boolean; color?: TaskColor; link?: string | null },
+  ): { task: Task; tasks: Task[] } | null {
+    const t = this.tasks.find((x) => x.id === id);
+    if (!t) return null;
+    if (Object.values(patch).every((v) => v === undefined)) return { task: t, tasks: this.taskList() };
+    const next: Task = { ...t };
+    if (patch.text !== undefined) next.text = patch.text;
+    if (patch.color !== undefined) next.color = patch.color;
+    if (patch.link !== undefined) {
+      if (patch.link === null) delete next.link;
+      else next.link = patch.link;
+    }
+    if (patch.done === true) {
+      next.done = true;
+      next.doneAt = new Date(this.now()).toISOString();
+    } else if (patch.done === false) {
+      if (t.done) next.position = firstPosition(this.tasks.filter((x) => x.id !== id));
+      next.done = false;
+      delete next.doneAt;
+    }
+    this.tasks = this.tasks.map((x) => (x.id === id ? next : x));
+    this.emit('tasks-changed');
+    return { task: next, tasks: this.taskList() };
+  }
+
+  /** Put an open task before another (`before` null: at the end), numbering the open tasks. Null when it isn't open. */
+  moveTask(id: number, before: number | null): { task: Task; tasks: Task[] } | null {
+    const open = orderTasks(this.tasks).filter((t) => !t.done);
+    const ids = orderAfterMove(
+      open.map((t) => t.id),
+      id,
+      before,
     );
+    if (!ids) return null;
+    this.tasks = this.tasks.map((t) => {
+      const at = ids.indexOf(t.id);
+      return at === -1 || t.position === at ? t : { ...t, position: at };
+    });
     this.emit('tasks-changed');
-    return this.tasks;
+    return { task: this.tasks.find((t) => t.id === id)!, tasks: this.taskList() };
   }
 
-  deleteTask(id: number): Task[] {
+  /** The tasks left, or null when there was no such task. */
+  deleteTask(id: number): Task[] | null {
+    if (!this.tasks.some((t) => t.id === id)) return null;
     this.tasks = this.tasks.filter((t) => t.id !== id);
     this.emit('tasks-changed');
-    return this.tasks;
+    return this.taskList();
   }
 }
 

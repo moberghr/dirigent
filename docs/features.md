@@ -49,7 +49,9 @@ Where this page says Claude, it means the session's agent. Claude Code gets ever
 | **Notes** | Your own scratchpad per session (what you decided, what to tell the reviewer), with **Send to Claude** when you want it to know. |
 | **Catch me up** | A few sentences on where a session stands, for one you haven't touched in days. |
 | **Timeline** | How a session got where it is: prompts, turns, commits, pull request events, and how long the agent worked each day. |
-| **Tasks** | A small to-do list in the top bar, shared with `dirigent todo`. |
+| **Tasks** | A page of notes for what you mean to do, shared with `dirigent todo`: six colours, drag to reorder, link a note to a session or start a worktree from it. Show it as Sticky notes, Cards or a List. |
+
+<img src="assets/screens/tasks-sticky-light.png" alt="The Tasks page in the Sticky notes design" width="900">
 
 ## A terminal for every agent
 

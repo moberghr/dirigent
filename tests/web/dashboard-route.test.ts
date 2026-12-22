@@ -23,8 +23,9 @@ describe('parseHash', () => {
     expect(parseHash('#/today')).toMatchObject({ tab: 'today' });
     expect(parseHash('#/repos')).toMatchObject({ tab: 'repos', sessionId: null });
     expect(parseHash('#/welcome')).toMatchObject({ tab: 'welcome', sessionId: null });
-    // Tasks is a panel in the top bar now: an old link lands on Sessions.
-    expect(parseHash('#/tasks')).toMatchObject({ tab: 'sessions', sessionId: null });
+    // Tasks is a page of its own: its hash opens it.
+    expect(parseHash('#/tasks')).toMatchObject({ tab: 'tasks', sessionId: null });
+    expect(parseHash('#/tasks/')).toMatchObject({ tab: 'tasks' });
   });
 
   it('tolerates a trailing slash on tab hashes', () => {
@@ -75,6 +76,7 @@ describe('toHash', () => {
   it('serialises tab routes', () => {
     expect(toHash({ tab: 'sessions', sessionId: null, sessionSubTab: 'diff' })).toBe('#/sessions');
     expect(toHash({ tab: 'start', sessionId: null, sessionSubTab: 'diff' })).toBe('#/start');
+    expect(toHash({ tab: 'tasks', sessionId: null, sessionSubTab: 'term' })).toBe('#/tasks');
   });
 
   it('serialises session routes with the sub-tab', () => {

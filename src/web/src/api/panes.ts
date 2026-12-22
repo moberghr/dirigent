@@ -4,6 +4,8 @@
  * and `worktree-routes.ts`.
  */
 
+import type { TaskColor } from '../../../core/tasks/task-board.js';
+
 export interface ProjectSummary {
   name: string;
   kind: 'single' | 'group';
@@ -57,7 +59,12 @@ export interface TaskItem {
   done: boolean;
   createdAt: string;
   doneAt?: string;
+  /** The session it is linked to, as `target:branch` (core/tasks/task-board.ts `parseTaskLink`). */
   link?: string;
+  /** Its paper; absent from a task that never had one (yellow, `taskColor`). */
+  color?: TaskColor;
+  /** Its place on the board, the lowest first; absent: its id. The list comes in the board's order already. */
+  position?: number;
 }
 
 async function getJson<T>(path: string): Promise<T> {
@@ -262,12 +269,24 @@ export function fetchTasks(): Promise<{ tasks: TaskItem[] }> {
   return getJson('/api/tasks');
 }
 
-export function createTask(text: string, link?: string): Promise<{ task: TaskItem; tasks: TaskItem[] }> {
-  return postJson('/api/tasks', { text, link });
+export function createTask(text: string, opts: { link?: string; color?: TaskColor } = {}): Promise<{ task: TaskItem; tasks: TaskItem[] }> {
+  return postJson('/api/tasks', { text, ...opts });
 }
 
-export function updateTask(id: number, patch: { text?: string; done?: boolean }): Promise<{ task: TaskItem; tasks: TaskItem[] }> {
+/**
+ * Change a task. `session` is a session's id (the server finds it and stores its `target:branch`), or null to take the
+ * link off; the page never sends a name or a path.
+ */
+export function updateTask(
+  id: number,
+  patch: { text?: string; done?: boolean; color?: TaskColor; session?: string | null },
+): Promise<{ task: TaskItem; tasks: TaskItem[] }> {
   return postJson(`/api/tasks/${id}`, patch, 'PATCH');
+}
+
+/** Put an open task before another (`before` null: at the end). The answer is the list as it now stands. */
+export function moveTask(id: number, before: number | null): Promise<{ task: TaskItem; tasks: TaskItem[] }> {
+  return postJson(`/api/tasks/${id}/move`, { before });
 }
 
 export function deleteTask(id: number): Promise<{ tasks: TaskItem[] }> {

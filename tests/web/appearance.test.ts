@@ -36,12 +36,15 @@ vi.mock('../../src/web/src/api/events.js', async () => {
 import {
   _resetAppearance,
   getAppTheme,
+  getTaskBoard,
   getTerminalStyle,
   loadAppearance,
   preloadAppearance,
   setAppTheme,
+  setTaskBoard,
   subscribeAppearance,
   useAppearanceUpdates,
+  useTaskBoard,
   useTerminalStyle,
 } from '../../src/web/src/state/appearance.js';
 
@@ -555,6 +558,178 @@ describe('useTerminalStyle', () => {
     expect(shown()).toEqual(['tokyo-night 13']);
     act(() => setAppTheme('light'));
     expect(shown()).toEqual(['github-light 13']);
+    await flush();
+  });
+});
+
+describe("the Tasks board's look (tasks.design, tasks.tilt)", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  beforeEach(() => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+
+  let renders = 0;
+  /** The Tasks page: the dashboard's one subscription, and the board's look. */
+  function Board() {
+    useAppearanceUpdates();
+    const b = useTaskBoard();
+    renders++;
+    return createElement('span', null, `${b.design} ${b.tilt ? 'tilted' : 'flat'}`);
+  }
+  const shown = () => host.querySelector('span')?.textContent;
+  async function mountWith(values: Record<string, unknown>) {
+    m.fetchSettings.mockResolvedValue(wire(values));
+    act(() => root.render(createElement(Board)));
+    await flush();
+  }
+
+  it('is Cards and tilted until the settings say otherwise; an unknown design reads as Cards', async () => {
+    expect(getTaskBoard()).toEqual({ design: 'cards', tilt: true });
+    m.fetchSettings.mockResolvedValueOnce(wire({ 'tasks.design': 'corkboard', 'tasks.tilt': 'yes' }));
+    await loadAppearance();
+    expect(getTaskBoard()).toEqual({ design: 'cards', tilt: true });
+  });
+
+  it('a read that changes only the design, or only the tilt, reaches the subscribers and redraws the page', async () => {
+    await mountWith({});
+    expect(shown()).toBe('cards tilted');
+    const heard = vi.fn();
+    subscribeAppearance(heard);
+    const terminal = getTerminalStyle();
+    const app = getAppTheme();
+
+    m.fetchSettings.mockResolvedValue(wire({ 'tasks.design': 'sticky' }));
+    act(() => {
+      for (const sub of m.subs) sub('settings-changed');
+    });
+    await flush();
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(shown()).toBe('sticky tilted');
+
+    m.fetchSettings.mockResolvedValue(wire({ 'tasks.design': 'sticky', 'tasks.tilt': false }));
+    act(() => {
+      for (const sub of m.subs) sub('settings-changed');
+    });
+    await flush();
+    expect(heard).toHaveBeenCalledTimes(2);
+    expect(shown()).toBe('sticky flat');
+    // The board's settings restyle nothing else: the theme and the terminal keep their objects (no terminal refits).
+    expect(getTerminalStyle()).toBe(terminal);
+    expect(getAppTheme()).toBe(app);
+  });
+
+  it('an unrelated setting leaves the board as it is: the page is not redrawn', async () => {
+    await mountWith({ 'tasks.design': 'list' });
+    const board = getTaskBoard();
+    const before = renders;
+    m.fetchSettings.mockResolvedValue(wire({ 'tasks.design': 'list', 'prWatch.fixCi': false }));
+    await act(async () => loadAppearance());
+    expect(getTaskBoard()).toBe(board);
+    expect(renders).toBe(before);
+  });
+
+  it('a pick changes the page at once and saves the setting; the page settles from the answer', async () => {
+    await mountWith({ theme: 'light' });
+    // The server answers with all of config.json as it now holds.
+    const config: Record<string, unknown> = { theme: 'light' };
+    m.saveSetting.mockImplementation(async (path, value) => wire({ ...Object.assign(config, { [path]: value }) }));
+    act(() => setTaskBoard({ design: 'sticky' }));
+    expect(m.saveSetting).toHaveBeenCalledWith('tasks.design', 'sticky');
+    expect(shown()).toBe('sticky tilted');
+    act(() => setTaskBoard({ tilt: false }));
+    expect(m.saveSetting).toHaveBeenLastCalledWith('tasks.tilt', false);
+    expect(shown()).toBe('sticky flat');
+    await flush();
+    expect(shown()).toBe('sticky flat');
+    // Neither save touched the theme or its cache.
+    expect(getAppTheme().choice).toBe('light');
+    expect(cache()).toBe('light');
+  });
+
+  it('a value the board already has is not saved again', async () => {
+    await mountWith({ 'tasks.design': 'list', 'tasks.tilt': false });
+    act(() => setTaskBoard({ design: 'list', tilt: false }));
+    expect(m.saveSetting).not.toHaveBeenCalled();
+  });
+
+  it("a read that crosses a save doesn't put the old design or tilt back; the page settles from the last save's answer", async () => {
+    await mountWith({ 'tasks.design': 'cards', 'tasks.tilt': true });
+    const first = deferred<SettingsWire>();
+    const second = deferred<SettingsWire>();
+    const tilt = deferred<SettingsWire>();
+    m.saveSetting.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(tilt.promise);
+    act(() => setTaskBoard({ design: 'sticky' }));
+    act(() => setTaskBoard({ design: 'list' })); // a second pick before the first is answered
+    act(() => setTaskBoard({ tilt: false }));
+
+    // A settings-changed read lands with what config.json held before the saves.
+    m.fetchSettings.mockResolvedValueOnce(wire({ 'tasks.design': 'cards', 'tasks.tilt': true, 'terminal.fontSize': 16 }));
+    await act(async () => loadAppearance());
+    expect(shown()).toBe('list flat');
+    expect(getTerminalStyle().fontSize).toBe(16); // the rest of the read is taken
+
+    // The first design save's answer predates the second: it doesn't put 'sticky' on the page.
+    await act(async () => first.resolve(wire({ 'tasks.design': 'sticky', 'tasks.tilt': true })));
+    await flush();
+    expect(shown()).toBe('list flat');
+    // The design's last answer, while the tilt's save is still pending: the tilt chosen stands.
+    await act(async () => second.resolve(wire({ 'tasks.design': 'list', 'tasks.tilt': true })));
+    await flush();
+    expect(shown()).toBe('list flat');
+    await act(async () => tilt.resolve(wire({ 'tasks.design': 'list', 'tasks.tilt': false })));
+    await flush();
+    expect(shown()).toBe('list flat');
+    expect(getTaskBoard()).toEqual({ design: 'list', tilt: false });
+  });
+
+  it('a failed save puts the old value back at once, and the settings are read again', async () => {
+    await mountWith({ 'tasks.design': 'cards', 'tasks.tilt': true });
+    expect(m.fetchSettings).toHaveBeenCalledTimes(1);
+    const reread = deferred<SettingsWire>();
+    m.fetchSettings.mockReturnValueOnce(reread.promise);
+    m.saveSetting.mockRejectedValueOnce(new Error('500 Internal Server Error')).mockRejectedValueOnce(new Error('500'));
+    act(() => setTaskBoard({ design: 'sticky', tilt: false }));
+    expect(shown()).toBe('sticky flat');
+    await flush();
+    // Back before the read answers: the page doesn't keep showing what wasn't saved.
+    expect(shown()).toBe('cards tilted');
+    expect(m.fetchSettings).toHaveBeenCalledTimes(2);
+    await act(async () => reread.resolve(wire({ 'tasks.design': 'cards', 'tasks.tilt': true })));
+    await flush();
+    expect(shown()).toBe('cards tilted');
+  });
+
+  it('a failed save while a later one of the same setting is pending keeps the later pick', async () => {
+    await mountWith({ 'tasks.design': 'cards' });
+    const later = deferred<SettingsWire>();
+    m.saveSetting.mockRejectedValueOnce(new Error('500')).mockReturnValueOnce(later.promise);
+    act(() => setTaskBoard({ design: 'sticky' }));
+    act(() => setTaskBoard({ design: 'list' }));
+    await flush();
+    expect(shown()).toBe('list tilted');
+    await act(async () => later.resolve(wire({ 'tasks.design': 'list' })));
+    await flush();
+    expect(shown()).toBe('list tilted');
+  });
+
+  it("a board save pending doesn't hold the theme: a read still re-themes the page and its cache follows", async () => {
+    await mountWith({ theme: 'light' });
+    const save = deferred<SettingsWire>();
+    m.saveSetting.mockReturnValueOnce(save.promise);
+    act(() => setTaskBoard({ design: 'list' }));
+    m.fetchSettings.mockResolvedValueOnce(wire({ theme: 'dracula' }));
+    await act(async () => loadAppearance());
+    expect(getAppTheme().choice).toBe('dracula');
+    expect(cache()).toBe('dracula');
+    expect(shown()).toBe('list tilted');
+    await act(async () => save.resolve(wire({ theme: 'dracula', 'tasks.design': 'list' })));
     await flush();
   });
 });

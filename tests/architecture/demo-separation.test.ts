@@ -92,6 +92,7 @@ describe('demo mode is separated from the real machinery', () => {
       'src/core/plan/plan-markdown.ts', // pure: a plan as Markdown (the export)
       'src/core/plan/plan-mode.ts', // pure: which plan mode holds, the data-model patterns
       'src/core/plan/plan-result.ts', // pure: the plan against given changes
+      'src/core/tasks/task-board.ts', // pure, import-free: a task's colour, the board's order, the link text
     ]);
     const allowedPackages = new Set(['hono', 'hono/streaming', 'ws']);
     const offenders: string[] = [];

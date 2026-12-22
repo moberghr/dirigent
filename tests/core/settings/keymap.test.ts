@@ -27,6 +27,17 @@ describe('the command list', () => {
     }
   });
 
+  it("Tasks is a page you go to (g t); the panel's toggle is gone", () => {
+    const ids = COMMANDS.map((c) => c.id);
+    expect(ids).not.toContain('tasks.toggle');
+    expect(COMMANDS.find((c) => c.id === 'go.tasks')).toMatchObject({ group: 'Go to', keys: [], leader: ['KeyG KeyT'] });
+  });
+
+  it('a tasks.toggle binding a user wrote is kept and runs nothing', () => {
+    const km = resolveKeymap({ ...DEFAULT_KEYS_CONFIG, bind: { 'tasks.toggle': ['Alt+KeyQ'] } }, false);
+    expect(km.bindings.has('tasks.toggle')).toBe(false);
+  });
+
   it('no default is a bare key: each must fire from inside a terminal', () => {
     for (const c of COMMANDS) for (const k of c.keys) expect(isBare(k), `${c.id} ${k}`).toBe(false);
   });
