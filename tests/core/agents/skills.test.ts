@@ -4,8 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   claudeSkillsWith,
-  isInstalled,
-  listedPlugins,
+  installedUserWide,
   makeSessionOnlyWith,
   MARKETPLACE_NAME,
   MARKETPLACE_REPO,
@@ -109,10 +108,22 @@ describe('the plugins shipped with Dirigent: installed, on in its sessions only'
     expect(r.message).toContain(`installed the Claude Code plugin ${MTK}`);
   });
 
-  it('installed but not turned off is said, with how to do it by hand (dirigent web then tries again)', async () => {
-    const { run } = fakeClaude({ disable: false });
+  it('one that can’t be turned off is taken out again and fails, so the next run starts over instead of leaving it on', async () => {
+    const { run, calls } = fakeClaude({ disable: false });
     const r = await claudeSkillsWith(run, undefined, ONLY_MTK).install({ skillsDir: null });
-    expect(r.message).toMatch(/could not turn it off.*claude plugin disable mtk@moberg-plugins --scope user/);
+    expect(r.ok).toBe(false);
+    expect(r.message).toMatch(/could not turn .*mtk@moberg-plugins off for other Claudes.*taken out again/);
+    expect(said(calls).at(-1)).toBe(`plugin uninstall ${MTK} --scope user`);
+  });
+
+  it('a plugin list that can’t be read fails: installing on a guess would turn on, or off, what the user set', async () => {
+    for (const installed of ['not json', '{}']) {
+      const { run, calls } = fakeClaude({ list: MARKETPLACE_NAME, installed });
+      const r = await claudeSkillsWith(run, undefined, ONLY_MTK).install({ skillsDir: null });
+      expect(r.ok).toBe(false);
+      expect(r.message).toContain('could not read which Claude Code plugins are installed');
+      expect(calls.some((c) => c[1] === 'install' || c[1] === 'disable')).toBe(false);
+    }
   });
 
   it('nothing configured: nothing is run, and no marketplace is registered', async () => {
@@ -136,15 +147,12 @@ describe('the plugins shipped with Dirigent: installed, on in its sessions only'
     expect(refused.calls.some((c) => c[1] === 'install')).toBe(false);
   });
 
-  it('reads `claude plugin list --json`: each plugin and whether it is on', () => {
-    const json = JSON.stringify([{ id: MTK, enabled: false }, { id: 'other@elsewhere' }]);
-    expect([...listedPlugins(json)]).toEqual([
-      [MTK, false],
-      ['other@elsewhere', true],
-    ]);
-    expect(isInstalled(json, MTK)).toBe(true);
-    expect(isInstalled(json, PLUGIN_SPEC)).toBe(false);
-    expect(isInstalled('not json', MTK)).toBe(false);
+  it('reads `claude plugin list --json`: what is installed user-wide, not for one project; null when it can’t', () => {
+    const json = JSON.stringify([{ id: MTK, scope: 'user' }, { id: 'old@shape' }, { id: 'one@project', scope: 'project' }]);
+    expect(installedUserWide(json)).toEqual(new Set([MTK, 'old@shape']));
+    expect(installedUserWide('[]')).toEqual(new Set());
+    expect(installedUserWide('not json')).toBeNull();
+    expect(installedUserWide('{}')).toBeNull();
   });
 });
 
@@ -176,27 +184,40 @@ describe('what earlier builds left for every Claude, made session-only', () => {
     expect(userWideSetups(accounts, [MTK])).toEqual([{ name: 'default', dir: both, ownPlugin: true, enabled: [MTK] }]);
   });
 
-  it('uninstalls Dirigent’s own, turns the shipped ones off, in that folder; the marketplace stays while a plugin of it is installed', () => {
+  /** What `installed_plugins.json` says is left once Dirigent's own is uninstalled. */
+  const record = (dir: string, text: string) => fs.writeFileSync(path.join(dir, 'plugins', 'installed_plugins.json'), text);
+  const both = (dir: string) => ({ name: 'client', dir, ownPlugin: true, enabled: [MTK] });
+
+  it('uninstalls Dirigent’s own, turns the shipped ones off, in that folder', () => {
     const dir = folder({ own: true, enabled: { [MTK]: true } });
-    const { run, calls, envs } = fakeClaude({ installed: JSON.stringify([{ id: MTK, enabled: false }]) });
-    const r = makeSessionOnlyWith(run, { name: 'client', dir, ownPlugin: true, enabled: [MTK] }, { ownPlugin: true });
-    expect(r.ok).toBe(true);
-    expect(said(calls)).toEqual([
-      `plugin uninstall ${PLUGIN_SPEC} --scope user`,
-      `plugin disable ${MTK} --scope user`,
-      'plugin list --json',
-    ]);
+    const { run, calls, envs } = fakeClaude();
+    expect(makeSessionOnlyWith(run, both(dir), { ownPlugin: true }).ok).toBe(true);
+    expect(said(calls)).toEqual([`plugin uninstall ${PLUGIN_SPEC} --scope user`, `plugin disable ${MTK} --scope user`]);
     expect(envs.every((e) => (e as { CLAUDE_CONFIG_DIR?: string }).CLAUDE_CONFIG_DIR === dir)).toBe(true);
   });
 
-  it('the marketplace goes when nothing of it is installed any more; `ownPlugin: false` leaves Dirigent’s own alone', () => {
+  it('the marketplace goes only when nothing of it is known to be left: removing it uninstalls its plugins', () => {
+    const removed = (text: string) => {
+      const dir = folder({ own: true });
+      record(dir, text);
+      const { run, calls } = fakeClaude();
+      makeSessionOnlyWith(run, { ...both(dir), enabled: [] }, { ownPlugin: true });
+      return said(calls).includes(`plugin marketplace remove ${MARKETPLACE_NAME}`);
+    };
+    expect(removed(JSON.stringify({ plugins: {} }))).toBe(true);
+    expect(removed(JSON.stringify({ plugins: { 'other@elsewhere': [{ scope: 'user' }] } }))).toBe(true);
+    expect(removed(JSON.stringify({ plugins: { [MTK]: [{ scope: 'user' }] } }))).toBe(false);
+    // One installed for a project somewhere: `plugin list` would not show it here.
+    expect(removed(JSON.stringify({ plugins: { [MTK]: [{ scope: 'project', projectPath: '/elsewhere' }] } }))).toBe(false);
+    expect(removed('half a fi')).toBe(false);
+  });
+
+  it('`ownPlugin: false` (dirigent web’s own step) only turns the shipped ones off: no uninstall, no marketplace', () => {
     const dir = folder({ own: true });
-    const gone = fakeClaude({ installed: '[]' });
-    makeSessionOnlyWith(gone.run, { name: 'client', dir, ownPlugin: true, enabled: [] }, { ownPlugin: true });
-    expect(said(gone.calls)).toContain(`plugin marketplace remove ${MARKETPLACE_NAME}`);
-    const kept = fakeClaude({ installed: JSON.stringify([{ id: PLUGIN_SPEC }]) });
-    makeSessionOnlyWith(kept.run, { name: 'client', dir, ownPlugin: true, enabled: [MTK] }, { ownPlugin: false });
-    expect(said(kept.calls)).toEqual([`plugin disable ${MTK} --scope user`, 'plugin list --json']);
+    record(dir, JSON.stringify({ plugins: {} }));
+    const { run, calls } = fakeClaude();
+    makeSessionOnlyWith(run, both(dir), { ownPlugin: false });
+    expect(said(calls)).toEqual([`plugin disable ${MTK} --scope user`]);
   });
 });
 

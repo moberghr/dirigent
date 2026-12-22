@@ -100,7 +100,6 @@ export interface ResumeVia {
   env?: Readonly<Record<string, string | undefined>>;
 }
 
-/** Starting it: every agent has this. */
 /**
  * What `AgentLaunch.sessionTool` is told. `write: false`: name what an installed Dirigent wrote, write nothing (the dev
  * server). `env`: the environment the agent will really run with (the PTY host's, a terminal's with the session's
@@ -112,6 +111,7 @@ export interface SessionToolOptions {
   env?: Record<string, string | undefined>;
 }
 
+/** Starting it: every agent has this. */
 export interface AgentLaunch {
   /** Its binary and flags: config `aiCommand` / `aiCommandFlags` when they name this agent, else its defaults. */
   tool(config: Pick<WorkConfig, 'aiCommand' | 'aiCommandFlags'> | null): AiToolSpec;

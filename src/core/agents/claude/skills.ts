@@ -82,29 +82,41 @@ const lastLine = (r: { stdout: string; stderr?: string }) =>
     .filter(Boolean)
     .pop() ?? '';
 
-/** What `claude plugin list --json` (an array of `{ id: "name@marketplace", enabled, … }`) says of each plugin: id → enabled. Empty when it can't be read. */
-export function listedPlugins(listJson: string): Map<string, boolean> {
-  const out = new Map<string, boolean>();
+/**
+ * The plugins installed user-wide, by `claude plugin list --json` (an array of `{ id: "name@marketplace", scope, … }`;
+ * one installed for a project only is not). Null when it can't be read — never "nothing is installed": acting on that
+ * would install, and so turn on, what is there.
+ */
+export function installedUserWide(listJson: string): Set<string> | null {
   try {
     const list = JSON.parse(listJson) as unknown;
-    if (!Array.isArray(list)) return out;
-    for (const p of list) if (isObject(p) && typeof p.id === 'string') out.set(p.id, p.enabled !== false);
+    if (!Array.isArray(list)) return null;
+    return new Set(
+      list.flatMap((p) => (isObject(p) && typeof p.id === 'string' && (p.scope === undefined || p.scope === 'user') ? [p.id] : [])),
+    );
   } catch {
-    /* not JSON: nothing known */
+    return null;
   }
-  return out;
 }
 
-/** Whether `claude plugin list --json` lists `spec`. */
-export function isInstalled(listJson: string, spec: string): boolean {
-  return listedPlugins(listJson).has(spec);
+/**
+ * Whether nothing of the moberg-plugins marketplace is installed in a config folder, for any scope or project (Claude
+ * Code's own record, read as unknown; `plugin list` shows only the current project's). Unreadable: false.
+ */
+export function marketplaceUnused(configDir: string): boolean {
+  const data = readJson(path.join(configDir, 'plugins', 'installed_plugins.json'));
+  if (!isObject(data) || !isObject(data.plugins)) return false;
+  return !Object.entries(data.plugins).some(
+    ([id, records]) => id.endsWith(`@${MARKETPLACE_NAME}`) && !(Array.isArray(records) && !records.length),
+  );
 }
 
 /**
  * Installs the configured plugins for ONE account: `run` carries that account's environment. One not there yet is
  * installed and at once turned off user-wide (Dirigent's sessions turn it on); one installed before is brought to the
  * marketplace's newest (its list refreshed first) and its on/off left as it is — never installed again, which would
- * turn it on. Nothing configured: nothing is run, and the marketplace is not registered.
+ * turn it on. One that can't be turned off is taken out again, so the next run starts over instead of finding it
+ * "installed before" and leaving it on. Nothing configured: nothing is run, and the marketplace is not registered.
  */
 function installFor(run: (args: string[]) => ReturnType<ClaudeRun>, specs: readonly string[]): { ok: boolean; message: string } {
   if (!specs.length) return { ok: true, message: "no plugins to install (Dirigent's own skills come with each session)" };
@@ -118,7 +130,9 @@ function installFor(run: (args: string[]) => ReturnType<ClaudeRun>, specs: reado
         message: `could not register the Claude Code plugin marketplace (run \`claude plugin marketplace add ${MARKETPLACE_REPO}\`)`,
       };
   } else run(['plugin', 'marketplace', 'update', MARKETPLACE_NAME]);
-  const have = listedPlugins(run(['plugin', 'list', '--json']).stdout);
+  const listed = run(['plugin', 'list', '--json']);
+  const have = listed.ok ? installedUserWide(listed.stdout) : null;
+  if (!have) return { ok: false, message: `could not read which Claude Code plugins are installed (${lastLine(listed) || 'no answer'})` };
   const said: string[] = [];
   const failed: string[] = [];
   for (const spec of specs) {
@@ -137,10 +151,14 @@ function installFor(run: (args: string[]) => ReturnType<ClaudeRun>, specs: reado
     }
     // Installed means turned on for every Claude of the account: off again, for Dirigent's sessions alone to turn on.
     const off = run(['plugin', 'disable', spec, '--scope', 'user']);
-    said.push(
-      off.ok
-        ? `installed the Claude Code plugin ${spec} (on in Dirigent's sessions only)`
-        : `installed the Claude Code plugin ${spec}, but could not turn it off for other Claudes: run \`claude plugin disable ${spec} --scope user\``,
+    if (off.ok) {
+      said.push(`installed the Claude Code plugin ${spec} (on in Dirigent's sessions only)`);
+      continue;
+    }
+    const undone = run(['plugin', 'uninstall', spec, '--scope', 'user']).ok;
+    failed.push(
+      `could not turn the Claude Code plugin ${spec} off for other Claudes (${lastLine(off)}): ` +
+        (undone ? 'it was taken out again' : `run \`claude plugin disable ${spec} --scope user\``),
     );
   }
   return failed.length ? { ok: false, message: [...failed, ...said].join('; ') } : { ok: true, message: said.join('; ') };
@@ -181,8 +199,9 @@ export function userWideSetups(accounts: Folder[] = setUpAccounts(), specs: stri
 
 /**
  * Make one folder session-only: Dirigent's own plugin uninstalled there (`ownPlugin`), the listed plugins turned off
- * user-wide (kept installed: Dirigent's sessions turn them on), and the moberg-plugins marketplace removed when no
- * plugin of it is installed any more.
+ * user-wide (kept installed: Dirigent's sessions turn them on). The moberg-plugins marketplace goes only after that
+ * uninstall and when no plugin of it is installed any more: removing it uninstalls every plugin of it (measured on
+ * 2.1.352), so when that can't be read it stays.
  */
 export function makeSessionOnlyWith(run: ClaudeRun, setup: UserWideSetup, o: { ownPlugin: boolean }): { ok: boolean; message: string } {
   // By its folder, whatever account it is: the default one's is `~/.claude` (an inherited folder taken out).
@@ -193,15 +212,12 @@ export function makeSessionOnlyWith(run: ClaudeRun, setup: UserWideSetup, o: { o
   if (o.ownPlugin && setup.ownPlugin) {
     const r = run(['plugin', 'uninstall', PLUGIN_SPEC, '--scope', 'user'], env);
     (r.ok ? said : failed).push(r.ok ? `removed ${PLUGIN_SPEC}` : `could not remove ${PLUGIN_SPEC} (${lastLine(r)})`);
+    if (r.ok && marketplaceUnused(setup.dir) && run(['plugin', 'marketplace', 'remove', MARKETPLACE_NAME], env).ok)
+      said.push(`removed the ${MARKETPLACE_NAME} marketplace (nothing of it is installed)`);
   }
   for (const spec of setup.enabled) {
     const r = run(['plugin', 'disable', spec, '--scope', 'user'], env);
     (r.ok ? said : failed).push(r.ok ? `${spec} is now on in Dirigent's sessions only` : `could not turn off ${spec} (${lastLine(r)})`);
-  }
-  const left = run(['plugin', 'list', '--json'], env);
-  if (left.ok && ![...listedPlugins(left.stdout).keys()].some((id) => id.endsWith(`@${MARKETPLACE_NAME}`))) {
-    const r = run(['plugin', 'marketplace', 'remove', MARKETPLACE_NAME], env);
-    if (r.ok) said.push(`removed the ${MARKETPLACE_NAME} marketplace (nothing of it is installed)`);
   }
   return failed.length
     ? { ok: false, message: [...failed, ...said].join('; ') }
@@ -233,7 +249,7 @@ export function claudeSkillsWith(
 
 export const claudeSkills: AgentSkills = claudeSkillsWith(runClaude);
 
-/** Work's plugin into ONE account's folder: a new account (`dirigent account add`), which the install at setup didn't reach. */
+/** The configured plugins into ONE account's folder: a new account (`dirigent account add`), which the install at setup didn't reach. */
 export function installClaudeSkillsFor(dir: string, run: ClaudeRun = runClaude): { ok: boolean; message: string } {
   return installFor((args) => run(args, { CLAUDE_CONFIG_DIR: dir }), configuredSpecs());
 }

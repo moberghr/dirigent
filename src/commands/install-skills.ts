@@ -33,7 +33,7 @@ async function ask(question: string): Promise<boolean> {
 /**
  * `dirigent install-skills --session-only`: what earlier builds installed for EVERY Claude on the machine becomes
  * Dirigent's sessions' alone — its own plugin uninstalled, the configured ones (mtk) turned off user-wide — after a yes.
- * `plugins` (dirigent web's one-time step, `--configured --yes`): only the configured plugins, no question; Dirigent's
+ * `configuredOnly` (dirigent web's one-time step, `--configured --yes`): only the configured plugins, no question; Dirigent's
  * own plugin is left for the user to remove. True when nothing failed.
  */
 export async function runSessionOnly(o: { yes?: boolean; configuredOnly?: boolean } = {}, deps: SessionOnlyDeps = {}): Promise<boolean> {

@@ -79,8 +79,8 @@ const stampFile = (dest: string): string => `${dest}.stamp`;
 
 /**
  * Make `dest` a mirror of `src` (a file the package no longer has goes), when it isn't one already. The new copy is
- * built beside it and swapped in, so a Claude reading the old one never sees half a copy. Throws when it can't (a
- * file held open on Windows): the caller keeps the copy that is there.
+ * built beside it, the old one moved aside and the new one moved in, so nobody sees half a copy and one that can't be
+ * swapped (a file held open on Windows) leaves the old one whole. Throws then: the caller keeps the copy that is there.
  */
 export function syncSessionPlugin(src: string, dest: string): void {
   const stamp = pluginStamp(src);
@@ -92,14 +92,29 @@ export function syncSessionPlugin(src: string, dest: string): void {
   }
   if (have === stamp && hasManifest(dest)) return;
   const tmp = `${dest}.tmp-${process.pid}`;
-  fs.rmSync(tmp, { recursive: true, force: true });
+  const old = `${dest}.old-${process.pid}`;
+  for (const d of [tmp, old]) fs.rmSync(d, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   try {
     fs.cpSync(src, tmp, { recursive: true });
-    fs.rmSync(dest, { recursive: true, force: true });
-    fs.renameSync(tmp, dest);
+    const had = fs.existsSync(dest);
+    if (had) fs.renameSync(dest, old);
+    try {
+      fs.renameSync(tmp, dest);
+    } catch (e) {
+      // Another Dirigent may have put its copy there meanwhile: then that one stays.
+      if (had && !fs.existsSync(dest)) fs.renameSync(old, dest);
+      throw e;
+    }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    // What is left is only clutter: a file still open in it must not fail a swap that worked.
+    for (const d of [tmp, old]) {
+      try {
+        fs.rmSync(d, { recursive: true, force: true });
+      } catch (e) {
+        logSwallowed("clear a spare copy of Dirigent's plugin", e);
+      }
+    }
   }
   atomicWriteFile(stampFile(dest), stamp + '\n');
 }

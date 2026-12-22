@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   configDirOf,
   isSessionPluginPath,
@@ -25,6 +25,7 @@ beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'session-plugin-'));
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   forgetClaudeVersions();
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   fs.rmSync(path.join(os.homedir(), '.work', 'claude-plugin'), { recursive: true, force: true });
@@ -90,17 +91,32 @@ describe('the copy Dirigent gives its sessions', () => {
     expect(fs.readdirSync(path.join(dest, 'skills'))).toEqual(['only']);
   });
 
+  // By a failing fs call, not a read-only folder: Windows ignores that mode, and so does root.
   it('a copy that cannot be written keeps the one that is there, and never throws', () => {
     const dest = plugin(sessionPluginPath(), { old: 'kept' });
     fs.writeFileSync(`${dest}.stamp`, 'another version');
-    const parent = path.dirname(dest);
-    fs.chmodSync(parent, 0o500); // nothing can be made or replaced in it
-    try {
-      expect(sessionPluginDir({ env: {} })).toBe(dest);
-      expect(fs.readdirSync(path.join(dest, 'skills'))).toEqual(['old']);
-    } finally {
-      fs.chmodSync(parent, 0o700);
-    }
+    const cp = vi.spyOn(fs, 'cpSync').mockImplementation(() => {
+      throw new Error('EACCES');
+    });
+    expect(sessionPluginDir({ env: {} })).toBe(dest);
+    expect(cp).toHaveBeenCalled();
+    expect(fs.readdirSync(path.join(dest, 'skills'))).toEqual(['old']);
+  });
+
+  it('a new copy that cannot be moved in puts the old one back whole, and is tried again at the next start', () => {
+    const src = plugin(path.join(tmp, 'src'), { fresh: 'new' });
+    const dest = plugin(path.join(tmp, 'home', 'work-tree'), { old: 'kept' });
+    const real = fs.renameSync;
+    const mv = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(from).includes('.tmp-')) throw new Error('EPERM');
+      real(from, to);
+    });
+    expect(() => syncSessionPlugin(src, dest)).toThrow('EPERM');
+    expect(fs.readdirSync(path.join(dest, 'skills'))).toEqual(['old']);
+    expect(fs.readdirSync(path.dirname(dest))).toEqual(['work-tree']); // no spare copies, no stamp for what didn't go in
+    mv.mockRestore();
+    syncSessionPlugin(src, dest);
+    expect(fs.readdirSync(path.join(dest, 'skills'))).toEqual(['fresh']);
   });
 
   it('a Claude Code known to be older than 2.1.76 gets none; an unknown or a current one does', async () => {

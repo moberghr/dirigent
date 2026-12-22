@@ -53,7 +53,12 @@ beforeEach(() => {
   process.exitCode = undefined;
   spawnSync.mockReset();
   // `claude …` answers OK (the skills install after an add runs `claude --version`, `plugin …`).
-  spawnSync.mockReturnValue({ status: 0, stdout: 'moberg-plugins', stderr: '' });
+  // `plugin list --json`: nothing installed yet. Anything else (the marketplaces, a login) just works.
+  spawnSync.mockImplementation((_cmd: string, args: string[] = []) => ({
+    status: 0,
+    stdout: args[1] === 'list' ? '[]' : 'moberg-plugins',
+    stderr: '',
+  }));
   callWeb.mockReset();
   hostPtys.list = [];
   saveConfig({ worktreesRoot: path.join(home, 'wt'), repos: {}, groups: {}, copyFiles: [] });
