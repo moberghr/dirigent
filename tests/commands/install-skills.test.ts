@@ -19,15 +19,15 @@ describe('dirigent install-skills', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await (installSkillsCommand.handler as (a: unknown) => Promise<void>)({});
     const lines = log.mock.calls.map((c) => String(c[0]));
-    expect(lines[0]).toBe('work-tree: Claude Code: installed the Claude Code plugin mtk@moberg-plugins');
-    expect(lines[1]).toContain('work-tree: Echo: ');
+    expect(lines[0]).toBe('dirigent: Claude Code: installed the Claude Code plugin mtk@moberg-plugins');
+    expect(lines[1]).toContain('dirigent: Echo: ');
     expect(lines[1]).toContain('not installed');
     expect(installSkillsCommand.describe).toBeTruthy(); // listed: --session-only is the user's
   });
 });
 
 describe('dirigent install-skills --session-only', () => {
-  const setup = { name: 'default', dir: '/home/u/.claude', ownPlugin: true, enabled: ['mtk@moberg-plugins'] };
+  const setup = { name: 'default', dir: '/home/u/.claude', ownPlugins: ['work-tree@moberg-plugins'], enabled: ['mtk@moberg-plugins'] };
   function agent(setups: (typeof setup)[]) {
     const makeSessionOnly = vi.fn(() => ({ ok: true, message: 'done' }));
     const a = { name: 'Claude Code', skills: { install: vi.fn(), userWide: () => setups, makeSessionOnly } } as unknown as AgentAdapter;
@@ -60,7 +60,7 @@ describe('dirigent install-skills --session-only', () => {
     await runSessionOnly({ configuredOnly: true, yes: true }, { agents: [a], confirm, log: () => {} });
     expect(confirm).not.toHaveBeenCalled();
     // The folder with only Dirigent's own plugin is not touched at all.
-    expect(makeSessionOnly.mock.calls).toEqual([[{ ...setup, ownPlugin: false }, { ownPlugin: false }]]);
+    expect(makeSessionOnly.mock.calls).toEqual([[{ ...setup, ownPlugins: [] }, { ownPlugin: false }]]);
   });
 
   it('nothing user-wide: says so, asks nothing', async () => {

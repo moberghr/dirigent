@@ -3,13 +3,13 @@ import spawn from '../../platform/spawn.js';
 import { setUpAccounts, type ClaudeAccount } from './accounts.js';
 import { configView } from '../../platform/config-cache.js';
 import type { AgentSkills, UserWideSetup } from '../types.js';
-import { PLUGIN_SPEC, isObject, readJson, userWideRecords } from './session-plugin.js';
+import { OLD_PLUGIN_SPEC, OWN_PLUGIN_SPECS, PLUGIN_SPEC, isObject, readJson, userWideOwnPlugins } from './session-plugin.js';
 import { DEFAULT_ACCOUNT } from '../../platform/config.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export { PLUGIN_SPEC };
+export { OLD_PLUGIN_SPEC, PLUGIN_SPEC };
 
 /**
  * Claude Code's side of Dirigent's skills and the plugins shipped with it (types.ts `AgentSkills`).
@@ -42,7 +42,7 @@ const configuredSpecs = configView((raw) => pluginSpecs(raw));
  * A plugin whose on/off in an account is Dirigent's to set, never copied between accounts (setup-copy.ts): its own —
  * not installed any more — and the configured ones, which each account's install leaves off.
  */
-export const isManagedPlugin = (id: string): boolean => id === PLUGIN_SPEC || configuredSpecs().includes(id);
+export const isManagedPlugin = (id: string): boolean => OWN_PLUGIN_SPECS.includes(id) || configuredSpecs().includes(id);
 
 /** The configured plugins, as `name@moberg-plugins` — never Dirigent's own, which is not installed. Pure. */
 export function pluginSpecs(config: { claudePlugins?: unknown } | null | undefined): string[] {
@@ -53,8 +53,9 @@ export function pluginSpecs(config: { claudePlugins?: unknown } | null | undefin
     ...new Set(
       names
         .map((n) => n.trim())
-        .filter((n) => ok.test(n) && n !== 'work-tree')
-        .map((n) => `${n}@${MARKETPLACE_NAME}`),
+        .filter((n) => ok.test(n))
+        .map((n) => `${n}@${MARKETPLACE_NAME}`)
+        .filter((spec) => !OWN_PLUGIN_SPECS.includes(spec)),
     ),
   ];
 }
@@ -191,14 +192,14 @@ export function userWideSetups(accounts: Folder[] = setUpAccounts(), specs: stri
     const settings = readJson(path.join(f.dir, 'settings.json'));
     const enabled = isObject(settings) && isObject(settings.enabledPlugins) ? settings.enabledPlugins : {};
     const on = specs.filter((s) => enabled[s] === true);
-    const ownPlugin = userWideRecords(f.dir).length > 0;
-    if (ownPlugin || on.length) out.push({ name: f.name, dir: f.dir, ownPlugin, enabled: on });
+    const ownPlugins = userWideOwnPlugins(f.dir);
+    if (ownPlugins.length || on.length) out.push({ name: f.name, dir: f.dir, ownPlugins, enabled: on });
   }
   return out;
 }
 
 /**
- * Make one folder session-only: Dirigent's own plugin uninstalled there (`ownPlugin`), the listed plugins turned off
+ * Make one folder session-only: Dirigent's own plugin uninstalled there, under each name it has (`ownPlugin`), the listed plugins turned off
  * user-wide (kept installed: Dirigent's sessions turn them on). The moberg-plugins marketplace goes only after that
  * uninstall and when no plugin of it is installed any more: removing it uninstalls every plugin of it (measured on
  * 2.1.352), so when that can't be read it stays.
@@ -209,10 +210,12 @@ export function makeSessionOnlyWith(run: ClaudeRun, setup: UserWideSetup, o: { o
   const env: EnvDelta = isDefault ? { CLAUDE_CONFIG_DIR: null } : { CLAUDE_CONFIG_DIR: setup.dir };
   const said: string[] = [];
   const failed: string[] = [];
-  if (o.ownPlugin && setup.ownPlugin) {
-    const r = run(['plugin', 'uninstall', PLUGIN_SPEC, '--scope', 'user'], env);
-    (r.ok ? said : failed).push(r.ok ? `removed ${PLUGIN_SPEC}` : `could not remove ${PLUGIN_SPEC} (${lastLine(r)})`);
-    if (r.ok && marketplaceUnused(setup.dir) && run(['plugin', 'marketplace', 'remove', MARKETPLACE_NAME], env).ok)
+  if (o.ownPlugin && setup.ownPlugins.length) {
+    for (const spec of setup.ownPlugins) {
+      const r = run(['plugin', 'uninstall', spec, '--scope', 'user'], env);
+      (r.ok ? said : failed).push(r.ok ? `removed ${spec}` : `could not remove ${spec} (${lastLine(r)})`);
+    }
+    if (!failed.length && marketplaceUnused(setup.dir) && run(['plugin', 'marketplace', 'remove', MARKETPLACE_NAME], env).ok)
       said.push(`removed the ${MARKETPLACE_NAME} marketplace (nothing of it is installed)`);
   }
   for (const spec of setup.enabled) {

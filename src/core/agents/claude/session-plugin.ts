@@ -9,12 +9,12 @@ import { packageRoot } from '../../platform/package-root.js';
 import { atLeast, knownClaudeVersion, parseClaudeVersion } from './version.js';
 
 /**
- * Dirigent's skills for the Claudes Dirigent starts, and only those: its plugin (plugins/work-tree in the package) is
+ * Dirigent's skills for the Claudes Dirigent starts, and only those: its plugin (plugins/dirigent in the package) is
  * given to each with `claude --plugin-dir <a copy of it>`, which loads it for that process and writes nothing into the
  * account's folder. Before, it was installed user-wide (`claude plugin install work-tree@moberg-plugins`), so its skills
  * loaded in every Claude on the machine (reported: "installing work … messes up with their root claude skills").
  *
- * The copy is Dirigent's own, at one fixed place (`~/.work/claude-plugin/work-tree`), written like claude-settings.json
+ * The copy is Dirigent's own, at one fixed place (`~/.work/claude-plugin/dirigent`), written like claude-settings.json
  * — when it differs from the package's. One fixed path: a stored spec's flag is recognised by it (`isSessionPluginPath`),
  * the desktop app pruning `~/.work/runtime/<version>` doesn't take it from a running Claude, and the dev server names
  * the installed Dirigent's copy, never its own checkout (`write: false`).
@@ -26,12 +26,18 @@ import { atLeast, knownClaudeVersion, parseClaudeVersion } from './version.js';
  */
 
 /** Dirigent's own plugin as a user-wide install names it. */
-export const PLUGIN_SPEC = 'work-tree@moberg-plugins';
+export const PLUGIN_SPEC = 'dirigent@moberg-plugins';
+/** Its name before the rename (its skills were work-plan, work-sessions, wd-review): what earlier builds installed. */
+export const OLD_PLUGIN_SPEC = 'work-tree@moberg-plugins';
+/** Dirigent's own plugin under either name. */
+export const OWN_PLUGIN_SPECS: readonly string[] = [PLUGIN_SPEC, OLD_PLUGIN_SPEC];
 /** The first Claude Code whose `--plugin-dir` takes exactly one path. */
 export const PLUGIN_DIR_MIN_VERSION = '2.1.76';
 
 const COPY_PARENT = 'claude-plugin';
-const COPY_NAME = 'work-tree';
+const COPY_NAME = 'dirigent';
+/** Its folder before the rename: a stored spec may still name it. */
+const OLD_COPY_NAME = 'work-tree';
 
 /** Where the copy lives; `~/.work` is not made by asking. */
 export const sessionPluginPath = (): string => path.join(configDirPath(), COPY_PARENT, COPY_NAME);
@@ -40,7 +46,8 @@ export const sessionPluginPath = (): string => path.join(configDirPath(), COPY_P
 export function isSessionPluginPath(p: string | undefined): boolean {
   if (!p) return false;
   const parts = p.split(/[\\/]+/).filter(Boolean);
-  return parts.length >= 2 && parts[parts.length - 1] === COPY_NAME && parts[parts.length - 2] === COPY_PARENT;
+  const name = parts.at(-1);
+  return (name === COPY_NAME || name === OLD_COPY_NAME) && parts.at(-2) === COPY_PARENT;
 }
 
 const hasManifest = (dir: string): boolean => fs.existsSync(path.join(dir, '.claude-plugin', 'plugin.json'));
@@ -48,7 +55,7 @@ const hasManifest = (dir: string): boolean => fs.existsSync(path.join(dir, '.cla
 /** The plugin as the package ships it (plugins/ beside dist/, or this repo in dev); null: not found. */
 export function workPluginSource(): string | null {
   const root = packageRoot();
-  const dir = root ? path.join(root, 'plugins', 'work-tree') : null;
+  const dir = root ? path.join(root, 'plugins', 'dirigent') : null;
   return dir && hasManifest(dir) ? dir : null;
 }
 
@@ -136,29 +143,34 @@ export function readJson(file: string): unknown {
   }
 }
 
-/** The user-scope records of Dirigent's plugin in a config folder's `plugins/installed_plugins.json` (Claude Code's own file: read as unknown). */
-export function userWideRecords(configDir: string): { installPath: string | null }[] {
+/** The user-scope records of one plugin in a config folder's `plugins/installed_plugins.json` (Claude Code's own file: read as unknown). */
+function userWideRecords(configDir: string, spec: string): { installPath: string | null }[] {
   const data = readJson(path.join(configDir, 'plugins', 'installed_plugins.json'));
   const plugins = isObject(data) && isObject(data.plugins) ? data.plugins : {};
-  const list = plugins[PLUGIN_SPEC];
+  const list = plugins[spec];
   if (!Array.isArray(list)) return [];
   return list
     .filter((r): r is Record<string, unknown> => isObject(r) && r.scope === 'user')
     .map((r) => ({ installPath: typeof r.installPath === 'string' ? r.installPath : null }));
 }
 
+/** The names Dirigent's own plugin is installed under user-wide in a config folder (none: []). */
+export const userWideOwnPlugins = (configDir: string): string[] =>
+  OWN_PLUGIN_SPECS.filter((spec) => userWideRecords(configDir, spec).length > 0);
+
 /**
- * The user-wide install is there AND on in that folder: a user-scope record whose files exist, enabled in the folder's
+ * The user-wide install, under either name, is there AND on in that folder: a user-scope record whose files exist, enabled in the folder's
  * settings.json. Then that Claude has the skills already and gets no `--plugin-dir` (the user's choice: an install they
  * keep is the one in use). Turned off, another scope, files gone, or anything unreadable: false — the flag is given.
  * A repo's own settings are not read (nothing here knows the folder a Claude runs in): a repo that turns the plugin
  * off gets no skills from an install it turned off, which is what it asked for.
  */
 export function userWideInstallActive(configDir: string): boolean {
-  if (!userWideRecords(configDir).some((r) => r.installPath && fs.existsSync(r.installPath))) return false;
   const settings = readJson(path.join(configDir, 'settings.json'));
   const enabled = isObject(settings) && isObject(settings.enabledPlugins) ? settings.enabledPlugins : {};
-  return enabled[PLUGIN_SPEC] === true;
+  return OWN_PLUGIN_SPECS.some(
+    (spec) => enabled[spec] === true && userWideRecords(configDir, spec).some((r) => r.installPath && fs.existsSync(r.installPath)),
+  );
 }
 
 /**

@@ -373,8 +373,8 @@ export interface UserWideSetup {
   /** The account's name (or the folder, for one that is no account). */
   name: string;
   dir: string;
-  /** Dirigent's own plugin is installed there (builds before its sessions carried it). */
-  ownPlugin: boolean;
+  /** Dirigent's own plugin installed there, by each name it has (builds before its sessions carried it); none: []. */
+  ownPlugins: string[];
   /** The configured plugins turned on there, as the agent names them. */
   enabled: string[];
 }

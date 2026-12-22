@@ -8,6 +8,7 @@ import {
   makeSessionOnlyWith,
   MARKETPLACE_NAME,
   MARKETPLACE_REPO,
+  OLD_PLUGIN_SPEC,
   PLUGIN_SPEC,
   pluginSpecs,
   userWideSetups,
@@ -65,7 +66,7 @@ describe('the plugins shipped with Dirigent: installed, on in its sessions only'
     expect(pluginSpecs({ claudePlugins: [] })).toEqual([]);
     expect(pluginSpecs({ claudePlugins: ['docume', ' mtk ', 'docume'] })).toEqual(['docume@moberg-plugins', MTK]);
     // Dirigent's own, a spec with its marketplace, a path, a flag: none of them is a name in moberg-plugins.
-    expect(pluginSpecs({ claudePlugins: ['work-tree', 'mtk@elsewhere', '../x', '--scope', 7] })).toEqual([]);
+    expect(pluginSpecs({ claudePlugins: ['dirigent', 'work-tree', 'mtk@elsewhere', '../x', '--scope', 7] })).toEqual([]);
     expect(new RegExp(PLUGIN_NAME_PATTERN).source).toBe(new RegExp(SETTING_PATTERNS.pluginName).source);
     expect(SETTINGS.some((x) => x.path === 'claudePlugins')).toBe(true);
   });
@@ -159,13 +160,13 @@ describe('the plugins shipped with Dirigent: installed, on in its sessions only'
 describe('what earlier builds left for every Claude, made session-only', () => {
   const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'user-wide-'));
   /** A config folder: Dirigent's own plugin recorded at user scope, and plugins on or off in its settings. */
-  function folder(o: { own?: boolean; enabled?: Record<string, boolean> }): string {
+  function folder(o: { own?: string[]; enabled?: Record<string, boolean> }): string {
     const dir = tmp();
     if (o.own) {
       fs.mkdirSync(path.join(dir, 'plugins'), { recursive: true });
       fs.writeFileSync(
         path.join(dir, 'plugins', 'installed_plugins.json'),
-        JSON.stringify({ plugins: { [PLUGIN_SPEC]: [{ scope: 'user', installPath: dir }] } }),
+        JSON.stringify({ plugins: Object.fromEntries(o.own.map((spec) => [spec, [{ scope: 'user', installPath: dir }]])) }),
       );
     }
     if (o.enabled) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ enabledPlugins: o.enabled }));
@@ -173,7 +174,7 @@ describe('what earlier builds left for every Claude, made session-only', () => {
   }
 
   it('lists only the folders that have something: Dirigent’s own plugin installed, a shipped plugin turned on', () => {
-    const both = folder({ own: true, enabled: { [MTK]: true } });
+    const both = folder({ own: [OLD_PLUGIN_SPEC], enabled: { [MTK]: true } });
     const off = folder({ enabled: { [MTK]: false } });
     const clean = folder({});
     const accounts = [
@@ -181,24 +182,36 @@ describe('what earlier builds left for every Claude, made session-only', () => {
       { name: 'client', dir: off },
       { name: 'other', dir: clean },
     ];
-    expect(userWideSetups(accounts, [MTK])).toEqual([{ name: 'default', dir: both, ownPlugin: true, enabled: [MTK] }]);
+    expect(userWideSetups(accounts, [MTK])).toEqual([{ name: 'default', dir: both, ownPlugins: [OLD_PLUGIN_SPEC], enabled: [MTK] }]);
   });
 
   /** What `installed_plugins.json` says is left once Dirigent's own is uninstalled. */
   const record = (dir: string, text: string) => fs.writeFileSync(path.join(dir, 'plugins', 'installed_plugins.json'), text);
-  const both = (dir: string) => ({ name: 'client', dir, ownPlugin: true, enabled: [MTK] });
+  const both = (dir: string) => ({ name: 'client', dir, ownPlugins: [OLD_PLUGIN_SPEC], enabled: [MTK] });
 
   it('uninstalls Dirigent’s own, turns the shipped ones off, in that folder', () => {
-    const dir = folder({ own: true, enabled: { [MTK]: true } });
+    const dir = folder({ own: [OLD_PLUGIN_SPEC], enabled: { [MTK]: true } });
     const { run, calls, envs } = fakeClaude();
     expect(makeSessionOnlyWith(run, both(dir), { ownPlugin: true }).ok).toBe(true);
-    expect(said(calls)).toEqual([`plugin uninstall ${PLUGIN_SPEC} --scope user`, `plugin disable ${MTK} --scope user`]);
+    expect(said(calls)).toEqual([`plugin uninstall ${OLD_PLUGIN_SPEC} --scope user`, `plugin disable ${MTK} --scope user`]);
     expect(envs.every((e) => (e as { CLAUDE_CONFIG_DIR?: string }).CLAUDE_CONFIG_DIR === dir)).toBe(true);
+  });
+
+  it('Dirigent’s own under both names (before and after the rename): each is found and uninstalled', () => {
+    const dir = folder({ own: [OLD_PLUGIN_SPEC, PLUGIN_SPEC] });
+    const [setup] = userWideSetups([{ name: 'client', dir }], [MTK]);
+    expect([...setup!.ownPlugins].sort()).toEqual([PLUGIN_SPEC, OLD_PLUGIN_SPEC]);
+    const { run, calls } = fakeClaude();
+    expect(makeSessionOnlyWith(run, setup!, { ownPlugin: true }).ok).toBe(true);
+    expect(said(calls).sort()).toEqual([
+      `plugin uninstall ${PLUGIN_SPEC} --scope user`,
+      `plugin uninstall ${OLD_PLUGIN_SPEC} --scope user`,
+    ]);
   });
 
   it('the marketplace goes only when nothing of it is known to be left: removing it uninstalls its plugins', () => {
     const removed = (text: string) => {
-      const dir = folder({ own: true });
+      const dir = folder({ own: [OLD_PLUGIN_SPEC] });
       record(dir, text);
       const { run, calls } = fakeClaude();
       makeSessionOnlyWith(run, { ...both(dir), enabled: [] }, { ownPlugin: true });
@@ -213,7 +226,7 @@ describe('what earlier builds left for every Claude, made session-only', () => {
   });
 
   it('`ownPlugin: false` (dirigent web’s own step) only turns the shipped ones off: no uninstall, no marketplace', () => {
-    const dir = folder({ own: true });
+    const dir = folder({ own: [OLD_PLUGIN_SPEC] });
     record(dir, JSON.stringify({ plugins: {} }));
     const { run, calls } = fakeClaude();
     makeSessionOnlyWith(run, both(dir), { ownPlugin: false });
@@ -225,15 +238,15 @@ describe('installSkills: every agent that takes them, each its own way', () => {
   it('the shipped skills folder is found, with the three skills', () => {
     const dir = skillsDir();
     expect(dir).not.toBeNull();
-    expect(fs.existsSync(path.join(dir!, 'work-sessions', 'SKILL.md'))).toBe(true);
-    expect(fs.existsSync(path.join(dir!, 'wd-review', 'SKILL.md'))).toBe(true);
-    expect(fs.existsSync(path.join(dir!, 'work-plan', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(dir!, 'dirigent-sessions', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(dir!, 'dg-review', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(dir!, 'dirigent-plan', 'SKILL.md'))).toBe(true);
     expect(claudeAgent.skills).toBeDefined();
   });
 
-  it('the work-plan skill is named, teaches the agent commands, and names only real `dirigent plan` subcommands', () => {
-    const text = fs.readFileSync(path.join(skillsDir()!, 'work-plan', 'SKILL.md'), 'utf8');
-    expect(text).toMatch(/^---\nname: work-plan\n/);
+  it('the dirigent-plan skill is named, teaches the agent commands, and names only real `dirigent plan` subcommands', () => {
+    const text = fs.readFileSync(path.join(skillsDir()!, 'dirigent-plan', 'SKILL.md'), 'utf8');
+    expect(text).toMatch(/^---\nname: dirigent-plan\n/);
     for (const c of ['submit', 'schema', 'status', 'reply', 'export']) expect(text).toContain(`dirigent plan ${c}`);
     const real = new Set(['submit', 'status', 'reply', 'schema', 'export', 'mode', 'approve', 'request-changes']);
     const planCommand = fs.readFileSync(path.resolve(__dirname, '../../../src/commands/plan.ts'), 'utf8');
@@ -261,9 +274,9 @@ describe('installSkills: every agent that takes them, each its own way', () => {
         }),
         agent('Late', { install: async () => ({ ok: true, message: 'linked' }) }),
       ],
-      '/pkg/plugins/work-tree/skills',
+      '/pkg/plugins/dirigent/skills',
     );
-    expect(got).toEqual(['/pkg/plugins/work-tree/skills']);
+    expect(got).toEqual(['/pkg/plugins/dirigent/skills']);
     expect(out).toEqual([
       { agent: 'Echo', ok: true, message: 'copied' },
       { agent: 'Broken', ok: false, message: 'disk full' },
@@ -284,7 +297,7 @@ describe('installSkills: every agent that takes them, each its own way', () => {
 describe('the skills speak to any agent', () => {
   it('no skill tells the agent it is Claude', () => {
     const dir = skillsDir()!;
-    for (const name of ['work-sessions', 'wd-review']) {
+    for (const name of ['dirigent-sessions', 'dg-review']) {
       const text = fs.readFileSync(path.join(dir, name, 'SKILL.md'), 'utf8').replace('(Claude Code, or another agent)', '');
       expect(text, name).not.toMatch(/Claude/);
     }

@@ -6,13 +6,13 @@ import type { AgentAdapter, UserWideSetup } from '../core/agents/types.js';
 
 /** Install what each agent needs installed (core/agents/skills.ts) and say how it went, a line per agent. Best-effort: never throws. */
 export async function runInstallSkills(): Promise<void> {
-  for (const r of await installSkills()) console.log(`work-tree: ${r.agent}: ${r.ok ? r.message : chalk.yellow(r.message)}`);
+  for (const r of await installSkills()) console.log(`dirigent: ${r.agent}: ${r.ok ? r.message : chalk.yellow(r.message)}`);
 }
 
 /** What one folder would lose, in words. */
 function described(s: UserWideSetup): string[] {
   return [
-    ...(s.ownPlugin ? ["Dirigent's own plugin is installed for every Claude: it is removed (Dirigent's sessions carry it)"] : []),
+    ...(s.ownPlugins.length ? ["Dirigent's own plugin is installed for every Claude: it is removed (Dirigent's sessions carry it)"] : []),
     ...s.enabled.map((p) => `${p} is on for every Claude: it is turned off there and stays on in Dirigent's sessions`),
   ];
 }
@@ -45,8 +45,8 @@ export async function runSessionOnly(o: { yes?: boolean; configuredOnly?: boolea
     if (!skills?.userWide || !skills.makeSessionOnly) continue;
     const setups = skills
       .userWide()
-      .map((s) => (o.configuredOnly ? { ...s, ownPlugin: false } : s))
-      .filter((s) => s.ownPlugin || s.enabled.length);
+      .map((s) => (o.configuredOnly ? { ...s, ownPlugins: [] } : s))
+      .filter((s) => s.ownPlugins.length || s.enabled.length);
     if (!setups.length) continue;
     found = true;
     log(`${agent.name}:`);

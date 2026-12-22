@@ -38,29 +38,29 @@ const write = (file: string, text: string) => {
 
 /** A plugin folder as the package ships one. */
 function plugin(dir: string, skills: Record<string, string>): string {
-  write(path.join(dir, '.claude-plugin', 'plugin.json'), '{"name":"work-tree"}');
+  write(path.join(dir, '.claude-plugin', 'plugin.json'), '{"name":"dirigent"}');
   for (const [name, text] of Object.entries(skills)) write(path.join(dir, 'skills', name, 'SKILL.md'), text);
   return dir;
 }
 
 /** A config folder with Dirigent's plugin recorded as Claude Code records it. */
-function account(o: { scope?: string; enabled?: unknown; files?: boolean } = {}): string {
+function account(o: { spec?: string; scope?: string; enabled?: unknown; files?: boolean } = {}): string {
+  const spec = o.spec ?? 'work-tree@moberg-plugins';
   const dir = fs.mkdtempSync(path.join(tmp, 'account-'));
-  const installPath = path.join(dir, 'plugins', 'cache', 'moberg-plugins', 'work-tree', '1.10.0');
+  const installPath = path.join(dir, 'plugins', 'cache', 'moberg-plugins', spec.split('@')[0]!, '1.10.0');
   if (o.files !== false) fs.mkdirSync(installPath, { recursive: true });
   write(
     path.join(dir, 'plugins', 'installed_plugins.json'),
-    JSON.stringify({ version: 2, plugins: { 'work-tree@moberg-plugins': [{ scope: o.scope ?? 'user', installPath }] } }),
+    JSON.stringify({ version: 2, plugins: { [spec]: [{ scope: o.scope ?? 'user', installPath }] } }),
   );
-  if (o.enabled !== undefined)
-    write(path.join(dir, 'settings.json'), JSON.stringify({ enabledPlugins: { 'work-tree@moberg-plugins': o.enabled } }));
+  if (o.enabled !== undefined) write(path.join(dir, 'settings.json'), JSON.stringify({ enabledPlugins: { [spec]: o.enabled } }));
   return dir;
 }
 
 describe('the copy Dirigent gives its sessions', () => {
   it('is a mirror of the package’s plugin: written when it differs, left alone when not, a file the package dropped goes', () => {
     const src = plugin(path.join(tmp, 'src'), { one: 'first', two: 'second' });
-    const dest = path.join(tmp, 'home', 'claude-plugin', 'work-tree');
+    const dest = path.join(tmp, 'home', 'claude-plugin', 'dirigent');
     syncSessionPlugin(src, dest);
     expect(fs.readFileSync(path.join(dest, 'skills', 'two', 'SKILL.md'), 'utf-8')).toBe('second');
     expect(pluginStamp(dest)).toBe(pluginStamp(src));
@@ -74,14 +74,14 @@ describe('the copy Dirigent gives its sessions', () => {
     syncSessionPlugin(src, dest);
     expect(fs.existsSync(path.join(dest, 'skills', 'two'))).toBe(false);
     expect(fs.readFileSync(path.join(dest, 'skills', 'one', 'SKILL.md'), 'utf-8')).toBe('changed');
-    expect(fs.readdirSync(path.dirname(dest)).sort()).toEqual(['work-tree', 'work-tree.stamp']); // nothing left beside it
+    expect(fs.readdirSync(path.dirname(dest)).sort()).toEqual(['dirigent', 'dirigent.stamp']); // nothing left beside it
   });
 
   it('this repo ships the plugin, and a session gets its copy under ~/.work', () => {
     expect(workPluginSource()).toBeTruthy();
     const dir = sessionPluginDir({ env: {} });
     expect(dir).toBe(sessionPluginPath());
-    expect(fs.existsSync(path.join(dir!, 'skills', 'work-sessions', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(dir!, 'skills', 'dirigent-sessions', 'SKILL.md'))).toBe(true);
   });
 
   it('the dev server (`write: false`) names the installed Dirigent’s copy and never writes its own', () => {
@@ -105,7 +105,7 @@ describe('the copy Dirigent gives its sessions', () => {
 
   it('a new copy that cannot be moved in puts the old one back whole, and is tried again at the next start', () => {
     const src = plugin(path.join(tmp, 'src'), { fresh: 'new' });
-    const dest = plugin(path.join(tmp, 'home', 'work-tree'), { old: 'kept' });
+    const dest = plugin(path.join(tmp, 'home', 'dirigent'), { old: 'kept' });
     const real = fs.renameSync;
     const mv = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
       if (String(from).includes('.tmp-')) throw new Error('EPERM');
@@ -113,7 +113,7 @@ describe('the copy Dirigent gives its sessions', () => {
     });
     expect(() => syncSessionPlugin(src, dest)).toThrow('EPERM');
     expect(fs.readdirSync(path.join(dest, 'skills'))).toEqual(['old']);
-    expect(fs.readdirSync(path.dirname(dest))).toEqual(['work-tree']); // no spare copies, no stamp for what didn't go in
+    expect(fs.readdirSync(path.dirname(dest))).toEqual(['dirigent']); // no spare copies, no stamp for what didn't go in
     mv.mockRestore();
     syncSessionPlugin(src, dest);
     expect(fs.readdirSync(path.join(dest, 'skills'))).toEqual(['fresh']);
@@ -136,7 +136,8 @@ describe('a config folder that has the user-wide install on gets no flag', () =>
   });
 
   it('on: a user-scope record whose files exist, enabled in that folder’s settings', () => {
-    expect(userWideInstallActive(account({ enabled: true }))).toBe(true);
+    expect(userWideInstallActive(account({ enabled: true }))).toBe(true); // the name earlier builds installed
+    expect(userWideInstallActive(account({ spec: 'dirigent@moberg-plugins', enabled: true }))).toBe(true);
   });
 
   it('anything else is off: turned off, never enabled, another scope, its files gone, nothing there, unreadable', () => {
@@ -161,9 +162,9 @@ describe('`--plugin-dir` on the tool', () => {
   const tool = (baseArgs: string[]): AiToolSpec => ({ cmd: 'claude', baseArgs }) as AiToolSpec;
 
   it('comes first, once, so an option always follows its value', () => {
-    expect(withSessionPlugin(tool(['--settings', '/s.json', '--model', 'opus']), '/h/.work/claude-plugin/work-tree').baseArgs).toEqual([
+    expect(withSessionPlugin(tool(['--settings', '/s.json', '--model', 'opus']), '/h/.work/claude-plugin/dirigent').baseArgs).toEqual([
       '--plugin-dir',
-      '/h/.work/claude-plugin/work-tree',
+      '/h/.work/claude-plugin/dirigent',
       '--settings',
       '/s.json',
       '--model',
@@ -180,9 +181,9 @@ describe('`--plugin-dir` on the tool', () => {
       '--settings',
       '/s.json',
     ]);
-    expect(withSessionPlugin(stored, '/h/.work/claude-plugin/work-tree').baseArgs).toEqual([
+    expect(withSessionPlugin(stored, '/h/.work/claude-plugin/dirigent').baseArgs).toEqual([
       '--plugin-dir',
-      '/h/.work/claude-plugin/work-tree',
+      '/h/.work/claude-plugin/dirigent',
       '--plugin-dir',
       '/mine/plugin',
       '--settings',
@@ -192,9 +193,10 @@ describe('`--plugin-dir` on the tool', () => {
   });
 
   it('knows its own folder by its last two names, under either separator', () => {
-    expect(isSessionPluginPath('/h/.work/claude-plugin/work-tree')).toBe(true);
-    expect(isSessionPluginPath('C:\\Users\\a\\.work\\claude-plugin\\work-tree')).toBe(true);
-    expect(isSessionPluginPath('/repo/plugins/work-tree')).toBe(false);
+    expect(isSessionPluginPath('/h/.work/claude-plugin/dirigent')).toBe(true);
+    expect(isSessionPluginPath('C:\\Users\\a\\.work\\claude-plugin\\dirigent')).toBe(true);
+    expect(isSessionPluginPath('/h/.work/claude-plugin/work-tree')).toBe(true); // before the rename
+    expect(isSessionPluginPath('/repo/plugins/dirigent')).toBe(false);
     expect(isSessionPluginPath(undefined)).toBe(false);
   });
 });

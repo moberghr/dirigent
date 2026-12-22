@@ -77,7 +77,7 @@ export const claudeAgent: AgentAdapter = {
     env: (session) => accountEnv(session ? sessionAccount(session) : defaultAccountName()),
     // `--settings ~/.work/claude-settings.json`: work's hooks and status line for this Claude alone.
     // (`write: false`: the dev server names the file the installed Dirigent wrote, never its own build.)
-    // …and `--plugin-dir ~/.work/claude-plugin/work-tree` before it: Dirigent's skills for this Claude alone
+    // …and `--plugin-dir ~/.work/claude-plugin/dirigent` before it: Dirigent's skills for this Claude alone
     // (session-plugin.ts; none when its config folder — `o.env`'s — has the user-wide install on).
     sessionTool: (tool, o) => withSessionPlugin(withSessionSettings(tool, sessionSettingsFile(o)), sessionPluginDir(o)),
     startedWithSessionHooks: startedWithSessionSettings,
