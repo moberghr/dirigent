@@ -42,7 +42,7 @@ describe.skipIf(!hasBuild)('scripts/postinstall.mjs', () => {
     });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('dirigent: Claude Code: Claude Code (the `claude` CLI) is not installed');
-    expect(fs.existsSync(path.join(home, '.work'))).toBe(false);
+    for (const dir of ['.dirigent', '.work']) expect(fs.existsSync(path.join(home, dir))).toBe(false);
   });
 
   it('CI (or the opt-out) skips it', () => {

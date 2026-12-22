@@ -28,7 +28,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   forgetClaudeVersions();
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  fs.rmSync(path.join(os.homedir(), '.work', 'claude-plugin'), { recursive: true, force: true });
+  fs.rmSync(path.dirname(sessionPluginPath()), { recursive: true, force: true });
 });
 
 const write = (file: string, text: string) => {

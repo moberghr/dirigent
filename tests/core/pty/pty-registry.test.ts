@@ -364,9 +364,9 @@ describe('PtyRegistry launch options', () => {
     // Started normally: work's own hooks file (`--settings`, given to every session's Claude) and its resume flag.
     expect(args).toEqual([
       '--plugin-dir',
-      path.join(os.homedir(), '.work', 'claude-plugin', 'dirigent'),
+      path.join(os.homedir(), '.dirigent', 'claude-plugin', 'dirigent'),
       '--settings',
-      path.join(os.homedir(), '.work', 'claude-settings.json'),
+      path.join(os.homedir(), '.dirigent', 'claude-settings.json'),
       '--continue',
     ]);
     // The entry it rewrites says it starts normally: what lifts the one-release guards (legacy-unsafe.ts).
