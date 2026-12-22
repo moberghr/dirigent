@@ -19,7 +19,19 @@ import type {
   ScreenWire,
   SendWire,
 } from '../../core/api-types.js';
-import { allHolds, didWork, dropHeld, noteDelivered, putBack, releaseHeld, threadGate } from '../../core/sessions/message-threads.js';
+import {
+  allHolds,
+  beginRelease,
+  didWork,
+  dropHeld,
+  endRelease,
+  noteDelivered,
+  noteFailed,
+  pairOf,
+  releasedOne,
+  stillHeld,
+  threadGate,
+} from '../../core/sessions/message-threads.js';
 import { loadManifest } from '../../core/diff/checkpoint.js';
 import { scopeHashForPaths } from '../../core/diff/scope-manager.js';
 import { stopBackgroundWork } from '../../core/sessions/background-work.js';
@@ -87,6 +99,7 @@ function realDeps(app: Hono): ControlDeps {
         return !!s && didWork(loadManifest(scopeHashForPaths(s.paths)).entries, since);
       }),
     delivered: noteDelivered,
+    failed: noteFailed,
     // `dirigent stop`: recorded like a sleep, so the Terminal tab starts it again when opened.
     stop: async (id) => {
       await disposePty(id);
@@ -143,7 +156,7 @@ export function mountSessionControlRoutes(
       error: err.message,
     }));
     if (!r.ok) return c.json({ error: r.error }, r.status);
-    if (r.how === 'loop-held' && from) {
+    if (r.how === 'loop-held' && from && !r.repeat) {
       holdsChanged();
       const pair = allHolds().find((h) => (h.a === from && h.b === id) || (h.a === id && h.b === from));
       // Once, when the first is held: the rest wait behind it.
@@ -155,7 +168,12 @@ export function mountSessionControlRoutes(
         );
       }
     } else opts.broadcast('sessions-changed', { ts: Date.now() });
-    return c.json({ how: r.how, ...(r.held ? { held: r.held } : {}), sentAt: r.sentAt } satisfies SendWire);
+    return c.json({
+      how: r.how,
+      ...(r.held ? { held: r.held } : {}),
+      sentAt: r.sentAt,
+      ...(r.repeat ? { repeat: true } : {}),
+    } satisfies SendWire);
   });
 
   // A read: changes nothing (§1.5).
@@ -174,25 +192,34 @@ export function mountSessionControlRoutes(
   app.post('/api/message-holds/release', async (c) => {
     const pair = await pairIn(c);
     if (!pair) return c.json({ error: 'a and b (two session ids) are required' }, 400);
-    const taken = releaseHeld(pair.a, pair.b);
+    const waiting = beginRelease(pair.a, pair.b, new Date());
+    if (waiting === 'busy') return c.json({ error: 'these messages are being released already' }, 409);
     let done = 0;
     let error: string | undefined;
-    // In the order they were sent, as yours (no sender: not counted again). What can't be sent stays held.
-    for (const m of taken) {
-      const r = await sendToSession(m.to, m.text, deps).catch((err: Error) => ({
-        ok: false as const,
-        status: 502 as const,
-        error: err.message,
-      }));
-      if (!r.ok) {
-        error = r.error;
-        break;
+    // A session that refused one takes no more of them (their order); the other session's still go.
+    const refused = new Set<string>();
+    try {
+      // In the order they were sent, as yours (no sender: not counted again). Each stays held until it is handed over.
+      for (const m of waiting) {
+        if (refused.has(m.to) || !stillHeld(pair.a, pair.b, m.id)) continue;
+        const r = await sendToSession(m.to, m.text, deps).catch((err: Error) => ({
+          ok: false as const,
+          status: 502 as const,
+          error: err.message,
+        }));
+        if (!r.ok) error ??= `${nameOf(m.to)}: ${r.error}`;
+        // In its queue though its agent could not be started: handed over (again would double it), and said.
+        if (r.ok || ('queued' in r && r.queued)) {
+          releasedOne(pair.a, pair.b, m.id);
+          done++;
+        } else refused.add(m.to);
       }
-      done++;
+    } finally {
+      endRelease(pair.a, pair.b);
+      holdsChanged();
     }
-    putBack(pair.a, pair.b, taken.slice(done));
-    holdsChanged();
-    return c.json({ done, left: taken.length - done, ...(error ? { error } : {}) } satisfies MessageHoldsActWire);
+    const left = allHolds().find((h) => h.a === pairOf(pair.a, pair.b).a && h.b === pairOf(pair.a, pair.b).b)?.messages.length ?? 0;
+    return c.json({ done, left, ...(error ? { error } : {}) } satisfies MessageHoldsActWire);
   });
 
   app.post('/api/message-holds/drop', async (c) => {

@@ -44,7 +44,7 @@ describe('a parse that throws in a real process', () => {
     const r = await run(1);
     expect(r.stderr).toBe('');
     expect(r.code).toBe(0);
-    expect(JSON.parse(r.stdout)).toEqual({ survived: 1, screen: 'kept after1' });
+    expect(JSON.parse(r.stdout)).toEqual({ survived: 1, screen: 'kept after1', copy: true });
     const log = fs.readFileSync(path.join(r.home, '.dirigent', 'debug.log'), 'utf8');
     const lines = log.split('\n').filter((l) => l.includes('a parse threw, rebuilt'));
     expect(lines).toHaveLength(1);
@@ -54,12 +54,14 @@ describe('a parse that throws in a real process', () => {
   it('a second straight after starts that screen blank and is survived too', async () => {
     const r = await run(2);
     expect(r.code).toBe(0);
-    expect(JSON.parse(r.stdout)).toEqual({ survived: 2, screen: 'after2' });
+    expect(JSON.parse(r.stdout)).toEqual({ survived: 2, screen: 'after2', copy: true });
   }, 30_000);
 
-  it('the third within a minute ends the process, as before', async () => {
+  it('the third within a minute costs that terminal its screen copy, never the process', async () => {
     const r = await run(3);
-    expect(r.code).toBe(1);
-    expect(r.stderr).toContain('FATAL');
+    expect(r.stderr).toBe('');
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual({ survived: 3, screen: '', copy: false });
+    expect(fs.readFileSync(path.join(r.home, '.dirigent', 'debug.log'), 'utf8')).toContain('a parse threw a third time');
   }, 30_000);
 });

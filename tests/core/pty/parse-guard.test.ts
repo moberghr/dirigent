@@ -25,12 +25,17 @@ function xtermError(): Error {
   return err;
 }
 
-function fake(stuck = true): GuardedMirror & { rebuilds: boolean[]; isStuck: boolean } {
+function fake(stuck = true): GuardedMirror & { rebuilds: boolean[]; isStuck: boolean; retired: number } {
   const m = {
     rebuilds: [] as boolean[],
     isStuck: stuck,
+    retired: 0,
     stuck: () => m.isStuck,
     rebuild: (blank: boolean) => void m.rebuilds.push(blank),
+    retire: () => {
+      m.retired++;
+      m.isStuck = false;
+    },
   };
   guardMirror(m);
   return m;
@@ -98,7 +103,7 @@ describe('surviveParseThrow', () => {
     unguardMirror(n);
   });
 
-  it('the third within a minute is not survived and rebuilds nothing; after the minute it is again', () => {
+  it('the third within a minute retires that mirror only: survived, the others rebuilt as ever, and it is asked nothing more', () => {
     const m = fake();
     const other = fake();
     other.isStuck = false;
@@ -106,13 +111,41 @@ describe('surviveParseThrow', () => {
     expect(surviveParseThrow(xtermError(), t0)).toBe(true);
     expect(surviveParseThrow(xtermError(), t0 + 20_000)).toBe(true);
     other.isStuck = true;
-    expect(surviveParseThrow(xtermError(), t0 + 40_000)).toBe(false);
-    expect(m.rebuilds).toHaveLength(2);
-    expect(other.rebuilds).toEqual([]);
-    expect(surviveParseThrow(xtermError(), t0 + 20_000 + FATAL_WITHIN_MS)).toBe(true);
-    expect(m.rebuilds).toHaveLength(3);
-    unguardMirror(m);
+    swallowed.length = 0;
+    expect(surviveParseThrow(xtermError(), t0 + 40_000)).toBe(true);
+    expect([m.rebuilds.length, m.retired]).toEqual([2, 1]);
+    expect(other.rebuilds).toEqual([false]);
+    expect(swallowed.join()).toContain('a third time');
+    // No longer guarded: with no other mirror stuck, an xterm error is not its doing.
+    other.isStuck = false;
+    m.isStuck = true;
+    expect(surviveParseThrow(xtermError(), t0 + 41_000)).toBe(false);
+    expect(m.retired).toBe(1);
     unguardMirror(other);
+  });
+
+  it('two throws more than a minute apart never retire it', () => {
+    const m = fake();
+    const t0 = 12_000_000;
+    for (let i = 0; i < 5; i++) expect(surviveParseThrow(xtermError(), t0 + i * (FATAL_WITHIN_MS / 2 + 1))).toBe(true);
+    expect([m.rebuilds.length, m.retired]).toEqual([5, 0]);
+    unguardMirror(m);
+  });
+
+  it('retiring that throws is not survived', () => {
+    const m: GuardedMirror = {
+      stuck: () => true,
+      rebuild: () => undefined,
+      retire: () => {
+        throw new Error('no terminal');
+      },
+    };
+    guardMirror(m);
+    const t0 = 15_000_000;
+    expect(surviveParseThrow(xtermError(), t0)).toBe(true);
+    expect(surviveParseThrow(xtermError(), t0 + 1)).toBe(true);
+    expect(surviveParseThrow(xtermError(), t0 + 2)).toBe(false);
+    unguardMirror(m);
   });
 
   it('a rebuild that throws is not survived', () => {
@@ -121,6 +154,7 @@ describe('surviveParseThrow', () => {
       rebuild: () => {
         throw new Error('no terminal');
       },
+      retire: () => undefined,
     };
     guardMirror(m);
     expect(surviveParseThrow(xtermError(), 1)).toBe(false);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { delimiterOf, parseDelimited } from '../../src/web/src/state/delimited.js';
+import { delimiterOf, MAX_CELLS, parseDelimited } from '../../src/web/src/state/delimited.js';
 
 /** A CSV or TSV file's text as rows, for the table a shown file is drawn as. */
 describe('parseDelimited', () => {
@@ -74,6 +74,34 @@ describe('parseDelimited', () => {
     ]);
     expect(t).toMatchObject({ totalRows: 10, columns: 2, cutColumns: true });
     expect(parseDelimited('a,b\n1,2', ',', { rows: 3, columns: 2 })).toMatchObject({ totalRows: 2, cutColumns: false });
+  });
+
+  it('cut at the cap on cells in all: whole rows from the start, the header always, and none after one left out', () => {
+    const t = parseDelimited('a,b,c\n1,2,3\n4,5,6\n7\n8,9,10', ',', { rows: 100, columns: 100, cells: 7 });
+    // The third row would make 9; the short one after it is not slipped in.
+    expect(t.rows).toEqual([
+      ['a', 'b', 'c'],
+      ['1', '2', '3'],
+    ]);
+    expect(t.totalRows).toBe(5);
+    expect(parseDelimited('a,b,c\n1,2,3', ',', { rows: 100, columns: 100, cells: 2 }).rows).toEqual([['a', 'b', 'c']]);
+    // By default: 300 rows of 200 cells are 60,000, cut at 40,000.
+    const wide = parseDelimited(`${Array.from({ length: 200 }, (_, i) => i).join(',')}\n`.repeat(300), ',');
+    expect([wide.rows.length, wide.totalRows, wide.rows.length * wide.columns]).toEqual([200, 300, MAX_CELLS]);
+  });
+
+  it('a .csv parted by semicolons (the comma its decimal mark) is read by them; quotes and later lines do not decide', () => {
+    const hr = 'Naziv;Iznos;Datum\n"Kava; mala";1,50;22.12.2026.\n';
+    expect(delimiterOf('racuni.csv', hr)).toBe(';');
+    expect(parseDelimited(hr, delimiterOf('racuni.csv', hr)).rows).toEqual([
+      ['Naziv', 'Iznos', 'Datum'],
+      ['Kava; mala', '1,50', '22.12.2026.'],
+    ]);
+    expect(delimiterOf('a.csv', 'name,note\n"x";"y";"z"')).toBe(',');
+    expect(delimiterOf('a.csv', '"a;b;c",d,e\n')).toBe(',');
+    expect(delimiterOf('a.csv', '\ufeffa;b\n')).toBe(';');
+    expect(delimiterOf('a.csv', 'one column')).toBe(',');
+    expect(delimiterOf('a.tsv', 'a;b;c')).toBe('\t');
   });
 
   it('the default caps: 2,000 rows and 200 columns', () => {

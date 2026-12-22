@@ -133,7 +133,7 @@ export const childCommand: CommandModule = {
         from: myId,
       });
       if (!r.ok) return fail(r.error);
-      console.log(`${label(child)}: ${sendHowText(r.body.how, r.body.held)}`);
+      console.log(`${label(child)}: ${sendHowText(r.body.how, r.body.held, r.body.repeat)}`);
       return;
     }
 

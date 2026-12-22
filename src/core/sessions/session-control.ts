@@ -40,8 +40,10 @@ export interface SendDeps {
    * for the user, refused (too many held), or a repeat of the last. Absent: nothing is counted.
    */
   gate?: (from: string, to: string, body: string, now: Date) => GateAnswer;
-  /** How a message the gate let through was delivered (what a repeat of it is answered with). */
+  /** How a message the gate let through was delivered (what a repeat of it is told). */
   delivered?: (from: string, to: string, body: string, how: SendHow) => void;
+  /** A message the gate let through was never queued: it is not counted, and sending it again is no repeat. */
+  failed?: (from: string, to: string, body: string) => void;
 }
 
 /**
@@ -53,7 +55,11 @@ export function archivedRefusal(s: { target: string; branch: string }): string {
   return `it is archived: \`dirigent start ${s.target} ${s.branch}\` restores it (as it was, its conversation too) and starts it; then try again`;
 }
 
-export type SendResult = { ok: true; how: SendHow; held?: HeldWhy; sentAt: string } | { ok: false; status: 400 | 409 | 502; error: string };
+export type SendResult =
+  /** `repeat`: the same message from the same session moments ago — not sent again; `how` and `sentAt` are the first's. */
+  | { ok: true; how: SendHow; held?: HeldWhy; sentAt: string; repeat?: true }
+  /** `queued`: it is in the session's queue all the same (its agent could not be started): sending it again would double it. */
+  | { ok: false; status: 400 | 409 | 502; error: string; queued?: true };
 
 /**
  * `opts.from`: the session whose agent sends it (`dirigent send / child send / report` state it). Such a message goes
@@ -79,8 +85,9 @@ export async function sendToSession(
   if (from && deps.gate) {
     const gate = deps.gate(from, id, body, now);
     if (gate.kind === 'held') return { ok: true, how: 'loop-held', sentAt };
-    // Answered as the first was: the sender must not take it for a refusal and send it a third time.
-    if (gate.kind === 'duplicate') return { ok: true, how: gate.how, sentAt };
+    // Not a refusal (the sender must not send it a third time), and said: nothing was sent now. The first one's time, so
+    // a caller that waits for the turn it started waits for that one.
+    if (gate.kind === 'duplicate') return { ok: true, how: gate.how, sentAt: gate.at, repeat: true };
     if (gate.kind === 'full')
       return {
         ok: false,
@@ -88,8 +95,17 @@ export async function sendToSession(
         error: `not sent: ${MAX_HELD} messages between these two sessions are already held for the user, who releases or drops them in Dirigent. Do not send it again; tell the user`,
       };
   }
-  const result = await queue(id, body, deps, sentAt);
-  if (from && result.ok) deps.delivered?.(from, id, body, result.how);
+  if (!from) return queue(id, body, deps, sentAt);
+  let result: SendResult;
+  try {
+    result = await queue(id, body, deps, sentAt);
+  } catch (err) {
+    deps.failed?.(from, id, body);
+    throw err;
+  }
+  if (result.ok) deps.delivered?.(from, id, body, result.how);
+  else if (result.queued) deps.delivered?.(from, id, body, 'next-turn');
+  else deps.failed?.(from, id, body);
   return result;
 }
 
@@ -101,7 +117,12 @@ async function queue(id: string, body: string, deps: SendDeps, sentAt: string): 
   if (deps.hostRuns(id)) return { ok: true, how: 'next-turn', sentAt };
   if (deps.runningOutside(id)) return { ok: true, how: 'outside', sentAt };
   if (!(await deps.start(id)))
-    return { ok: false, status: 502, error: 'queued, but its Claude could not be started: it gets it when you open the session' };
+    return {
+      ok: false,
+      status: 502,
+      error: 'queued, but its Claude could not be started: it gets it when you open the session',
+      queued: true,
+    };
   return { ok: true, how: 'started', sentAt };
 }
 
@@ -118,7 +139,9 @@ export const HELD_TEXT: Record<HeldWhy, string> = {
 };
 
 /** What `how` means, in a line. */
-export function sendHowText(how: SendHow, held?: HeldWhy): string {
+export function sendHowText(how: SendHow, held?: HeldWhy, repeat?: boolean): string {
+  // Not for a held one: that it waits is the whole news.
+  if (repeat && how !== 'loop-held') return `not sent again: this same message was sent moments ago (${sendHowText(how, held)})`;
   switch (how) {
     case 'typed':
       return 'sent: typed into its terminal';

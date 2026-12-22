@@ -122,9 +122,17 @@ describe('sendToSession', () => {
       expect(d.start).not.toHaveBeenCalled();
     });
 
-    it('a repeat is answered as the first was, and not sent again; too many held is a refusal (409)', async () => {
-      const d = deps({ gate: () => ({ kind: 'duplicate', how: 'started' }) });
-      expect(await sendToSession('s1', 'go', d, { now: NOW, from: 's2' })).toMatchObject({ ok: true, how: 'started' });
+    it("a repeat is not sent again and says so, with the first one's time; too many held is a refusal (409)", async () => {
+      const first = '2026-10-02T08:59:40.000Z';
+      const d = deps({ gate: () => ({ kind: 'duplicate', how: 'started', at: first }) });
+      expect(await sendToSession('s1', 'go', d, { now: NOW, from: 's2' })).toEqual({
+        ok: true,
+        how: 'started',
+        sentAt: first,
+        repeat: true,
+      });
+      expect(sendHowText('started', undefined, true)).toMatch(/^not sent again: this same message was sent moments ago/);
+      expect(sendHowText('loop-held', undefined, true)).toMatch(/^held, NOT delivered/);
       const full = deps({ gate: () => ({ kind: 'full' }) });
       expect(await sendToSession('s1', 'go', full, { now: NOW, from: 's2' })).toMatchObject({
         ok: false,
@@ -132,6 +140,29 @@ describe('sendToSession', () => {
         error: expect.stringContaining('Do not send it again'),
       });
       expect([...d.posted, ...full.posted]).toEqual([]);
+    });
+
+    it('queueing fails: the gate is told, so the retry is neither a repeat nor counted', async () => {
+      const failed = vi.fn();
+      const delivered = vi.fn();
+      const d = deps({
+        gate: () => ({ kind: 'deliver' }),
+        failed,
+        delivered,
+        post: vi.fn(async () => Promise.reject(new Error('host away'))),
+      });
+      await expect(sendToSession('s1', 'go', d, { now: NOW, from: 's2' })).rejects.toThrow('host away');
+      expect(failed).toHaveBeenCalledWith('s2', 's1', 'go');
+      expect(delivered).not.toHaveBeenCalled();
+    });
+
+    it('queued, but its agent could not be started: it IS queued — said so, and a retry would be a repeat', async () => {
+      const failed = vi.fn();
+      const delivered = vi.fn();
+      const d = deps({ gate: () => ({ kind: 'deliver' }), failed, delivered, start: vi.fn(async () => false) });
+      expect(await sendToSession('s1', 'go', d, { now: NOW, from: 's2' })).toMatchObject({ ok: false, status: 502, queued: true });
+      expect(delivered).toHaveBeenCalledWith('s2', 's1', 'go', 'next-turn');
+      expect(failed).not.toHaveBeenCalled();
     });
 
     it('an archived session refuses before anything is counted', async () => {

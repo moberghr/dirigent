@@ -22,6 +22,12 @@ import type { MessageHoldsActWire } from '../core/api-types.js';
 
 const label = (s: WorktreeSession | null | undefined, id: string) => (s ? `${s.target} · ${s.branch}` : id);
 
+/**
+ * An agent's text for your terminal: control characters out (an escape sequence in it could redraw your screen, set
+ * its title or hide what follows), line breaks and tabs kept.
+ */
+const plain = (text: string) => text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+
 function printHolds(holds: PairHolds[]): void {
   if (!holds.length) {
     console.log('No messages are held.');
@@ -34,7 +40,7 @@ function printHolds(holds: PairHolds[]): void {
     for (const m of h.messages) {
       const from = label(m.from === h.a ? a : b, m.from);
       console.log(chalk.gray(`  ${m.at}  from ${from}`));
-      for (const line of m.text.split('\n')) console.log(`    ${line}`);
+      for (const line of plain(m.text).split('\n')) console.log(`    ${line}`);
     }
     if (a && b) console.log(chalk.gray(`  dirigent holds --release ${a.target} ${a.branch} ${b.target} ${b.branch}   (or --drop)`));
   }
@@ -79,5 +85,7 @@ export const holdsCommand: CommandModule = {
     if (!done && !left) console.log(`Nothing is held between ${label(a, '')} and ${label(b, '')}.`);
     else console.log(`${act === 'release' ? 'Released' : 'Dropped'} ${n(done)} between ${label(a, '')} and ${label(b, '')}.`);
     if (left) fail(`${n(left)} still held: ${error ?? 'not sent'}`);
+    // Handed over with something to say (its agent could not be started).
+    else if (error) console.error(chalk.yellow(error));
   },
 };

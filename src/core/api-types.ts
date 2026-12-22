@@ -1193,7 +1193,7 @@ export interface MessageHoldsWire {
   /** What each session in `holds` is called (its title, else its branch); one that is gone has none. */
   labels: Record<string, string>;
 }
-/** POST /api/message-holds/release | drop {a, b}: how many were handed over or forgotten; `error`: why the rest still wait. */
+/** POST /api/message-holds/release | drop {a, b}: how many were handed over or forgotten; `error`: why the rest still wait, or what went wrong with one handed over. */
 export interface MessageHoldsActWire {
   done: number;
   left: number;
@@ -1697,6 +1697,8 @@ export interface SendWire {
   /** With `how: 'held'`: why. */
   held?: HeldWhy;
   sentAt: string;
+  /** The same message from the same session moments ago: not sent again; `how` and `sentAt` are the first one's. */
+  repeat?: boolean;
 }
 
 /** POST /api/sessions/:id/agent/start | stop. */

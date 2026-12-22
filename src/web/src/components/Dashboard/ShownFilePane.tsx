@@ -38,6 +38,23 @@ function pdfViewer(): boolean {
 export const SHOWN_REFRESH_MS = 3000;
 
 /**
+ * Why a shown video's `<video>` reported an error. The element says the same for a file it can't decode and one the
+ * server refused (both "source not supported"), so the route is asked for the file's first byte: it answers when the
+ * file is there, and then it is this browser that can't play it.
+ */
+export async function whyNoVideo(url: string, ask: typeof fetch = fetch): Promise<string> {
+  try {
+    const res = await ask(url, { headers: { Range: 'bytes=0-0' } });
+    if (res.ok) return 'This browser can’t play it.';
+    if (res.status === 413) return 'It is too large to play here.';
+    if (res.status === 404) return 'It is not there any more.';
+    return `It could not be read (${res.status}).`;
+  } catch {
+    return 'It could not be read: Dirigent did not answer.';
+  }
+}
+
+/**
  * The file a session shows, beside its terminal (core/sessions/shown-file.ts): Markdown rendered with its contents
  * to jump by, an image drawn, a PDF in the browser's own viewer, a CSV or TSV as a table (or its text), a video played,
  * anything else as text. It reads the file again every few seconds, so a spec the agent revises is the revised one (not
@@ -58,8 +75,8 @@ export function ShownFilePane({
   const [note, setNote] = useState<string | null>(null);
   // A table's other face: its text as written.
   const [asText, setAsText] = useState(false);
-  // The <video> said it can't play it (a container or codec this browser has none for).
-  const [unplayable, setUnplayable] = useState(false);
+  // Why the <video> shows nothing: this browser can't play it, or the file could not be had (`whyNoVideo`).
+  const [videoProblem, setVideoProblem] = useState<string | null>(null);
   // An HTML page is drawn again only when its file changed: a reload for nothing would reset what you did in it.
   const [version, setVersion] = useState(0);
   const lastText = useRef<string | null | undefined>(undefined);
@@ -72,7 +89,7 @@ export function ShownFilePane({
   const src = (what: 'image' | 'pdf' | 'video') => `/api/sessions/${encodeURIComponent(id)}/show/${what}?at=${encodeURIComponent(at)}`;
 
   useEffect(() => {
-    setUnplayable(false);
+    setVideoProblem(null);
     if (media) return;
     let gone = false;
     lastText.current = undefined;
@@ -180,10 +197,18 @@ export function ShownFilePane({
               <p className="wd-start-note">This browser has no PDF viewer. {abs ? 'Open in app opens it.' : ''}</p>
             )
           ) : kind === 'video' ? (
-            unplayable ? (
-              <p className="wd-start-note">This browser can’t play it. {abs ? 'Open in app opens it.' : ''}</p>
+            videoProblem ? (
+              <p className="wd-start-note">
+                {videoProblem} {abs ? 'Open in app opens it.' : ''}
+              </p>
             ) : (
-              <video className="wd-shown-video" controls preload="metadata" src={src('video')} onError={() => setUnplayable(true)} />
+              <video
+                className="wd-shown-video"
+                controls
+                preload="metadata"
+                src={src('video')}
+                onError={() => void whyNoVideo(src('video')).then(setVideoProblem)}
+              />
             )
           ) : problem ? (
             <p className="wd-start-note">{problem}</p>

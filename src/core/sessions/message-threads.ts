@@ -41,8 +41,18 @@ interface Thread {
   /** When the last message of the pair was sent (ISO); absent: none yet. */
   lastAt?: string;
   /** The last message, for telling a repeat: who sent it, its text's hash, when, and how it was answered. */
-  last?: { from: string; hash: string; at: string; how?: SendHow };
+  last?: Last;
   held: HeldMessage[];
+  /** The row as it was before the last message was let through, until that one is known sent (`noteFailed` puts it back). */
+  undo?: { count: number; lastAt?: string; last?: Last };
+  /** A release of the held messages is under way since then (ISO). */
+  releasing?: string;
+}
+interface Last {
+  from: string;
+  hash: string;
+  at: string;
+  how?: SendHow;
 }
 
 const str = (v: unknown): v is string => typeof v === 'string';
@@ -66,12 +76,26 @@ function asThread(v: unknown): Thread | null {
     if (!str(o.lastAt) || Number.isNaN(Date.parse(o.lastAt))) return null;
     t.lastAt = o.lastAt;
   }
-  const l = o.last as Record<string, unknown> | undefined;
-  if (l !== undefined) {
-    if (!l || typeof l !== 'object' || !str(l.from) || !str(l.hash) || !str(l.at)) return null;
-    t.last = { from: l.from, hash: l.hash, at: l.at, ...(str(l.how) ? { how: l.how as SendHow } : {}) };
+  if (o.last !== undefined) {
+    const last = asLast(o.last);
+    if (!last) return null;
+    t.last = last;
+  }
+  if (str(o.releasing) && !Number.isNaN(Date.parse(o.releasing))) t.releasing = o.releasing;
+  // What a failed send goes back to: one off its shape is only forgotten (the failure then stays counted).
+  const u = o.undo as Record<string, unknown> | undefined;
+  if (u && typeof u === 'object' && typeof u.count === 'number' && Number.isInteger(u.count) && u.count >= 0) {
+    const last = u.last === undefined ? undefined : asLast(u.last);
+    if (last !== null && (u.lastAt === undefined || str(u.lastAt)))
+      t.undo = { count: u.count, ...(str(u.lastAt) ? { lastAt: u.lastAt } : {}), ...(last ? { last } : {}) };
   }
   return t;
+}
+
+function asLast(v: unknown): Last | null {
+  const l = v as Record<string, unknown> | null;
+  if (!l || typeof l !== 'object' || !str(l.from) || !str(l.hash) || !str(l.at) || Number.isNaN(Date.parse(l.at))) return null;
+  return { from: l.from, hash: l.hash, at: l.at, ...(str(l.how) ? { how: l.how as SendHow } : {}) };
 }
 
 /** The pair's key: the smaller id first. */
@@ -86,6 +110,8 @@ function read(d: Db, a: string, b: string): Thread {
   return (row ? asThread(json.parse(row.data)) : null) ?? { count: 0, held: [] };
 }
 
+const rowExists = (d: Db, a: string, b: string) => !!d.prepare('SELECT 1 FROM message_threads WHERE a = ? AND b = ?').get(a, b);
+
 function write(d: Db, a: string, b: string, t: Thread): void {
   d.prepare('INSERT OR REPLACE INTO message_threads (a, b, data) VALUES (?, ?, ?)').run(a, b, JSON.stringify(t));
 }
@@ -99,15 +125,18 @@ export type GateAnswer =
   | { kind: 'held' }
   /** `MAX_HELD` already wait for this pair: refused. */
   | { kind: 'full' }
-  /** The same message again: answer as the first was answered. */
-  | { kind: 'duplicate'; how: SendHow };
+  /** The same message again: not sent twice. How the first went, and when it was sent. */
+  | { kind: 'duplicate'; how: SendHow; at: string };
 
 /**
  * A message from session `from` to session `to`: counted and let through, held, refused, or a repeat. One transaction
  * (§5.2), nothing awaited in it: `worked(sessionId, since)` must answer at once (`didWork` reads a file).
  *
- * The count starts again when the pair's last message is `LOOP_WINDOW_MS` old, or either session changed files since
- * it. While any message of the pair is held, every further one is held behind it (their order is kept), whatever
+ * What is counted is a change of direction: a message whose sender is not the one of the message before it. A
+ * session that writes several times in a row (progress reports with no answer) is no loop, so those add nothing.
+ * The count starts again, on every message, when the pair's last message is `LOOP_WINDOW_MS` old or either session
+ * changed files since it — so work anywhere between two messages counts, not only before the one that would be held.
+ * While any message of the pair is held, every further one is held behind it (their order is kept), whatever
  * happened since: you release or drop them.
  */
 export function threadGate(
@@ -124,41 +153,62 @@ export function threadGate(
     const t = read(d, a, b);
     const l = t.last;
     if (l && l.from === from && l.hash === hash && now.getTime() - Date.parse(l.at) < DUPLICATE_MS)
-      return { kind: 'duplicate', how: l.how ?? 'next-turn' } as const;
-    if (t.held.length || t.count >= LOOP_AFTER) {
-      const fresh =
-        !t.held.length &&
-        !!t.lastAt &&
-        (now.getTime() - Date.parse(t.lastAt) >= LOOP_WINDOW_MS || worked(a, t.lastAt) || worked(b, t.lastAt));
-      if (!fresh) {
-        if (t.held.length >= MAX_HELD) return { kind: 'full' } as const;
-        t.held.push({ id: randomUUID(), from, to, text, at });
-        t.lastAt = at;
-        t.last = { from, hash, at, how: 'loop-held' };
-        write(d, a, b, t);
-        return { kind: 'held' } as const;
-      }
-      t.count = 0;
-    } else if (t.lastAt && now.getTime() - Date.parse(t.lastAt) >= LOOP_WINDOW_MS) {
-      t.count = 0;
+      return { kind: 'duplicate', how: l.how ?? 'next-turn', at: l.at } as const;
+    if (t.held.length) {
+      if (t.held.length >= MAX_HELD) return { kind: 'full' } as const;
+      return hold();
     }
-    t.count++;
+    if (t.lastAt && (now.getTime() - Date.parse(t.lastAt) >= LOOP_WINDOW_MS || worked(a, t.lastAt) || worked(b, t.lastAt))) t.count = 0;
+    const turns = l?.from !== from || t.count === 0;
+    if (turns && t.count >= LOOP_AFTER) return hold();
+    const before = { count: t.count, ...(t.lastAt ? { lastAt: t.lastAt } : {}), ...(l ? { last: l } : {}) };
+    if (turns) t.count++;
     t.lastAt = at;
     t.last = { from, hash, at };
+    t.undo = before;
     write(d, a, b, t);
     return { kind: 'deliver' } as const;
+
+    function hold() {
+      t.held.push({ id: randomUUID(), from, to, text, at });
+      t.lastAt = at;
+      t.last = { from, hash, at, how: 'loop-held' };
+      delete t.undo;
+      write(d, a, b, t);
+      return { kind: 'held' } as const;
+    }
   });
 }
 
-/** How the message `threadGate` just let through was delivered: what a repeat of it is answered with. */
+/** Whether the pair's last message is this one, let through and not yet known delivered. */
+const pending = (t: Thread, from: string, hash: string) => t.last?.from === from && t.last.hash === hash && t.last.how === undefined;
+
+/** How the message `threadGate` just let through was delivered: what a repeat of it is told. */
 export function noteDelivered(from: string, to: string, text: string, how: SendHow): void {
   const { a, b } = pairOf(from, to);
   const hash = hashOf(text);
   tx((d) => {
     const t = read(d, a, b);
-    if (t.last?.from !== from || t.last.hash !== hash) return;
-    t.last.how = how;
+    if (!pending(t, from, hash)) return;
+    t.last!.how = how;
+    delete t.undo;
     write(d, a, b, t);
+  });
+}
+
+/**
+ * The message `threadGate` just let through was never sent (queueing it failed): as if it had not come. Without this
+ * the sender's retry would be taken for a repeat and told "sent" with nothing sent, and the failure would count.
+ */
+export function noteFailed(from: string, to: string, text: string): void {
+  const { a, b } = pairOf(from, to);
+  const hash = hashOf(text);
+  tx((d) => {
+    const t = read(d, a, b);
+    if (!pending(t, from, hash) || !t.undo) return;
+    const { count, lastAt, last } = t.undo;
+    const back: Thread = { count, held: t.held, ...(lastAt ? { lastAt } : {}), ...(last ? { last } : {}) };
+    write(d, a, b, back);
   });
 }
 
@@ -186,38 +236,68 @@ export function heldCounts(): Map<string, number> {
   return out;
 }
 
+/** A release that has not finished within this is taken to have died (dirigent web stopped): another may start. */
+export const RELEASING_MS = 60_000;
+
 /**
- * Take the pair's held messages to hand them over (oldest first) and start its count again: you looked, and said go
- * on. The caller sends each with no sender, outside this transaction; what it couldn't send it puts back (`putBack`).
+ * Start handing the pair's held messages over: the messages as they wait (oldest first), which stay in the row until
+ * each is sent (`releasedOne`) — so a message that arrives meanwhile is held behind them, a Drop meanwhile is not
+ * undone, and nothing is lost if dirigent web stops. `'busy'`: another release of the pair is under way.
  */
-export function releaseHeld(x: string, y: string): HeldMessage[] {
+export function beginRelease(x: string, y: string, now: Date): HeldMessage[] | 'busy' {
   const { a, b } = pairOf(x, y);
   return tx((d) => {
     const t = read(d, a, b);
     if (!t.held.length) return [];
-    const taken = t.held;
-    write(d, a, b, { ...t, held: [], count: 0 });
-    return taken;
+    if (t.releasing && now.getTime() - Date.parse(t.releasing) < RELEASING_MS) return 'busy' as const;
+    write(d, a, b, { ...t, releasing: now.toISOString() });
+    return t.held;
   });
 }
 
-/** Released messages that could not be sent after all, held again in front of any that came since. */
-export function putBack(x: string, y: string, messages: HeldMessage[]): void {
-  if (!messages.length) return;
+/** Whether that message still waits (a Drop during the release took it: it is then not sent). */
+export function stillHeld(x: string, y: string, id: string): boolean {
+  const { a, b } = pairOf(x, y);
+  return withDb((d) => read(d, a, b).held.some((m) => m.id === id));
+}
+
+/** A held message was handed over: it waits no longer. */
+export function releasedOne(x: string, y: string, id: string): void {
   const { a, b } = pairOf(x, y);
   tx((d) => {
     const t = read(d, a, b);
-    write(d, a, b, { ...t, held: [...messages, ...t.held], count: Math.max(t.count, LOOP_AFTER) });
+    if (!t.held.some((m) => m.id === id)) return;
+    write(d, a, b, { ...t, held: t.held.filter((m) => m.id !== id) });
   });
 }
 
-/** Forget the pair's held messages (how many there were). The count stays: the next message is held again, unless the pair paused or worked. */
+/**
+ * The release is over. With none left the pair starts again — you looked, and said go on: the count is 0 and the
+ * last message is forgotten (a message sent again right after is a new one, not a repeat of a held one).
+ */
+export function endRelease(x: string, y: string): void {
+  const { a, b } = pairOf(x, y);
+  tx((d) => {
+    const t = read(d, a, b);
+    if (!rowExists(d, a, b)) return; // a session of the pair was removed meanwhile: nothing to bring back
+    const { releasing: _r, ...rest } = t;
+    if (rest.held.length) return write(d, a, b, rest);
+    const { last: _l, undo: _u, ...fresh } = rest;
+    write(d, a, b, { ...fresh, count: 0 });
+  });
+}
+
+/**
+ * Forget the pair's held messages (how many there were). The count stays: the next message is held again, unless the
+ * pair paused or worked. The last message is forgotten, so one sent again is not told "held" with nothing held.
+ */
 export function dropHeld(x: string, y: string): number {
   const { a, b } = pairOf(x, y);
   return tx((d) => {
     const t = read(d, a, b);
     if (!t.held.length) return 0;
-    write(d, a, b, { ...t, held: [] });
+    const { last: _l, undo: _u, ...rest } = t;
+    write(d, a, b, { ...rest, held: [] });
     return t.held.length;
   });
 }

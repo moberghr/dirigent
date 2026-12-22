@@ -166,6 +166,8 @@ export class ScreenMirror {
    */
   private kept: { full?: string; screen?: string } = {};
   private disposed = false;
+  /** Its parses kept throwing (`retire`): it parses nothing more and has no screen to give. */
+  private retired = false;
 
   /**
    * `windowsPty`: the PTY is ConPTY's (terminal-size.ts `windowsPtyFor`), which reflows lines itself on a resize: the
@@ -221,25 +223,31 @@ export class ScreenMirror {
    * write's callback runs once it is parsed and before the next write is, so an empty write before it marks the chunk.
    */
   write(data: string, done?: () => void): void {
+    if (this.retired) return this.ran(done);
     this.kept = {};
     this.enqueue({ data, answer: !!this.answers?.now(), done });
   }
 
   private enqueue(op: QueuedOp): void {
     this.ops.push(op);
+    // xterm's dispose leaves its parse timer and the callbacks queued in it: a terminal `rebuild` or `retire` replaced
+    // may still run these, against a queue that is no longer its own. Each one is the terminal of now's, or nothing.
     const t = this.term;
     if ('resize' in op) {
       t.write('', () => {
+        if (this.term !== t) return;
         this.ops.shift();
         this.applyResize(op.resize.cols, op.resize.rows);
       });
       return;
     }
     t.write('', () => {
+      if (this.term !== t) return;
       this.parsing = true;
       this.answering = op.answer;
     });
     t.write(op.data, () => {
+      if (this.term !== t) return;
       this.parsing = false;
       this.answering = false;
       this.ops.shift();
@@ -258,7 +266,7 @@ export class ScreenMirror {
 
   /** A parse of this mirror's threw and left its terminal's queue standing (parse-guard.ts asks, from the process's uncaught-exception handler). */
   stuck(): boolean {
-    return !this.disposed && this.parsing;
+    return !this.disposed && !this.retired && this.parsing;
   }
 
   /**
@@ -266,13 +274,15 @@ export class ScreenMirror {
    * write and every snapshot behind it would wait for ever. The terminal is replaced by a fresh one at the same grid,
    * with the same hooks and answers; it is written the screen the old one had come to (a snapshot of it, its queries
    * never answered: none is in one), then what was queued behind the piece that threw. That piece is dropped.
-   * `blank`: nothing of the old screen is carried over (what it held is what throws); the agent's next repaint fills it.
+   * `blank`: no cell of the old screen is carried over (what it held is what throws); the agent's next repaint fills
+   * it. Its modes still are — which screen, the mouse, bracketed paste, the keyboard flags (`modesOnly`): an agent
+   * states those once, not with every repaint, and a client attaching later would be put in the wrong ones.
    */
   rebuild(blank = false): void {
-    if (this.disposed) return;
+    if (this.disposed || this.retired) return;
     const old = this.term;
     const { cols, rows } = old;
-    const refill = blank ? null : this.serialize({});
+    const refill = blank ? this.modesOnly() : this.serialize({});
     const [threw, ...behind] = this.ops;
     const waiting = [...this.settling];
     try {
@@ -284,13 +294,56 @@ export class ScreenMirror {
     this.parsing = false;
     this.answering = false;
     this.kept = {};
-    // The refill states it again through the hooks; a blank one has none of it but the title.
+    // The refill states it again through the hooks.
     this.st = freshState(this.st.title);
     this.open(cols, rows);
     if (refill) this.enqueue({ data: refill, answer: false });
     for (const op of behind) this.enqueue(op);
     for (const settle of waiting) this.term.write('', settle);
     if (threw && 'data' in threw) this.ran(threw.done);
+  }
+
+  /** The old screen's modes with none of its cells: an empty screen, the alternate one if that was shown, then `rehydrate`, the cursor at home. */
+  private modesOnly(): string | null {
+    try {
+      // The cursor at home: where it stood belongs to cells that are gone.
+      if (this.screen !== 'alternate') return START + this.rehydrate(false) + cup(0, 0);
+      const normal = this.normalUnderAlt();
+      return START + normal.text + ENTER_ALT + this.rehydrate(normal.region) + cup(0, 0);
+    } catch (err) {
+      logSwallowed('screen copy: read the modes of the terminal a parse threw in', err);
+      return null;
+    }
+  }
+
+  /**
+   * After a parse that threw again and again (parse-guard.ts): this copy stops. It parses nothing more, has no
+   * snapshot (a client attaching is sent the raw output kept instead, pty-registry.ts), no prompt screen and no
+   * status of its own; what was queued and what waited is answered now. The terminal itself goes on — the agent, its
+   * PTY, what a client is sent live — and so does every other terminal of the host. A restart of the terminal makes
+   * a new copy.
+   */
+  retire(): void {
+    if (this.disposed || this.retired) return;
+    this.retired = true;
+    const old = this.term;
+    const { cols, rows } = old;
+    const queued = this.ops;
+    const waiting = [...this.settling];
+    try {
+      old.dispose();
+    } catch (err) {
+      logSwallowed('screen copy: dispose the terminal a parse threw in', err);
+    }
+    this.ops = [];
+    this.parsing = false;
+    this.answering = false;
+    this.kept = {};
+    this.settling.clear();
+    // An empty terminal nothing is written to: what still reads `terminal` finds one.
+    this.open(cols, rows);
+    for (const settle of waiting) settle();
+    for (const op of queued) if ('data' in op) this.ran(op.done);
   }
 
   /**
@@ -303,6 +356,7 @@ export class ScreenMirror {
   resize(cols: number, rows: number): void {
     if (cols === this.grid.cols && rows === this.grid.rows) return;
     this.grid = { cols, rows };
+    if (this.retired) return;
     if (!this.ops.length) {
       this.applyResize(cols, rows);
       return;
@@ -347,6 +401,7 @@ export class ScreenMirror {
    * cursor, the normal screen's under the alternate one) count from the screen's top, so they are the same either way.
    */
   snapshot(opts: SnapshotOptions = {}): string | null {
+    if (this.retired) return null;
     const which = opts.scrollback === false ? 'screen' : 'full';
     const kept = this.ops.length ? undefined : this.kept[which];
     if (kept !== undefined) return kept;
@@ -380,6 +435,7 @@ export class ScreenMirror {
   snapshotSettled(opts: SnapshotOptions = {}): Promise<string | null> {
     return new Promise((resolve) => {
       if (this.disposed) return resolve('');
+      if (this.retired) return resolve(null);
       const settle = () => {
         this.settling.delete(settle);
         resolve(this.disposed ? '' : this.snapshot(opts));
@@ -396,7 +452,7 @@ export class ScreenMirror {
   /** Resolves once everything written so far is parsed (a write's callback runs once it is). */
   settled(): Promise<void> {
     return new Promise((resolve) => {
-      if (this.disposed) return resolve();
+      if (this.disposed || this.retired) return resolve();
       const settle = () => {
         this.settling.delete(settle);
         resolve();
@@ -415,6 +471,7 @@ export class ScreenMirror {
    * its dim cells blanked, and the cursor (null while hidden). Null when it can't be read.
    */
   promptScreen(): PromptScreen | null {
+    if (this.retired) return null;
     try {
       const buf = this.terminal.buffer.active;
       const rows: string[] = [];
@@ -453,7 +510,10 @@ export class ScreenMirror {
     }
   }
 
-  /** Disposing drops xterm's queued writes and their callbacks: a snapshot still waiting is answered '' then, never left hanging. */
+  /**
+   * A snapshot still waiting is answered '' here, never left hanging: xterm's dispose does not run the callbacks of
+   * its queued writes (and may still parse what was queued, in its timer — those callbacks find `disposed`).
+   */
   dispose(): void {
     this.disposed = true;
     unguardMirror(this);

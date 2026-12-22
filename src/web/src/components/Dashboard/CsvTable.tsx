@@ -6,7 +6,7 @@ import { delimiterOf, parseDelimited } from '../../state/delimited.js';
  * text, never HTML: the file is an agent's. A large table is cut (state/delimited.ts) and says so.
  */
 export function CsvTable({ name, text }: { name: string; text: string }) {
-  const table = useMemo(() => parseDelimited(text, delimiterOf(name)), [name, text]);
+  const table = useMemo(() => parseDelimited(text, delimiterOf(name, text)), [name, text]);
   const [head, ...rows] = table.rows;
   if (!head) return <p className="wd-start-note">It is empty.</p>;
   const columns = Array.from({ length: table.columns }, (_, i) => i);

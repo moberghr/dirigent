@@ -1,7 +1,7 @@
 /**
  * A process with the uncaught-exception handling `src/bin.ts` has for a parse that throws, and a screen copy whose
- * parse throws (parse-throw.test.ts). Prints what it saw as one JSON line and exits 0; an error not survived exits 1,
- * as bin.ts does.
+ * parse throws (parse-throw.test.ts). Prints what it saw as one JSON line (`copy`: the mirror still has a screen to
+ * give) and exits 0; an error not survived exits 1, as bin.ts does.
  */
 import { ScreenMirror } from '../../../src/core/pty/screen-mirror.js';
 import { surviveParseThrow } from '../../../src/core/pty/parse-guard.js';
@@ -34,5 +34,7 @@ for (let i = 1; i <= throws; i++) {
   await until(() => survived === i);
 }
 await mirror.settled();
-process.stdout.write(JSON.stringify({ survived, screen: mirror.screenText().split('\n')[0].trimEnd() }) + '\n');
+process.stdout.write(
+  JSON.stringify({ survived, screen: mirror.screenText().split('\n')[0].trimEnd(), copy: mirror.snapshot() !== null }) + '\n',
+);
 mirror.dispose();

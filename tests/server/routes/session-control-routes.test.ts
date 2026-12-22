@@ -19,7 +19,7 @@ import { dbPtySessions } from '../../../src/core/pty/pty-sessions-file.js';
 import { stillUnsafeMessage } from '../../../src/core/sessions/legacy-unsafe.js';
 import { LOOP_AFTER } from '../../../src/core/sessions/message-threads.js';
 import { purgeSessionRows, withDb } from '../../../src/core/platform/db.js';
-import type { MessageHoldsWire } from '../../../src/core/api-types.js';
+import type { MessageHoldsWire, SendWire } from '../../../src/core/api-types.js';
 
 /** POST …/send, …/agent/start, …/agent/stop and GET …/screen, with the PTY host and comment route faked. */
 
@@ -268,23 +268,72 @@ describe("messages between two sessions' agents (message-threads.ts)", () => {
     const { a, events } = app({
       hostRuns: () => true,
       post: vi.fn(async (to: string, body: string) => {
-        if (failing && body.endsWith(String(LOOP_AFTER + 1))) throw new Error('host away');
+        if (failing && to === otherId) throw new Error('host away');
         sent.push([to, body]);
         return { delivery: 'typed' as const };
       }),
     });
-    await volley(a, LOOP_AFTER + 2);
+    await volley(a, LOOP_AFTER + 3);
     sent.length = 0;
     failing = true;
+    // The one it can't send stays; the other session's still go, in their order.
     const half = await post(a, '/api/message-holds/release', { a: otherId, b: id });
-    expect(await half.json()).toEqual({ done: 1, left: 1, error: 'host away' });
-    expect(sent).toEqual([[id, `message ${LOOP_AFTER}`]]);
+    expect(await half.json()).toEqual({ done: 2, left: 1, error: 'feat/y: host away' });
+    expect(sent).toEqual([
+      [id, `message ${LOOP_AFTER}`],
+      [id, `message ${LOOP_AFTER + 2}`],
+    ]);
+    // Still held: a message now waits behind it.
+    expect(await volley(a, 1, LOOP_AFTER + 3)).toEqual(['loop-held']);
     failing = false;
-    expect(await (await post(a, '/api/message-holds/release', { a: id, b: otherId })).json()).toEqual({ done: 1, left: 0 });
-    expect(sent[1]).toEqual([otherId, `message ${LOOP_AFTER + 1}`]);
+    expect(await (await post(a, '/api/message-holds/release', { a: id, b: otherId })).json()).toEqual({ done: 2, left: 0 });
+    expect(sent.slice(2)).toEqual([
+      [otherId, `message ${LOOP_AFTER + 1}`],
+      [otherId, `message ${LOOP_AFTER + 3}`],
+    ]);
     expect(events.filter((e) => e === 'message-holds-changed').length).toBeGreaterThanOrEqual(3);
     // The count started again.
-    expect(await volley(a, 1, LOOP_AFTER + 2)).toEqual(['typed']);
+    expect(await volley(a, 1, LOOP_AFTER + 4)).toEqual(['typed']);
+  });
+
+  it('a released message whose agent could not be started is in its queue: handed over once, never twice, and said', async () => {
+    saveHistory([s, other]);
+    clear();
+    let hostUp = true;
+    const posted: string[] = [];
+    const { a } = app({
+      hostRuns: () => hostUp,
+      start: vi.fn(async () => false),
+      post: vi.fn(async (_to: string, body: string) => (posted.push(body), { delivery: hostUp ? ('typed' as const) : null })),
+    });
+    await volley(a, LOOP_AFTER + 1);
+    posted.length = 0;
+    hostUp = false;
+    const res = await (await post(a, '/api/message-holds/release', { a: id, b: otherId })).json();
+    expect(res).toMatchObject({ done: 1, left: 0, error: expect.stringContaining('could not be started') });
+    expect(await (await post(a, '/api/message-holds/release', { a: id, b: otherId })).json()).toEqual({ done: 0, left: 0 });
+    expect(posted).toEqual([`message ${LOOP_AFTER}`]);
+  });
+
+  it('a send that fails is not counted and its retry is sent; the same text again right after one that went is said, not sent', async () => {
+    saveHistory([s, other]);
+    clear();
+    let failing = true;
+    const { a, deps } = app({
+      hostRuns: () => true,
+      post: vi.fn(async () => {
+        if (failing) throw new Error('host away');
+        return { delivery: 'typed' as const };
+      }),
+    });
+    expect((await post(a, `/api/sessions/${otherId}/send`, { text: 'ping', from: id })).status).toBe(502);
+    failing = false;
+    const retry = (await (await post(a, `/api/sessions/${otherId}/send`, { text: 'ping', from: id })).json()) as SendWire;
+    expect(retry).toMatchObject({ how: 'typed' });
+    expect(retry.repeat).toBeUndefined();
+    const again = (await (await post(a, `/api/sessions/${otherId}/send`, { text: 'ping', from: id })).json()) as SendWire;
+    expect(again).toEqual({ how: 'typed', sentAt: retry.sentAt, repeat: true });
+    expect(deps.post).toHaveBeenCalledTimes(2);
   });
 
   it('drop forgets them and the next is held again; a pair is two different ids (400)', async () => {

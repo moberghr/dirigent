@@ -55,6 +55,6 @@ export const reportCommand: CommandModule = {
       return void console.log(`NOT reported to ${parent.target} · ${parent.branch}: ${sendHowText(r.body.how)}`);
     // Its turn's end is now the coordinator's to look at, not the user's (the Inbox, a notification).
     await markReported(sessionIdFor(me)).catch(() => {});
-    console.log(`Reported to ${parent.target} · ${parent.branch}: ${sendHowText(r.body.how, r.body.held)}`);
+    console.log(`Reported to ${parent.target} · ${parent.branch}: ${sendHowText(r.body.how, r.body.held, r.body.repeat)}`);
   },
 };

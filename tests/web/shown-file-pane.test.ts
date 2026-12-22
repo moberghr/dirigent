@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { SessionSummary } from '../../src/web/src/api/client.js';
-import { SHOWN_FRAME_SANDBOX, SHOWN_REFRESH_MS, ShownFilePane } from '../../src/web/src/components/Dashboard/ShownFilePane.js';
+import { SHOWN_FRAME_SANDBOX, SHOWN_REFRESH_MS, ShownFilePane, whyNoVideo } from '../../src/web/src/components/Dashboard/ShownFilePane.js';
 import { SHOWN_PAGE_SANDBOX } from '../../src/server/routes/session-show-routes.js';
 import { markdownOutline } from '../../src/web/src/state/shown-file.js';
 
@@ -248,9 +248,32 @@ describe('ShownFilePane', () => {
       expect(video.getAttribute('src')).toBe('/api/sessions/s1/show/video?at=t%201');
       expect(video.controls).toBe(true);
       expect(video.getAttribute('preload')).toBe('metadata');
-      act(() => void video.dispatchEvent(new Event('error')));
+      // The file is there (its first byte is served): it is the browser that can't play it.
+      const asked: Array<[string, unknown]> = [];
+      vi.stubGlobal(
+        'fetch',
+        async (url: string, init?: RequestInit) => (asked.push([url, init?.headers]), new Response('x', { status: 206 })),
+      );
+      try {
+        act(() => void video.dispatchEvent(new Event('error')));
+        await flush();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      expect(asked).toEqual([['/api/sessions/s1/show/video?at=t%201', { Range: 'bytes=0-0' }]]);
       expect(container.querySelector('video')).toBeNull();
       expect(text(container.querySelector('.wd-shown-body'))).toBe('This browser can’t play it.');
+    });
+
+    it('a video that could not be had says that, not that the browser can’t play it', async () => {
+      const answer = (status: number) => whyNoVideo('/v', async () => new Response(null, { status }));
+      expect(await answer(206)).toBe('This browser can’t play it.');
+      expect(await answer(413)).toBe('It is too large to play here.');
+      expect(await answer(404)).toBe('It is not there any more.');
+      expect(await answer(500)).toBe('It could not be read (500).');
+      expect(await whyNoVideo('/v', async () => Promise.reject(new TypeError('Failed to fetch')))).toBe(
+        'It could not be read: Dirigent did not answer.',
+      );
     });
 
     it('a CSV is a table with the first row as its header, cells as text; Text shows it as written, Table goes back', async () => {

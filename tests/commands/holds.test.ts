@@ -93,6 +93,17 @@ describe('dirigent holds', () => {
     expect(allHolds()[0].messages).toHaveLength(2);
   });
 
+  it("an agent's text reaches your terminal with no control characters: line breaks and tabs only", async () => {
+    for (let i = 0; i < LOOP_AFTER; i++)
+      threadGate(i % 2 ? B : A, i % 2 ? A : B, `m${i}`, new Date(Date.UTC(2026, 11, 22, 10, i)), () => false);
+    threadGate(B, A, 'one\x1b[2J\x1b]0;owned\x07\r\ntwo\tcol\x9b31m\u0000', new Date(Date.UTC(2026, 11, 22, 10, LOOP_AFTER)), () => false);
+    await run(holdsCommand);
+    // The message's own lines (the others may carry this terminal's colours).
+    const text = out.filter((l) => l.startsWith('    ')).join('\n');
+    expect(text).toBe('    one[2J]0;owned\n    two\tcol31m');
+    expect(text).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+  });
+
   it("--release and --drop are the user's: refused from an agent's shell, exit 1, nothing asked of dirigent web", async () => {
     hold(1);
     vi.stubEnv('CLAUDECODE', '1');

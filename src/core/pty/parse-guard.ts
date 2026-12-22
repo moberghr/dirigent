@@ -12,13 +12,15 @@ import { logSwallowed } from '../platform/best-effort.js';
 export interface GuardedMirror {
   /** A parse of its terminal threw and left its queue standing. */
   stuck(): boolean;
-  /** Replace the terminal; `blank`: carry nothing of the old screen over. */
+  /** Replace the terminal; `blank`: carry none of the old screen's cells over (its modes still). */
   rebuild(blank: boolean): void;
+  /** Stop parsing for good: this copy's parses keep throwing. The terminal itself goes on. */
+  retire(): void;
 }
 
 /** A second throw from one mirror this soon after a rebuild: what was carried over is what throws. */
 export const BLANK_WITHIN_MS = 10_000;
-/** A third within this is not survived: something is wrong that a rebuild does not cure. */
+/** A third within this: a rebuild does not cure it, and that mirror is retired — only it, never the host. */
 export const FATAL_WITHIN_MS = 60_000;
 
 const mirrors = new Set<GuardedMirror>();
@@ -45,18 +47,25 @@ function fromXterm(err: unknown): boolean {
 /**
  * Whether an uncaught error was a terminal parse that threw, now dealt with: true only when its stack is inside xterm
  * and a mirror's parse stands unfinished. Each such mirror gets a fresh terminal (`ScreenMirror.rebuild`): refilled the
- * first time, blank on a second within `BLANK_WITHIN_MS`. A third within `FATAL_WITHIN_MS`, a rebuild that fails, or
- * any other error: false, and the caller treats it as it always did.
+ * first time, blank on a second within `BLANK_WITHIN_MS`. A third within `FATAL_WITHIN_MS` retires that mirror
+ * (`ScreenMirror.retire`): one terminal loses its screen copy, where ending the process would end every agent of the
+ * host. A rebuild or retiring that fails, or any other error: false, and the caller treats it as it always did.
  */
 export function surviveParseThrow(err: unknown, now: number = Date.now()): boolean {
   if (!fromXterm(err)) return false;
   const stuck = [...mirrors].filter((m) => m.stuck());
   if (!stuck.length) return false;
   const recent = (m: GuardedMirror) => (rebuilt.get(m) ?? []).filter((at) => now - at < FATAL_WITHIN_MS);
-  if (stuck.some((m) => recent(m).length >= 2)) return false;
+  let retired = 0;
   try {
     for (const m of stuck) {
       const times = recent(m);
+      if (times.length >= 2) {
+        m.retire();
+        mirrors.delete(m);
+        retired++;
+        continue;
+      }
       m.rebuild(times.some((at) => now - at < BLANK_WITHIN_MS));
       rebuilt.set(m, [...times, now]);
     }
@@ -64,6 +73,11 @@ export function surviveParseThrow(err: unknown, now: number = Date.now()): boole
     logSwallowed('screen copy: rebuild after a parse threw', failed);
     return false;
   }
-  logSwallowed('screen copy: a parse threw, rebuilt', err);
+  logSwallowed(
+    retired
+      ? 'screen copy: a parse threw a third time within a minute, that terminal goes on without a screen copy until it is restarted'
+      : 'screen copy: a parse threw, rebuilt',
+    err,
+  );
   return true;
 }

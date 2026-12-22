@@ -13,16 +13,21 @@ import type { MessageHoldsWire } from '../../../../core/api-types.js';
 export function HeldMessagesStrip({ sessionId }: { sessionId: string }) {
   const [wire, setWire] = useState<MessageHoldsWire | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  /** Why the list could not be read: gone with the next read that works. */
+  const [readError, setReadError] = useState<string | null>(null);
+  /** What went wrong with Release or Drop, by pair: shown under that pair only. */
+  const [actError, setActError] = useState<Record<string, string>>({});
   const request = useRef(0);
   const reload = useCallback(() => {
     const n = ++request.current;
     fetchMessageHolds().then(
       (w) => {
-        if (n === request.current) setWire(w);
+        if (n !== request.current) return;
+        setWire(w);
+        setReadError(null);
       },
       (e: Error) => {
-        if (n === request.current) setError(e.message);
+        if (n === request.current) setReadError(e.message);
       },
     );
   }, []);
@@ -30,17 +35,22 @@ export function HeldMessagesStrip({ sessionId }: { sessionId: string }) {
   useSse('/events', { events: { 'message-holds-changed': reload } });
 
   const pairs = (wire?.holds ?? []).filter((h) => h.a === sessionId || h.b === sessionId);
-  if (!pairs.length) return error ? <div className="wd-held wd-held-error">Held messages could not be read: {error}</div> : null;
+  const unread = readError && <div className="wd-held wd-held-error">Held messages could not be read: {readError}</div>;
+  if (!pairs.length) return unread || null;
 
   const nameOf = (id: string) => (id === sessionId ? 'this session' : (wire?.labels[id] ?? 'a session that is gone'));
   const act = (kind: 'release' | 'drop', a: string, b: string) => {
-    setBusy(`${a}|${b}`);
-    setError(null);
+    const key = `${a}|${b}`;
+    const say = (text: string | null) => setActError(({ [key]: _was, ...rest }) => (text ? { ...rest, [key]: text } : rest));
+    setBusy(key);
+    say(null);
     actOnMessageHolds(kind, a, b)
       .then((r) => {
-        if (r.left) setError(`${r.left} still held: ${r.error ?? 'not sent'}`);
+        // Handed over with something to say (its agent could not be started), or some still held.
+        if (r.left) say(`${r.left} still held: ${r.error ?? 'not sent'}`);
+        else if (r.error) say(r.error);
       })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error) => say(e.message))
       .finally(() => {
         setBusy(null);
         reload();
@@ -49,6 +59,7 @@ export function HeldMessagesStrip({ sessionId }: { sessionId: string }) {
 
   return (
     <>
+      {unread}
       {pairs.map((h) => {
         const other = h.a === sessionId ? h.b : h.a;
         const n = h.messages.length;
@@ -83,7 +94,7 @@ export function HeldMessagesStrip({ sessionId }: { sessionId: string }) {
                 </li>
               ))}
             </ol>
-            {error && <div className="wd-held-error">{error}</div>}
+            {actError[key] && <div className="wd-held-error">{actError[key]}</div>}
           </div>
         );
       })}
