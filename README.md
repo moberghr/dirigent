@@ -158,11 +158,11 @@ Tell a session to split a job and it starts sessions of its own, each on its own
 
 ## Your code and your data
 
-- **Nothing goes to us.** No account, no server of ours, no telemetry. What Dirigent keeps, it keeps in `~/.work/` on your machine: a database, your settings, copies of conversations, what archived sessions left, a log.
+- **Nothing goes to us.** No account, no server of ours, no telemetry. What Dirigent keeps, it keeps in `~/.dirigent/` on your machine (`~/.work/` if you used work before the rename): a database, your settings, copies of conversations, what archived sessions left, a log.
 - **It uses your own logins.** It reaches GitHub, Azure DevOps and Jira through the CLIs you are already signed in to, and Tempo or Outlook only if you connect them. It checks GitHub for its own updates and keeps Claude Code up to date (a setting).
 - **Your agent, your plan.** Sessions run the Claude Code you installed, on your login. AI features inside Dirigent (reviews, summaries, the assistant) run through it too, so your code goes where your agent already sends it and nowhere else, and it counts against the same plan; the usage meter shows it. Dictation, if you use it, goes through your browser's speech service.
 - **Agents keep their permission prompts.** Dirigent never starts an agent with its permission checks off. An agent's review or reply is posted, and a PR is merged, only when you say so.
-- **What it adds to Claude Code.** A plugin that tells each session about the `dirigent` command and, by default, Moberg's `mtk` toolkit from Moberg's plugin marketplace (Settings → Agents & terminals turns that one off). Its hooks apply to the sessions it starts and are not written into your own Claude Code settings.
+- **What it adds to Claude Code.** Skills that tell each session about the `dirigent` command and, by default, Moberg's `mtk` toolkit from Moberg's plugin marketplace (Settings → Agents & terminals turns that one off). Both load only in the sessions Dirigent starts: a Claude you start yourself is as you set it up. Dirigent's hooks apply to its sessions too and are not written into your own Claude Code settings. To have Dirigent's skills (such as `dg` review) in a Claude you start yourself, install them with Claude Code's own commands: `claude plugin marketplace add moberghr/moberg-plugins`, then `claude plugin install dirigent@moberg-plugins`. If an earlier version installed them for every Claude, `dirigent install-skills --session-only` shows what is there and removes it after you say yes.
 
 [SECURITY.md](SECURITY.md) says how to report a problem.
 
@@ -242,6 +242,6 @@ Yes. A group is one session folder across several repos (a backend and its front
 - [docs/features.md](docs/features.md): every feature, by area. [docs/reference.md](docs/reference.md): keyboard, commands, settings.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it is put together, and [docs/adr/](docs/adr/README.md) for the decisions behind it.
 - [CONTRIBUTING.md](CONTRIBUTING.md): building, testing, releasing. [CHANGELOG.md](CHANGELOG.md), [SECURITY.md](SECURITY.md).
-- Something misbehaving? `~/.work/debug.log` is the first place to look, then [an issue](https://github.com/moberghr/dirigent/issues).
+- Something misbehaving? `~/.dirigent/debug.log` (or `~/.work/debug.log`) is the first place to look, then [an issue](https://github.com/moberghr/dirigent/issues).
 
 MIT licensed · built by [Moberg](https://www.moberg.hr)

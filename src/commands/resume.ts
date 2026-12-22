@@ -9,7 +9,7 @@ import { loadHistory, getRecentSessions, touchSession } from '../core/sessions/h
 import { retiredUnsafeOption, warnRetiredUnsafe } from './shared/retired-unsafe.js';
 import { effectiveLastAccessedAt } from '../core/sessions/session-activity.js';
 import { launchAi } from '../core/platform/launch.js';
-import { envArgs } from '../core/platform/env-delta.js';
+import { applyEnvDelta, envArgs } from '../core/platform/env-delta.js';
 import { timeAgo } from '../core/platform/format.js';
 
 export const resumeCommand: CommandModule = {
@@ -73,7 +73,7 @@ export const resumeCommand: CommandModule = {
     console.log(`Starting ${tool.cmd}...`);
     launchAi(
       launchPath,
-      sessionToolFor(tool),
+      sessionToolFor(tool, { env: applyEnvDelta(process.env, agentFor(config, choice).launch.env?.(choice)) }),
       { resume: hasConversation },
       choice.port,
       ...envArgs(agentFor(config, choice).launch.env?.(choice)),
