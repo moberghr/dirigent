@@ -118,12 +118,14 @@ describe('work’s hooks ride with the Claudes work starts, never the user’s s
     const { claudeAgent } = await import('../../../src/core/agents/claude/adapter.js');
     const { sessionToolFor } = await import('../../../src/core/agents/index.js');
     const file = path.join(tmp, '.work', 'claude-settings.json');
+    // Dirigent's plugin for this process comes first (claude/session-plugin.ts), then its settings file.
+    const plugin = path.join(tmp, '.work', 'claude-plugin', 'dirigent');
     const plain = claudeAgent.launch.tool({ aiCommand: 'claude --model opus' });
     const started = sessionToolFor(plain);
-    expect(started.baseArgs).toEqual(['--settings', file, '--model', 'opus']);
+    expect(started.baseArgs).toEqual(['--plugin-dir', plugin, '--settings', file, '--model', 'opus']);
     expect(
       sessionToolFor({ ...plain, baseArgs: ['--settings', '/old/home/.work/claude-settings.json', '--model', 'opus'] }).baseArgs,
-    ).toEqual(['--settings', file, '--model', 'opus']);
+    ).toEqual(['--plugin-dir', plugin, '--settings', file, '--model', 'opus']);
     expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toHaveProperty('hooks.Stop');
     // Another agent: started as it is.
     const { agentById } = await import('../../../src/core/agents/index.js');

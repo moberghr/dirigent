@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { SessionSummary } from '../../src/web/src/api/client.js';
-import { sessionMenuItems, type SessionMenuActions } from '../../src/web/src/state/session-menu.js';
+import { DETACH_HINT, sessionMenuItems, type SessionMenuActions } from '../../src/web/src/state/session-menu.js';
 import { SessionRail } from '../../src/web/src/components/Dashboard/SessionRail.js';
 import { Menu } from '../../src/web/src/ui/index.js';
 import { Toast, useToast } from '../../src/web/src/components/Dashboard/Toast.js';
@@ -105,6 +105,21 @@ describe('sessionMenuItems', () => {
       'copy feat/a',
       'delete a',
     ]);
+  });
+
+  it('Move to top level: only on a live session another one started, saying what it costs', () => {
+    const calls: string[] = [];
+    const a = { ...actions(), detach: (x: SessionSummary) => void calls.push(`detach ${x.id}`) };
+    expect(sessionMenuItems(session('top'), a).map((i) => i.label)).not.toContain('Move to top level');
+    expect(sessionMenuItems(session('gone', { startedBy: 'boss', archivedAt: now }), a).map((i) => i.label)).not.toContain(
+      'Move to top level',
+    );
+    expect(sessionMenuItems(session('k', { startedBy: 'boss' }), actions()).map((i) => i.label)).not.toContain('Move to top level');
+    const item = sessionMenuItems(session('k', { startedBy: 'boss' }), a).find((i) => i.label === 'Move to top level');
+    expect(item?.hint).toBe(DETACH_HINT);
+    expect(DETACH_HINT).toContain('can no longer send to it or finish it');
+    item!.run();
+    expect(calls).toEqual(['detach k']);
   });
 
   it('a snoozed one offers Unsnooze instead', () => {

@@ -1,5 +1,12 @@
 import type { Comment, CommentAuthor, CommentStatus, CommentSide } from '../../../core/comments/comment-types.js';
-import type { LastReplyWire, SessionBranchSpan, SessionCommit, SessionHistoryWire, UpdateFromMainWire } from '../../../core/api-types.js';
+import type {
+  DetachWire,
+  LastReplyWire,
+  SessionBranchSpan,
+  SessionCommit,
+  SessionHistoryWire,
+  UpdateFromMainWire,
+} from '../../../core/api-types.js';
 import { pointParam, type DiffPoint } from '../../../core/diff/diff-points.js';
 export type { DiffPoint } from '../../../core/diff/diff-points.js';
 export type { SessionBranchSpan, SessionBranchWire, SessionCommit } from '../../../core/api-types.js';
@@ -533,6 +540,23 @@ async function accountCall<T>(method: 'POST' | 'DELETE', url: string, body?: unk
   return b;
 }
 
+/** GET /api/connections: what Dirigent is connected to (Settings → Connections). `fresh`: ask each again now. */
+export async function fetchConnections(fresh = false): Promise<import('../../../core/connections/connection-types.js').ConnectionsWire> {
+  const res = await fetch(`/api/connections${fresh ? '?fresh=1' : ''}`);
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  return (await res.json()) as import('../../../core/connections/connection-types.js').ConnectionsWire;
+}
+async function connectionLogin(method: 'POST' | 'DELETE', id: string): Promise<{ id?: string }> {
+  const res = await fetch(`/api/connections/${encodeURIComponent(id)}/login`, { method, headers: { 'Content-Type': 'application/json' } });
+  const b = (await res.json().catch(() => ({}))) as { id?: string; error?: string };
+  if (!res.ok) throw new Error(b.error || `${res.status} ${res.statusText}`);
+  return b;
+}
+/** Start a connection's login terminal in the PTY host (Jira's Sign in); its id, for the terminal. */
+export const startConnectionLogin = (id: string) => connectionLogin('POST', id).then((r) => r.id ?? '');
+/** Stop it; the connection is asked again. */
+export const stopConnectionLogin = (id: string) => connectionLogin('DELETE', id).then(() => undefined);
+
 const accountPath = (name: string) => `/api/accounts/${encodeURIComponent(name)}`;
 
 /** Record a new account (POST /api/accounts); its folder defaults to ~/.claude-<name>. */
@@ -546,7 +570,7 @@ export const removeAccount = (name: string, force = false) =>
 /** Start the account's login terminal in the PTY host; its id, for the terminal. */
 export const startAccountLogin = (name: string) =>
   accountCall<import('../../../core/api-types.js').AccountLoginWire>('POST', `${accountPath(name)}/login`).then((r) => r.id);
-/** Stop it (work's skills then go into a new account's folder). */
+/** Stop it (the plugins shipped with Dirigent then go into a new account's folder). */
 export const stopAccountLogin = (name: string) => accountCall<{ ok: true }>('DELETE', `${accountPath(name)}/login`).then(() => undefined);
 
 export function fetchSessions(withArchived = false): Promise<SessionSummary[]> {
@@ -1100,6 +1124,17 @@ export async function stopSessionProcess(
     body: JSON.stringify({ pid, startedAt }),
   });
   const body = (await res.json().catch(() => ({}))) as import('../../../core/api-types.js').SessionProcessesWire & { error?: string };
+  if (!res.ok) throw new Error(body.error ?? `failed (${res.status})`);
+  return body;
+}
+
+/**
+ * Move a child session to the top level (`POST /api/sessions/:id/detach`): the session that started it no longer
+ * coordinates it — can't send to it or finish it — and both agents are told.
+ */
+export async function detachSession(sessionId: string): Promise<DetachWire> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/detach`, { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as DetachWire & { error?: string };
   if (!res.ok) throw new Error(body.error ?? `failed (${res.status})`);
   return body;
 }

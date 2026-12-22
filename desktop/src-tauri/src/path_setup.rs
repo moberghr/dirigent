@@ -1,4 +1,4 @@
-//! Putting `~/.work/bin` (the `dirigent` / `wd` launchers, runtime.rs) on the
+//! Putting the `bin` of Dirigent's folder (`~/.dirigent/bin`, or `~/.work/bin`; the `dirigent` / `wd` launchers, runtime.rs) on the
 //! user's PATH, at the END: an npm-installed `dirigent` that is already there keeps
 //! coming first. Best effort throughout — a PATH that can't be edited means
 //! typing the launcher's full path, a smaller problem than an app that won't
@@ -50,13 +50,52 @@ pub fn folder_name(bin: &Path) -> String {
     bin.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| ".dirigent".into())
 }
 
-/// A profile's text with the PATH line added, or None when it has it. `folder`: Dirigent's folder, by name.
+/// The folder's other name: `.work` for `.dirigent`, and the other way round.
+fn other_name(folder: &str) -> &'static str {
+    if folder == ".work" {
+        ".dirigent"
+    } else {
+        ".work"
+    }
+}
+
+/// `path` with `dir` at its end and `old` gone (the same folder under its other name, whose launchers would answer
+/// first), or None when it is so already.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn with_entry_for(path: &str, dir: &str, old: &str, sep: char) -> Option<String> {
+    let without = without_entry(path, old, sep);
+    with_entry(without.as_deref().unwrap_or(path), dir, sep).or(without)
+}
+
+fn profile_line(folder: &str) -> String {
+    format!("export PATH=\"$PATH:$HOME/{folder}/bin\" {PROFILE_MARK}")
+}
+
+/// A profile's text with the PATH line added, or None when it has it. `folder`: Dirigent's folder, by name. The
+/// app's own line for the other name is replaced where it stands; one you edited is left alone.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn with_profile_line(text: &str, folder: &str) -> Option<String> {
+    let (now, old) = (profile_line(folder), profile_line(other_name(folder)));
+    if text.lines().any(|l| l == old) {
+        let has = text.lines().any(|l| l == now);
+        let mut next = String::with_capacity(text.len() + 8);
+        let mut placed = has;
+        for part in text.split_inclusive('\n') {
+            let body = part.trim_end_matches(['\n', '\r']);
+            if body != old {
+                next.push_str(part);
+            } else if !placed {
+                next.push_str(&now);
+                next.push_str(&part[body.len()..]);
+                placed = true;
+            }
+        }
+        return Some(next);
+    }
     if text.contains(PROFILE_MARK) {
         return None;
     }
-    let line = format!("export PATH=\"$PATH:$HOME/{folder}/bin\" {PROFILE_MARK}\n");
+    let line = format!("{now}\n");
     Some(if text.is_empty() || text.ends_with('\n') { format!("{text}{line}") } else { format!("{text}\n{line}") })
 }
 
@@ -106,7 +145,9 @@ pub fn add(bin: &Path) -> bool {
     let dir = bin.to_string_lossy().into_owned();
     #[cfg(windows)]
     {
-        windows::edit(|p| with_entry(p, &dir, ';'))
+        let old = bin.parent().and_then(Path::parent).map(|home| home.join(other_name(&folder_name(bin))).join("bin"));
+        let old = old.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        windows::edit(|p| if old.is_empty() { with_entry(p, &dir, ';') } else { with_entry_for(p, &dir, &old, ';') })
     }
     #[cfg(not(windows))]
     {
@@ -173,9 +214,31 @@ mod tests {
         let once = with_profile_line("alias ll='ls -l'", ".work").unwrap();
         assert!(once.starts_with("alias ll='ls -l'\nexport PATH=\"$PATH:$HOME/.work/bin\""));
         assert_eq!(with_profile_line(&once, ".work"), None);
-        // A first install's folder; and a profile that has the line keeps it, whatever the folder.
         assert!(with_profile_line("", ".dirigent").unwrap().contains("$HOME/.dirigent/bin"));
-        assert_eq!(with_profile_line(&once, ".dirigent"), None);
         assert!(with_profile_line("", ".work").unwrap().starts_with("export PATH"));
+    }
+
+    #[test]
+    fn the_line_for_the_other_folder_is_replaced_where_it_stands() {
+        let (work, dirigent) = (profile_line(".work"), profile_line(".dirigent"));
+        let text = format!("alias a=b\n{work}\nexport EDITOR=vi\n");
+        let next = with_profile_line(&text, ".dirigent").unwrap();
+        assert_eq!(next, format!("alias a=b\n{dirigent}\nexport EDITOR=vi\n"));
+        assert_eq!(with_profile_line(&next, ".dirigent"), None);
+        // No newline at the end, or Windows ones: kept as they are.
+        assert_eq!(with_profile_line(&work, ".dirigent").as_deref(), Some(dirigent.as_str()));
+        assert_eq!(with_profile_line(&format!("{work}\r\nx\r\n"), ".dirigent"), Some(format!("{dirigent}\r\nx\r\n")));
+        // Both there: only the old one goes. One you changed stays.
+        assert_eq!(with_profile_line(&format!("{work}\n{dirigent}\n"), ".dirigent"), Some(format!("{dirigent}\n")));
+        assert_eq!(with_profile_line(&format!("# {work}\n"), ".dirigent"), None);
+    }
+
+    #[test]
+    fn the_other_folders_path_entry_gives_way() {
+        let (new, old) = (r"C:\Users\d\.dirigent\bin", r"C:\Users\d\.work\bin");
+        assert_eq!(with_entry_for(&format!(r"C:\npm;{old};C:\b"), new, old, ';'), Some(format!(r"C:\npm;C:\b;{new}")));
+        assert_eq!(with_entry_for(&format!("{old};{new}"), new, old, ';').as_deref(), Some(new));
+        assert_eq!(with_entry_for(&format!(r"C:\npm;{new}"), new, old, ';'), None);
+        assert_eq!(with_entry_for(r"C:\npm", new, old, ';'), Some(format!(r"C:\npm;{new}")));
     }
 }

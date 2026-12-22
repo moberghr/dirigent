@@ -23,6 +23,9 @@ export function configDirPath(): string {
   return fs.existsSync(old) ? old : now;
 }
 
+/** Both names, whichever is in use: nothing else may be put in either (making `~/.dirigent` would switch folders). */
+export const reservedConfigDirs = (): string[] => [NEW_NAME, OLD_NAME].map((name) => path.join(os.homedir(), name));
+
 /** Dirigent's folder (`configDirPath`), made when missing. Its own module (config.ts re-exports it) so the logger can find it without importing config, which reports through the logger. */
 export function getConfigDir(): string {
   const dir = configDirPath();

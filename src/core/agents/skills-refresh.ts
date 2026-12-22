@@ -34,3 +34,18 @@ export function lastSkillsRefresh(): { key: string; at: number } | null {
 export function noteSkillsRefresh(key: string, at: number): void {
   withDb((d) => d.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(KEY, JSON.stringify({ key, at })));
 }
+
+/**
+ * Once per machine: the plugins shipped with Dirigent were installed ON for every Claude by the builds before they
+ * became its sessions' alone, and dirigent web turns them off user-wide itself (asked for: "Dirigent's next refresh
+ * turns it off by itself") — once, so a user who then turns one on for every Claude keeps it.
+ */
+const SESSION_ONLY_KEY = 'skills:sessionOnly';
+
+export function sessionOnlyDone(): boolean {
+  return withDb((d) => !!d.prepare('SELECT 1 FROM meta WHERE key = ?').get(SESSION_ONLY_KEY));
+}
+
+export function noteSessionOnly(at: number): void {
+  withDb((d) => d.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(SESSION_ONLY_KEY, JSON.stringify({ at })));
+}

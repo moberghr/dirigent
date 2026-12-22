@@ -1,5 +1,5 @@
 import type { ReviewNotifyEvent } from '../../../core/api-types.js';
-import { setKeepAfterMerge } from '../api/client.js';
+import { detachSession, setKeepAfterMerge } from '../api/client.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { QuickSwitcher, useQuickSwitcher } from '../components/Dashboard/QuickSwitcher.js';
 import { ShortcutsHelp } from '../components/Dashboard/ShortcutsHelp.js';
@@ -379,6 +379,11 @@ export function DashboardApp({
       unsnooze: (x: SessionSummary) => void unsnoozeSession(x.id).catch((err: Error) => showToast({ text: err.message, kind: 'error' })),
       snoozeUntil: (x: SessionSummary) => setSnoozingUntil(x),
       blockBy: (x: SessionSummary) => setBlocking(x),
+      detach: (x: SessionSummary) =>
+        void detachSession(x.id).then(
+          () => showToast({ text: `${x.title ?? x.branch} is at the top level: its coordinator can no longer send to it or finish it` }),
+          (err: Error) => showToast({ text: err.message, kind: 'error' }),
+        ),
     }),
     [showToast, openAccount],
   );
@@ -911,6 +916,7 @@ export function DashboardApp({
           onAddRepo={() => menuActions.addRepo(activeSession)}
           onAccount={menuActions.account ? () => menuActions.account!(activeSession) : undefined}
           onKeep={(keep) => menuActions.setKeep(activeSession, keep)}
+          onDetach={() => menuActions.detach(activeSession)}
           prs={prsFor(activeSession)}
           onShipped={backFromSession}
         />
@@ -1240,7 +1246,7 @@ export function DashboardApp({
           onSwitched={(to, w) => {
             setSwitchingAccount(null);
             refetch.trigger();
-            showToast({ text: switchText(w.outcome, to, w.interrupted, w.continued) });
+            showToast({ text: switchText(w.outcome, to, w.interrupted, w.continued, w.stoppedOn) });
           }}
           onAddAccount={() => {
             setSwitchingAccount(null);

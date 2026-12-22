@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { configDirShown } from '../core/platform/config-dir.js';
 import chalk from 'chalk';
 import type { CommandModule } from 'yargs';
 import { exportLegacyState, stateSummary } from '../core/platform/db-export.js';
@@ -22,9 +21,8 @@ export const stateCommand: CommandModule = {
       const out = path.resolve(dir);
       const files = exportLegacyState(out);
       console.log(chalk.green(`Exported ${files.length} file(s) to ${out}`));
-      console.log(
-        chalk.gray('To run an older work on them: stop dirigent web and the PTY host, then copy them into ' + configDirShown() + '.'),
-      );
+      // `~/.work` whatever this computer's folder is: it is the only one an older work reads.
+      console.log(chalk.gray('To run an older work on them: stop dirigent web and the PTY host, then copy them into ~/.work.'));
       return;
     }
     const s = stateSummary();

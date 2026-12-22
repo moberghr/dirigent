@@ -1550,7 +1550,9 @@ export type ActivityKind =
   | 'accounts'
   | 'processes'
   /** A note for a session's agent that waits (its prompt not free, or not found on screen). */
-  | 'notes';
+  | 'notes'
+  /** A coordinator's sessions: one moved to the top level (child-detach.ts). */
+  | 'children';
 
 /** One thing a run decided or noticed ("archived …", "kept … because …"). */
 export interface ActivityNote {
@@ -1656,6 +1658,14 @@ export type SendHow = 'typed' | 'next-turn' | 'held' | 'outside' | 'started';
 export type HeldWhy = 'typing' | 'draft' | 'unreadable' | 'old-host';
 
 /** POST /api/sessions/:id/send. */
+/** `POST /api/sessions/:id/detach`: it is at the top level now; whose agent was handed a note about it. */
+export interface DetachWire {
+  ok: true;
+  /** The session that coordinated it. */
+  parentId: string;
+  told: { child: boolean; coordinator: boolean };
+}
+
 export interface SendWire {
   how: SendHow;
   /** With `how: 'held'`: why. */
@@ -1728,8 +1738,11 @@ export interface AccountSwitchWire {
   moved?: number;
   /** Its Claude was working or waiting on you: that turn was stopped (a switch doesn't wait), so tell it to continue. */
   interrupted?: boolean;
-  /** The turn it interrupted is continued: Dirigent tells it to continue once it is up. */
+  /** The turn it interrupted is continued: Dirigent tells it to continue once it is up — or, `recorded` with `stoppedOn`,
+   *  at its next start. */
   continued?: boolean;
+  /** Its turn had stopped on an API error, in words ("the usage limit"): that turn is the one continued. */
+  stoppedOn?: string;
 }
 
 /**
