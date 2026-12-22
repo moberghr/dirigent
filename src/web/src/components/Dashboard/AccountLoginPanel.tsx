@@ -16,7 +16,7 @@ interface Props {
 /**
  * An account's login terminal (the Accounts page's Add and Log in): Claude Code on that account, started in the PTY host
  * so it shows here, where you type /login and follow it. It starts in its normal permission mode, as every Claude work
- * starts, and is stopped when this closes (work's skills then go into a new account's folder). Not on Esc or a click
+ * starts, and is stopped when this closes (the plugins shipped with Dirigent then go into a new account's folder). Not on Esc or a click
  * outside: the terminal needs Esc, and a login half done shouldn't vanish.
  */
 export function AccountLoginPanel({ name, onClose, start = startAccountLogin, stop = stopAccountLogin }: Props) {

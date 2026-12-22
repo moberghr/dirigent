@@ -100,6 +100,17 @@ export interface ResumeVia {
   env?: Readonly<Record<string, string | undefined>>;
 }
 
+/**
+ * What `AgentLaunch.sessionTool` is told. `write: false`: name what an installed Dirigent wrote, write nothing (the dev
+ * server). `env`: the environment the agent will really run with (the PTY host's, a terminal's with the session's
+ * account applied) — an agent whose setup depends on its config folder reads it there (Claude's `CLAUDE_CONFIG_DIR`);
+ * absent: this process's.
+ */
+export interface SessionToolOptions {
+  write?: boolean;
+  env?: Record<string, string | undefined>;
+}
+
 /** Starting it: every agent has this. */
 export interface AgentLaunch {
   /** Its binary and flags: config `aiCommand` / `aiCommandFlags` when they name this agent, else its defaults. */
@@ -125,12 +136,17 @@ export interface AgentLaunch {
    * work's own file, claude/session-settings.ts). Applied at every spawn, restore and restart, so a stored tool from
    * before gets it too. Absent: started as `tool` says (no hooks).
    */
-  sessionTool?(tool: AiToolSpec, o?: { write?: boolean }): AiToolSpec;
+  sessionTool?(tool: AiToolSpec, o?: SessionToolOptions): AiToolSpec;
   /**
    * A running process of it, by its command line, was started with `sessionTool`'s hooks. One that wasn't — started
    * before this build, by an older work — still needs the hooks older builds put in its own settings (`AgentEvents.bridge`).
    */
   startedWithSessionHooks?(commandLine: string): boolean;
+  /**
+   * Learn ahead of time what `sessionTool` must decide at once (Claude: its version, which says whether it takes
+   * `--plugin-dir`). For a process that starts many agents (the PTY host, dirigent web); never throws.
+   */
+  warm?(): Promise<void>;
   /**
    * Before Dirigent starts a session's agent in `cwd` (a folder work made or you added): tell the agent that folder is
    * trusted, so it doesn't stop at its own "do you trust this folder?" (Claude: claude/folder-trust.ts). Absent: nothing.
@@ -352,10 +368,25 @@ export interface AgentWorkspace {
   write(dir: string, o: { allow: AllowRule[]; hooks: WorkHook[] }): string[];
 }
 
-/** Giving the agent work's skills (how to use `dirigent` and `wd -c`): SKILL.md folders, the Agent Skills format. */
+/** What one of the agent's config folders still has for every run of it, not only Dirigent's sessions. */
+export interface UserWideSetup {
+  /** The account's name (or the folder, for one that is no account). */
+  name: string;
+  dir: string;
+  /** Dirigent's own plugin is installed there (builds before its sessions carried it). */
+  ownPlugin: boolean;
+  /** The configured plugins turned on there, as the agent names them. */
+  enabled: string[];
+}
+
+/** Giving the agent Dirigent's skills (how to use `dirigent` and `dg -c`) and the plugins shipped with it. */
 export interface AgentSkills {
-  /** Make work's skills available to it, user-wide: from `skillsDir` (null: not found next to work — one that needs the files says so). Its outcome in a line; never throws for a missing agent. */
+  /** Install what the agent needs installed (Claude: the configured plugins, on in Dirigent's sessions only; its own skills come with each session). `skillsDir`: the shipped SKILL.md folders (null: not found — one that needs the files says so). Its outcome in a line; never throws for a missing agent. */
   install(o: { skillsDir: string | null }): Promise<{ ok: boolean; message: string }>;
+  /** The folders that still have something user-wide (absent: it has no such thing). */
+  userWide?(): UserWideSetup[];
+  /** Make one such folder session-only: the configured plugins turned off there, and with `ownPlugin` Dirigent's own uninstalled. */
+  makeSessionOnly?(setup: UserWideSetup, o: { ownPlugin: boolean }): { ok: boolean; message: string };
 }
 
 /** Its plan limits (5-hour, weekly), as the last readings work recorded per account. */

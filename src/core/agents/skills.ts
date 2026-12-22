@@ -7,8 +7,9 @@ import type { AgentAdapter } from './types.js';
 /**
  * work's skills — how to use `dirigent` (work-sessions) and `wd -c` (wd-review) —
  * are SKILL.md folders under plugins/work-tree/skills, the Agent Skills
- * format. Each agent's adapter makes them available its own way
- * (types.ts `AgentSkills`; Claude's: its plugin marketplace). Run at npm
+ * format. Each agent's adapter installs what it needs installed its own way
+ * (types.ts `AgentSkills`; Claude's: the plugins shipped with Dirigent — the
+ * skills themselves come with each session, claude/session-plugin.ts). Run at npm
  * install (scripts/postinstall.mjs → dist/install-skills-bin.js) and by the
  * desktop app's first start; `dirigent install-skills` by hand.
  */
