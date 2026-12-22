@@ -5,6 +5,7 @@ import { openTerminalPath, type TerminalPathHow } from '../../api/panes.js';
 import { markdownOutline } from '../../state/shown-file.js';
 import { platformOf, revealLabel } from '../../state/terminal-links.js';
 import { Markdown } from '../Markdown.js';
+import { CsvTable } from './CsvTable.js';
 
 type Shown = NonNullable<SessionShownWire['shown']>;
 
@@ -28,13 +29,19 @@ interface Props {
 /** The frame an HTML page is drawn in: the same sandbox its response carries (session-show-routes.ts SHOWN_PAGE_SANDBOX). */
 export const SHOWN_FRAME_SANDBOX = 'allow-scripts allow-popups allow-forms';
 
+/** Whether this browser draws a PDF in a frame itself (the Linux desktop app's WebKitGTK has no viewer). Unknown counts as yes. */
+function pdfViewer(): boolean {
+  return (navigator as Navigator & { pdfViewerEnabled?: boolean }).pdfViewerEnabled !== false;
+}
+
 /** How often an open pane reads the file again: it follows the file while the agent goes on writing it. */
 export const SHOWN_REFRESH_MS = 3000;
 
 /**
  * The file a session shows, beside its terminal (core/sessions/shown-file.ts): Markdown rendered with its contents
- * to jump by, an image drawn, anything else as text. It reads the file again every few seconds, so a spec the agent
- * revises is the revised one. Read only.
+ * to jump by, an image drawn, a PDF in the browser's own viewer, a CSV or TSV as a table (or its text), a video played,
+ * anything else as text. It reads the file again every few seconds, so a spec the agent revises is the revised one (not
+ * an image, a PDF or a video: those are drawn from their own routes, once). Read only.
  */
 export function ShownFilePane({
   session,
@@ -49,6 +56,10 @@ export function ShownFilePane({
   const [text, setText] = useState<string | null | undefined>(undefined);
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  // A table's other face: its text as written.
+  const [asText, setAsText] = useState(false);
+  // The <video> said it can't play it (a container or codec this browser has none for).
+  const [unplayable, setUnplayable] = useState(false);
   // An HTML page is drawn again only when its file changed: a reload for nothing would reset what you did in it.
   const [version, setVersion] = useState(0);
   const lastText = useRef<string | null | undefined>(undefined);
@@ -56,8 +67,13 @@ export function ShownFilePane({
   const id = session.id;
   const { repo, path, kind, at, temp, abs } = shown;
 
+  /** Drawn from its own route, not from the file's text. */
+  const media = kind === 'image' || kind === 'pdf' || kind === 'video';
+  const src = (what: 'image' | 'pdf' | 'video') => `/api/sessions/${encodeURIComponent(id)}/show/${what}?at=${encodeURIComponent(at)}`;
+
   useEffect(() => {
-    if (kind === 'image') return;
+    setUnplayable(false);
+    if (media) return;
     let gone = false;
     lastText.current = undefined;
     setText(undefined);
@@ -84,7 +100,7 @@ export function ShownFilePane({
       gone = true;
       clearInterval(timer);
     };
-  }, [id, repo, path, kind, at, temp, load, loadTemp]);
+  }, [id, repo, path, media, at, temp, load, loadTemp]);
 
   const outline = useMemo(() => (kind === 'markdown' && text ? markdownOutline(text) : []), [kind, text]);
   /** The nth heading of the rendered page (the outline's order is the page's). */
@@ -104,6 +120,16 @@ export function ShownFilePane({
         </span>
         <span className="wd-start-note">read-only</span>
         <span className="wd-shown-actions">
+          {kind === 'table' && (
+            <button
+              type="button"
+              className="wd-link-button"
+              onClick={() => setAsText((v) => !v)}
+              title={asText ? 'Draw it as a table' : 'Show it as written'}
+            >
+              {asText ? 'Table' : 'Text'}
+            </button>
+          )}
           {abs && (
             <>
               <button type="button" className="wd-link-button" onClick={() => openIt('default')} title="Open it with its usual program">
@@ -144,7 +170,21 @@ export function ShownFilePane({
         )}
         <div className="wd-shown-body" ref={body}>
           {kind === 'image' ? (
-            <img src={`/api/sessions/${encodeURIComponent(id)}/show/image?at=${encodeURIComponent(at)}`} alt={path} />
+            <img src={src('image')} alt={path} />
+          ) : kind === 'pdf' ? (
+            pdfViewer() ? (
+              // The browser's own PDF viewer. Not sandboxed: Chromium draws no PDF in a sandboxed frame. The route
+              // serves it only as a PDF (never sniffed into a page), and a viewer confines a PDF itself.
+              <iframe className="wd-shown-frame" title={path} referrerPolicy="no-referrer" src={src('pdf')} />
+            ) : (
+              <p className="wd-start-note">This browser has no PDF viewer. {abs ? 'Open in app opens it.' : ''}</p>
+            )
+          ) : kind === 'video' ? (
+            unplayable ? (
+              <p className="wd-start-note">This browser can’t play it. {abs ? 'Open in app opens it.' : ''}</p>
+            ) : (
+              <video className="wd-shown-video" controls preload="metadata" src={src('video')} onError={() => setUnplayable(true)} />
+            )
           ) : problem ? (
             <p className="wd-start-note">{problem}</p>
           ) : text === undefined || text === null ? (
@@ -161,6 +201,8 @@ export function ShownFilePane({
             />
           ) : kind === 'markdown' ? (
             <Markdown source={text} block />
+          ) : kind === 'table' && !asText ? (
+            <CsvTable name={path} text={text} />
           ) : (
             <pre className="wd-shown-text">{text}</pre>
           )}

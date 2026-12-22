@@ -307,6 +307,8 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
   app.get('/api/sessions/:id/show/image', (c) => c.json({ error: 'it shows no image' }, 404));
   app.get('/api/sessions/:id/show/text', (c) => c.json({ error: 'it shows no scratch file' }, 404));
   app.get('/api/sessions/:id/show/page', (c) => c.json({ error: 'it shows no page' }, 404));
+  app.get('/api/sessions/:id/show/pdf', (c) => c.json({ error: 'it shows no PDF' }, 404));
+  app.get('/api/sessions/:id/show/video', (c) => c.json({ error: 'it shows no video' }, 404));
   // A session's own changes as a review (made up: the demo's PR review, as local changes), prepared on a click.
   // One session's review is ready before you look (no PR yet): what its Needs-you bar says, and where it points.
   const localReviews = new Set<string>(['demo-api-feat-invoice-export']);

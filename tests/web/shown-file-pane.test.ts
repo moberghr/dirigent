@@ -209,4 +209,88 @@ describe('ShownFilePane', () => {
     await flush();
     expect(text(container.querySelector('.wd-shown-note'))).toBe('No program opens it.');
   });
+
+  describe('a PDF, a table, a video', () => {
+    const noLoad = async () => {
+      throw new Error('a file drawn from its own route is not read as text');
+    };
+    const draw = (
+      shown: { path: string; kind: 'pdf' | 'table' | 'video'; abs?: string },
+      load: typeof noLoad | (() => Promise<{ text: string }>),
+    ) => act(() => root.render(createElement(ShownFilePane, { session, shown: { repo: 'api', at: 't 1', ...shown }, load })));
+
+    it('a PDF is drawn by the browser’s own viewer in a frame, from the session’s pdf route; the file is not read as text', async () => {
+      draw({ path: 'report.pdf', kind: 'pdf' }, noLoad);
+      await flush();
+      const frame = container.querySelector('iframe.wd-shown-frame') as HTMLIFrameElement;
+      expect(frame.getAttribute('src')).toBe('/api/sessions/s1/show/pdf?at=t%201');
+      // Not sandboxed: Chromium draws no PDF in a sandboxed frame.
+      expect(frame.hasAttribute('sandbox')).toBe(false);
+      expect(text(container.querySelector('.wd-shown-body'))).toBe('');
+    });
+
+    it('a browser with no PDF viewer says so and points at Open in app', async () => {
+      Object.defineProperty(navigator, 'pdfViewerEnabled', { value: false, configurable: true });
+      try {
+        draw({ path: 'report.pdf', kind: 'pdf', abs: '/w/report.pdf' }, noLoad);
+        await flush();
+        expect(container.querySelector('iframe')).toBeNull();
+        expect(text(container.querySelector('.wd-shown-body'))).toBe('This browser has no PDF viewer. Open in app opens it.');
+      } finally {
+        delete (navigator as unknown as { pdfViewerEnabled?: boolean }).pdfViewerEnabled;
+      }
+    });
+
+    it('a video plays from the session’s video route with its controls; one the browser can’t play says so', async () => {
+      draw({ path: 'clip.mp4', kind: 'video' }, noLoad);
+      await flush();
+      const video = container.querySelector('video.wd-shown-video') as HTMLVideoElement;
+      expect(video.getAttribute('src')).toBe('/api/sessions/s1/show/video?at=t%201');
+      expect(video.controls).toBe(true);
+      expect(video.getAttribute('preload')).toBe('metadata');
+      act(() => void video.dispatchEvent(new Event('error')));
+      expect(container.querySelector('video')).toBeNull();
+      expect(text(container.querySelector('.wd-shown-body'))).toBe('This browser can’t play it.');
+    });
+
+    it('a CSV is a table with the first row as its header, cells as text; Text shows it as written, Table goes back', async () => {
+      const csv = 'name,note\n"Smith, J",<script>alert(1)</script>\nBo,"two\nlines"\n';
+      draw({ path: 'data.csv', kind: 'table' }, async () => ({ text: csv }));
+      await flush();
+      const cells = (sel: string) => [...container.querySelectorAll(sel)].map((c) => c.textContent);
+      expect(cells('.wd-shown-table thead th')).toEqual(['name', 'note']);
+      expect(cells('.wd-shown-table tbody td')).toEqual(['Smith, J', '<script>alert(1)</script>', 'Bo', 'two\nlines']);
+      expect(container.querySelector('.wd-shown-body script')).toBeNull();
+      expect(container.querySelector('.wd-shown-cut')).toBeNull();
+      const toggle = () => [...container.querySelectorAll('button')].find((b) => b.textContent === 'Text' || b.textContent === 'Table')!;
+      expect(toggle().textContent).toBe('Text');
+      act(() => toggle().click());
+      expect(container.querySelector('.wd-shown-table')).toBeNull();
+      expect(container.querySelector('pre.wd-shown-text')?.textContent).toBe(csv);
+      expect(toggle().textContent).toBe('Table');
+      act(() => toggle().click());
+      expect(container.querySelector('.wd-shown-table')).not.toBeNull();
+    });
+
+    it('a TSV splits on tabs; a long table is cut and says how many rows there are; an empty one says so', async () => {
+      draw({ path: 'data.tsv', kind: 'table' }, async () => ({ text: 'a\tb,c\n1\t2\n' }));
+      await flush();
+      expect([...container.querySelectorAll('.wd-shown-table th')].map((c) => c.textContent)).toEqual(['a', 'b,c']);
+
+      draw({ path: 'big.csv', kind: 'table' }, async () => ({ text: 'n\n' + '1\n'.repeat(2100) }));
+      await flush();
+      expect(text(container.querySelector('.wd-shown-cut'))).toBe('Showing the first 2,000 of 2,101 rows. Text has all of it.');
+      expect(container.querySelectorAll('.wd-shown-table tbody tr')).toHaveLength(1999);
+
+      draw({ path: 'none.csv', kind: 'table' }, async () => ({ text: '' }));
+      await flush();
+      expect(text(container.querySelector('.wd-shown-body'))).toBe('It is empty.');
+    });
+
+    it('no other kind has the Table / Text switch', async () => {
+      draw({ path: 'clip.mp4', kind: 'video' }, noLoad);
+      await flush();
+      expect([...container.querySelectorAll('button')].map((b) => b.textContent)).not.toContain('Text');
+    });
+  });
 });
