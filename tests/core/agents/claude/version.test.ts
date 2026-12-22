@@ -7,9 +7,11 @@ import {
   binaryStamp,
   claudeReadOnlyAvailable,
   forgetClaudeVersions,
+  knownClaudeVersion,
   parseClaudeVersion,
   runVersion,
   VERSION_TTL_MS,
+  warmClaudeVersion,
   type VersionIo,
 } from '../../../../src/core/agents/claude/version.js';
 import { READ_ONLY_MIN_VERSION } from '../../../../src/core/agents/claude/internal.js';
@@ -121,5 +123,35 @@ describe("Claude Code's version for the read-only review run", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
+  });
+});
+
+describe('the version a start reads at once', () => {
+  it('is unknown, and nothing is run, until a process asked for it', () => {
+    const o = io();
+    expect(knownClaudeVersion(o)).toBeNull();
+    expect(o.version).not.toHaveBeenCalled();
+  });
+
+  it('is the one last read; read again in the background once it is old', async () => {
+    let now = 1_000;
+    const version = vi.fn(async () => '2.1.70 (Claude Code)\n');
+    const o = io({ version, now: () => now });
+    await warmClaudeVersion(o);
+    expect(knownClaudeVersion(o)).toEqual([2, 1, 70]);
+    expect(version).toHaveBeenCalledTimes(1);
+    version.mockResolvedValue('2.1.352 (Claude Code)\n');
+    now += VERSION_TTL_MS;
+    expect(knownClaudeVersion(o)).toEqual([2, 1, 70]); // answered at once; the new one is being read
+    await warmClaudeVersion(o);
+    expect(knownClaudeVersion(o)).toEqual([2, 1, 352]);
+  });
+
+  it('no claude on PATH, or a version that says nothing: unknown', async () => {
+    await warmClaudeVersion(io({ find: () => null }));
+    expect(knownClaudeVersion(io())).toBeNull();
+    forgetClaudeVersions();
+    await warmClaudeVersion(io({ version: vi.fn(async () => null) }));
+    expect(knownClaudeVersion(io())).toBeNull();
   });
 });

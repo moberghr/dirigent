@@ -252,7 +252,7 @@ describe('old hooks taken out of every account’s settings', () => {
     await claudeSkillsWith(
       (args, env) => {
         if (args[1] === 'install') installs.push(env);
-        return { ok: true, stdout: 'moberg-plugins' };
+        return { ok: true, stdout: args[1] === 'list' ? '[]' : 'moberg-plugins' };
       },
       undefined,
       ONLY_WORK,
@@ -351,7 +351,7 @@ describe('skills per account', () => {
       calls.push({ args, env });
       // Registered and installed already for everyone: the shortest run.
       if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'list') return { ok: true, stdout: 'moberg-plugins' };
-      return { ok: true, stdout: '' };
+      return { ok: true, stdout: args[1] === 'list' ? '[]' : '' };
     };
     return { calls, run };
   };

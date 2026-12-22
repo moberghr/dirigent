@@ -24,7 +24,8 @@ import { accountDir, accountEnv, configDirEnv, defaultAccountName, sessionAccoun
 import { readTranscriptTail } from './transcript.js';
 import { claudeContextWindow, claudeEntries } from './entries.js';
 import { claudeEvents } from './hooks.js';
-import { sessionSettingsFile, startedWithSessionSettings, withSessionSettings } from './session-settings.js';
+import { sessionSettingsFile, startedWithSessionSettings, withSessionSettings, withSessionPlugin } from './session-settings.js';
+import { sessionPluginDir } from './session-plugin.js';
 import { claudeSessionsDirs, readLiveClaudes } from './live.js';
 import { ANSWER_KEYS, checkDialog } from './permission.js';
 import { typeThenEnter } from '../typing.js';
@@ -76,8 +77,11 @@ export const claudeAgent: AgentAdapter = {
     env: (session) => accountEnv(session ? sessionAccount(session) : defaultAccountName()),
     // `--settings ~/.work/claude-settings.json`: work's hooks and status line for this Claude alone.
     // (`write: false`: the dev server names the file the installed Dirigent wrote, never its own build.)
-    sessionTool: (tool, o) => withSessionSettings(tool, sessionSettingsFile(o)),
+    // …and `--plugin-dir ~/.work/claude-plugin/dirigent` before it: Dirigent's skills for this Claude alone
+    // (session-plugin.ts; none when its config folder — `o.env`'s — has the user-wide install on).
+    sessionTool: (tool, o) => withSessionPlugin(withSessionSettings(tool, sessionSettingsFile(o)), sessionPluginDir(o)),
     startedWithSessionHooks: startedWithSessionSettings,
+    warm: async () => (await import('./version.js')).warmClaudeVersion(),
     // Its folder marked trusted on the session's account (`projects[<cwd>].hasTrustDialogAccepted`).
     trustFolder: (s, cwd) => void trustSessionFolder(s, cwd),
     // `--add-dir=<folder>` each, one argument, never twice (a restore's stored tool may have them already).

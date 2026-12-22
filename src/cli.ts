@@ -15,6 +15,7 @@ import { VERSION } from './version.js';
 export const COMMANDS: Array<{ names: string[]; load: () => Promise<CommandModule> }> = [
   { names: ['init'], load: async () => (await import('./commands/init.js')).initCommand },
   { names: ['setup'], load: async () => (await import('./commands/setup.js')).setupCommand },
+  { names: ['connections'], load: async () => (await import('./commands/connections.js')).connectionsCommand },
   { names: ['config'], load: async () => (await import('./commands/config.js')).configCommand },
   { names: ['settings'], load: async () => (await import('./commands/settings.js')).settingsCommand },
   { names: ['updates'], load: async () => (await import('./commands/updates.js')).updatesCommand },
@@ -129,6 +130,9 @@ function showHelp() {
   console.log('  dirigent broadcast <prompt>                        - Queue a prompt to every live session');
   console.log(
     '  dirigent account <add|list|default|remove|switch>  - Claude Code accounts (a second login for when a limit runs out; switch moves a session)',
+  );
+  console.log(
+    '  dirigent install-skills [--session-only]           - Install the plugins shipped with Dirigent; --session-only takes an older install out of every other Claude',
   );
   console.log('  dirigent attach [target] [branch]                  - Attach this terminal to a session (Ctrl+] detaches)');
   console.log('  dirigent todo                                      - List tasks');

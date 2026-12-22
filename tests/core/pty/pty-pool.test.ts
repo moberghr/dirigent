@@ -299,19 +299,19 @@ describe('the folder a session starts in is trusted on its account first', () =>
 describe("work's hooks in the spawn spec", () => {
   it('a Claude session carries `--settings <work’s file>` in the spec itself, so a PTY host from before this build starts it with them', async () => {
     const pool = await freshPool();
-    const file = path.join(os.homedir(), '.work', 'claude-settings.json');
-    expect(pool.spawnSpecFor(sessions.single as never)?.tool.baseArgs.slice(0, 2)).toEqual(['--settings', file]);
+    const file = path.join(os.homedir(), '.dirigent', 'claude-settings.json');
+    expect(pool.spawnSpecFor(sessions.single as never)?.tool.baseArgs.slice(-2)).toEqual(['--settings', file]);
     expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toHaveProperty('hooks.Stop');
-    expect(pool.assistantSpec().tool.baseArgs.slice(0, 2)).toEqual(['--settings', file]);
+    expect(pool.assistantSpec().tool.baseArgs.slice(-2)).toEqual(['--settings', file]);
   });
 
   it('the dev server names the file the installed Dirigent wrote and never rewrites it with its own build', async () => {
     const pool = await freshPool();
-    const file = path.join(os.homedir(), '.work', 'claude-settings.json');
+    const file = path.join(os.homedir(), '.dirigent', 'claude-settings.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, '{"written":"by the installed Dirigent"}');
     pool.configurePtyPool({ workBin: '/checkout/dist/bin.js', startHost: false });
-    expect(pool.spawnSpecFor(sessions.single as never)?.tool.baseArgs.slice(0, 2)).toEqual(['--settings', file]);
+    expect(pool.spawnSpecFor(sessions.single as never)?.tool.baseArgs.slice(-2)).toEqual(['--settings', file]);
     expect(fs.readFileSync(file, 'utf-8')).toBe('{"written":"by the installed Dirigent"}');
   });
 });
@@ -355,6 +355,76 @@ describe("a session's Claude account in the spawn spec", () => {
     } finally {
       delete (sessions.single as { account?: string }).account;
     }
+  });
+});
+
+describe("a connection's login terminal (Jira's Sign in)", () => {
+  // Only the PATH lookup is a stand-in: CI has no acli.
+  const whereAcli = (found: string | null) =>
+    vi.doMock('../../../src/core/pty/connection-login.js', async (orig) => {
+      const real = await orig<typeof import('../../../src/core/pty/connection-login.js')>();
+      return { ...real, connectionLoginSpec: (id: string) => real.connectionLoginSpec(id, path.join(WT, 'connection-login'), () => found) };
+    });
+  afterEach(() => vi.doUnmock('../../../src/core/pty/connection-login.js'));
+
+  it('starts only by startConnectionLogin — the fixed command, plain; a terminal connecting only attaches', async () => {
+    whereAcli('/opt/bin/acli');
+    host.features = ['agentEnv', 'halt', 'loginIds'];
+    const pool = await freshPool();
+    // A terminal asking first (a page that guessed the id): nothing is started for it, and that is final.
+    const early = await pool.ensurePty('connection-login:jira').catch((e: unknown) => e);
+    expect(early).toBeInstanceOf(Error);
+    expect((early as Error).message).toBe(pool.LOGIN_ENDED);
+    expect((early as Error).constructor.name).toBe('StartRefusedError');
+    expect(host.spawned).toEqual([]);
+
+    expect(await pool.startConnectionLogin('jira')).toBe('connection-login:jira');
+    expect(host.spawned).toHaveLength(1);
+    expect(host.spawned[0]).toMatchObject({
+      id: 'connection-login:jira',
+      spec: {
+        cwd: path.join(WT, 'connection-login'),
+        plain: true,
+        fresh: true,
+        tool: { cmd: '/opt/bin/acli', baseArgs: ['jira', 'auth', 'login', '--web'] },
+      },
+    });
+    expect(JSON.stringify(host.spawned[0].spec)).not.toMatch(/agentEnv|--settings|dangerously|skip-permissions/i);
+    expect(await pool.connectionLoginRuns('jira')).toBe(true);
+    // The page's terminal attaches to the running one: no second start.
+    expect(await pool.ensurePty('connection-login:jira')).toBe('ws://host/connection-login:jira');
+    expect(host.spawned).toHaveLength(1);
+  });
+
+  it('once its command ended, a reconnecting terminal never runs the sign-in again', async () => {
+    whereAcli('/opt/bin/acli');
+    host.features = ['agentEnv', 'halt', 'loginIds'];
+    const pool = await freshPool();
+    await pool.startConnectionLogin('jira');
+    host.exited.add('connection-login:jira');
+    await expect(pool.ensurePty('connection-login:jira')).rejects.toThrow(pool.LOGIN_ENDED);
+    host.live.delete('connection-login:jira'); // and once the host forgot it
+    await expect(pool.ensurePty('connection-login:jira')).rejects.toThrow(pool.LOGIN_ENDED);
+    expect(host.spawned).toHaveLength(1);
+    expect(await pool.connectionLoginRuns('jira')).toBe(false);
+    await pool.stopConnectionLogin('jira');
+  });
+
+  it('a PTY host from before login terminals is never handed one (it would restore it: the sign-in run again); a missing acli is said', async () => {
+    whereAcli('/opt/bin/acli');
+    host.features = ['agentEnv', 'halt'];
+    let pool = await freshPool();
+    await expect(pool.startConnectionLogin('jira')).rejects.toThrow(pool.OLD_HOST_LOGINS);
+    host.features = null; // it couldn't be asked: not assumed
+    await expect(pool.startConnectionLogin('jira')).rejects.toThrow(pool.OLD_HOST_LOGINS);
+    expect(host.spawned).toEqual([]);
+
+    whereAcli(null);
+    host.features = ['loginIds'];
+    pool = await freshPool();
+    await expect(pool.startConnectionLogin('jira')).rejects.toThrow('acli is not installed');
+    await expect(pool.startConnectionLogin('github')).rejects.toThrow('no sign-in');
+    expect(host.spawned).toEqual([]);
   });
 });
 

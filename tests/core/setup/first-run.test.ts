@@ -79,7 +79,7 @@ describe('saveFolders', () => {
     await expect(saveFolders({ worktreesRoot: path.join(home, 'blocker', 'wt'), reposFolder: home })).rejects.toThrow(
       /Worktrees folder: can't create .*: a file is in the way — pick a folder you own/,
     );
-    expect(fs.existsSync(path.join(home, '.work', 'config.json'))).toBe(false);
+    for (const dir of ['.dirigent', '.work']) expect(fs.existsSync(path.join(home, dir, 'config.json'))).toBe(false);
   });
 
   it('refuses a relative or missing folder, saying which', async () => {

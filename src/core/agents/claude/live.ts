@@ -45,8 +45,13 @@ export function parseLiveClaude(raw: unknown): LiveClaude | null {
   };
 }
 
-/** The executable a running Claude shows up as (native build, or via node). */
-const CLAUDE_EXE = /^(claude|node)(\.exe)?$/i;
+/**
+ * The executable a running Claude shows up as: `claude`, via node, or the native installer's binary, which is named
+ * by its version (`~/.local/share/claude/versions/2.1.353`; on Linux a process is named by its executable,
+ * `linuxProcessName`). Reported: every native Claude on Linux read as not running, so no session ever showed
+ * In background. A version-named process is believed only with its pid's own Claude Code process file.
+ */
+const CLAUDE_EXE = /^(claude|node|\d+\.\d+\.\d+(-[\w.]+)?)(\.exe)?$/i;
 
 /** Keep the ones whose pid is a live Claude started since this boot. */
 export function aliveOnly(list: LiveClaude[], table: ReadonlyMap<number, string>, bootMs: number): LiveClaude[] {

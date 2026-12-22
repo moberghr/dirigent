@@ -45,7 +45,7 @@ describe('a parse that throws in a real process', () => {
     expect(r.stderr).toBe('');
     expect(r.code).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual({ survived: 1, screen: 'kept after1' });
-    const log = fs.readFileSync(path.join(r.home, '.work', 'debug.log'), 'utf8');
+    const log = fs.readFileSync(path.join(r.home, '.dirigent', 'debug.log'), 'utf8');
     const lines = log.split('\n').filter((l) => l.includes('a parse threw, rebuilt'));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('made-up parse error');
