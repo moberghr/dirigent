@@ -125,14 +125,18 @@
   padding: 6px 8px;
   border-radius: 6px;
   cursor: pointer;
-  margin-bottom: 1px;
+  margin-bottom: 2px;
   overflow: hidden;
 }
 .wd-dash-rail-item:hover {
   background: var(--hover);
 }
-.wd-dash-rail-item-active {
-  background: color-mix(in srgb, var(--accent, #0969da) 12%, transparent);
+/* The selected row: a solid surface with an accent ring, under the pointer too. Not a tint,
+   which was lost beside the panel's own. */
+.wd-dash-rail-item-active,
+.wd-dash-rail-item-active:hover {
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
   font-weight: 500;
 }
 .wd-dash-rail-lines {
@@ -250,7 +254,7 @@
 } /* grey */
 /* A selected rail row's background: the glyph cut out of a filled icon matches it. */
 .wd-dash-rail-item-active .wd-status-icon {
-  --status-icon-cut: var(--current);
+  --status-icon-cut: var(--bg);
 }
 /* A rail row's PRs (RailPrMarks): pills when they all fit, else a dot each at the right of its second line, at most five then +N, never squeezed —
    a fixed place, so a long project is cut rather than pushed out. The box is the click target, the dot inside it
@@ -364,22 +368,35 @@
 .wd-dash-rail-backdrop {
   display: none;
 }
-/* Rail: a session's own color is a wash on its row (over its group's panel), in every view; the project's color is
-   the chip on line 2 and, in the Project view, its group's wash. No color is a bar, so none joins its neighbours. */
-.wd-rail-own > .wd-dash-rail-item {
-  background: color-mix(in srgb, var(--tag) 14%, transparent);
+/* Rail: color never fills a row, so nothing competes with its status. A color you gave a session is a slim bar at its
+   left, only on that row; its project's color is its name on line 2 and, in the Project view, the group's heading. */
+.wd-rail-own {
+  position: relative;
 }
-.wd-rail-own > .wd-dash-rail-item:hover {
-  background: color-mix(in srgb, var(--tag) 22%, transparent);
+.wd-rail-own::before {
+  content: '';
+  position: absolute;
+  left: calc(var(--rail-depth, 0) * var(--space-4) + var(--rail-bar-x, -4px));
+  top: 2px;
+  bottom: 4px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--tag);
+  pointer-events: none;
 }
-.wd-rail-own > .wd-dash-rail-item-active {
-  background: color-mix(in srgb, var(--accent) 14%, color-mix(in srgb, var(--tag) 14%, transparent));
+/* In a panel: in the room its rows stand in by; the first and last row's own padding left out of it. */
+.wd-rail-panel.wd-rail-own {
+  --rail-bar-x: 0px;
 }
+.wd-rail-panel-head + .wd-rail-own::before {
+  top: calc(var(--space-1) + 2px);
+}
+.wd-rail-panel-end.wd-rail-own::before {
+  bottom: calc(var(--space-1) + 4px);
+}
+/* No stronger than this: yellow on the light theme is then 4.5:1 on a panel, hovered too. */
 .wd-rail-project {
-  padding: 0 5px;
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--rail-project, var(--muted)) 14%, transparent);
-  color: var(--fg);
+  color: color-mix(in srgb, var(--rail-project) 54%, var(--fg));
 }
 /* Rail: drag to reorder */
 .wd-dash-rail-list li[draggable='true'] {
@@ -409,8 +426,8 @@
   font-style: italic;
 }
 /* Rail groups: Pinned, your sections, the rest (Mine); a state (State); a project (Project). One drawing for all: a
-   panel — a rounded wash, its heading a shade stronger — in the project's color or neutral (`--rail-group`). Older and
-   Mine's untitled rest are a label or nothing over plain rows. */
+   neutral rounded panel, its heading a shade stronger and in the project's color (`--rail-group`). Older and Mine's
+   untitled rest are a label or nothing over plain rows. */
 .wd-dash-rail-group {
   padding: 8px 12px 2px;
 }
@@ -418,27 +435,37 @@
   padding-top: 2px;
 }
 .wd-dash-rail-list > .wd-rail-panel {
-  --rail-wash: color-mix(in srgb, var(--rail-group, var(--muted)) var(--rail-wash-amount, 5%), transparent);
-  background: var(--rail-wash);
+  background: color-mix(in srgb, var(--muted) 6%, transparent);
 }
-.wd-dash-rail-list > .wd-rail-panel-colored {
-  --rail-wash-amount: 7%;
+/* A row stands in from its panel's edge, its content where it is outside one (what the margin takes, the padding gives). */
+.wd-rail-panel > .wd-dash-rail-item {
+  width: calc(100% - 2 * var(--space-1));
+  margin-inline: var(--space-1);
+  padding-inline: var(--space-1);
+}
+/* --hover is the neutral panel's own grey: darker here, so the row under the pointer shows. */
+.wd-rail-panel > .wd-dash-rail-item:not(.wd-dash-rail-item-active):hover {
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
 }
 .wd-dash-rail-list > .wd-rail-panel-head,
 .wd-dash-rail-list > .wd-dash-rail-group + .wd-rail-panel-head {
   margin-top: var(--space-2);
   padding: 4px 8px 4px 10px;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  background: color-mix(in srgb, var(--rail-group, var(--muted)) calc(var(--rail-wash-amount, 5%) * 2.2), transparent);
+  background: color-mix(in srgb, var(--rail-group, var(--muted)) 14%, transparent);
 }
 .wd-dash-rail-list > .wd-rail-panel-head.wd-rail-panel-end {
   border-radius: var(--radius-lg);
 }
 .wd-dash-rail-list > .wd-rail-panel-end:not(.wd-rail-panel-head) {
-  padding-bottom: 3px;
+  padding-bottom: var(--space-1);
   border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
-/* A row's 1px bottom margin stays inside its item, so a panel has no seam between rows. */
+/* The same room under the heading as at the panel's end. */
+.wd-dash-rail-list > .wd-rail-panel-head + .wd-rail-panel:not(.wd-rail-panel-head) {
+  padding-top: var(--space-1);
+}
+/* A row's bottom margin stays inside its item, so a panel has no seam between rows. */
 .wd-dash-rail-list > li:not(.wd-dash-rail-group) {
   display: flow-root;
 }
@@ -458,8 +485,8 @@
   cursor: pointer;
   text-align: left;
 }
-/* Older is not a group of the view: the quiet label it always was. */
-.wd-dash-rail-group:not(.wd-rail-panel) .wd-dash-rail-group-toggle {
+/* Older is not a group of the view: the quiet label it always was (:where, so the hover below still wins). */
+:where(.wd-dash-rail-group:not(.wd-rail-panel)) .wd-dash-rail-group-toggle {
   font-size: 11px;
   letter-spacing: 0.03em;
   text-transform: uppercase;
@@ -504,6 +531,10 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+/* A section renamed in place: its panel's heading, which has the padding. */
+.wd-rail-panel-head > .wd-dash-rail-group-naming {
+  padding: 0;
 }
 .wd-dash-rail-group-error {
   font-size: 11px;

@@ -183,7 +183,7 @@ describe('the rail’s view switch', () => {
     expect(localStorage.getItem('work-web:rail-view')).toBe('mine');
   });
 
-  it('switching changes only the grouping: every row drawn the same, its color wash too', () => {
+  it('switching changes only the grouping: every row drawn the same, its color bar too', () => {
     render();
     const ids = ['a', 'b', 'c', 'd', 'e'];
     // A spinner's phase follows the clock (so every spinner turns together): not part of the row's shape.
@@ -698,27 +698,29 @@ describe('the Project view', () => {
     expect(shown()).not.toContain('feat/w');
   });
 
-  // Asked for: color is a wash, never a bar — the project's on its panel (and line 2's chip), a session's own on its row.
-  it("the project's color washes its panel; a session's own color washes its row, the project's included", () => {
+  // Asked for: a bar only for a session's own color — the project's is its heading's and, on line 2, its name's.
+  it("the project's color is on its heading only; a session's own color is a bar, the project's included", () => {
     project({
       layout: { sections: [], places: { a: { color: 'purple' }, b: { color: 'orange' } }, projectColors: { api: 'orange' } },
     });
     const [api, ...apiRows] = panelOf('api');
     expect(api.style.getPropertyValue('--rail-group')).toBe('var(--tag-orange)');
-    expect(api.classList.contains('wd-rail-panel-colored')).toBe(true);
-    for (const li of apiRows) expect(li.style.getPropertyValue('--rail-group')).toBe('var(--tag-orange)');
+    for (const li of apiRows) expect(li.style.getPropertyValue('--rail-group')).toBe('');
     expect(row('feat/a').closest('li')!.className).toContain('wd-rail-own wd-tag-purple');
     expect(row('feat/b').closest('li')!.className).toContain('wd-rail-own wd-tag-orange');
-    // No color: a neutral panel.
+    // No color: a neutral heading.
     const [web] = panelOf('web');
     expect(web.style.getPropertyValue('--rail-group')).toBe('');
-    expect(web.classList.contains('wd-rail-panel-colored')).toBe(false);
-    // Mine: no project color on a row of its own; it is line 2's chip.
+    // Mine: no project color on a row of its own; it is line 2's project name's.
     choose('Mine');
     const w = row('feat/w').closest('li')!;
     expect(w.className).not.toContain('wd-rail-own');
-    expect(row('feat/a').querySelector('.wd-rail-project')?.textContent).toBe('api');
-    expect(row('feat/a').closest('li')!.style.getPropertyValue('--rail-project')).toBe('var(--tag-orange)');
+    const target = row('feat/a').querySelector<HTMLElement>('.wd-rail-project')!;
+    expect(target.textContent).toBe('api');
+    expect(target.style.getPropertyValue('--rail-project')).toBe('var(--tag-orange)');
+    // A project with no color: plain text.
+    expect(row('feat/w').querySelector('.wd-rail-project')).toBeNull();
+    expect(row('feat/w').textContent).toContain('web');
   });
 
   it('Alt+1…9 follows Project’s rows', () => {

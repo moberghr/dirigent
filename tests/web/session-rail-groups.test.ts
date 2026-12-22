@@ -145,7 +145,7 @@ describe('the rail in groups', () => {
     expect(p.onPlace).toHaveBeenLastCalledWith('a', { pinned: false, section: op.id });
   });
 
-  it('a colored row: a wash on it (its place in the rail unchanged), its name in the card and for screen readers', () => {
+  it('a colored row: a bar at its left (its place in the rail unchanged), its name in the card and for screen readers', () => {
     render({ layout: { ...LAYOUT, places: { ...LAYOUT.places, a: { color: 'orange' }, b: { section: 'x', color: 'blue' } } } });
     expect(shown()).toEqual(['# Pinned', 'feat/c', 'feat/old', '# Client X', 'feat/b', '# Waiting', '# Other', 'feat/a', 'feat/d']);
     const li = (branch: string) => row(branch).closest('li')!;
@@ -240,6 +240,15 @@ describe('the rail in groups', () => {
     });
     expect(shown()).toEqual(['# Pinned', 'feat/b', '# Client X', 'feat/a', '# Other']);
     expect(container.textContent).toContain('Drag a session here to unpin it or take it out of its section.');
+  });
+
+  it('a section being renamed keeps the top of its panel', () => {
+    render();
+    rightClick(heading('Client X'));
+    act(() => menuItem('Rename section')!.click());
+    const li = container.querySelector('input[aria-label="Section name"]')!.closest('li')!;
+    expect(li.className).toBe('wd-rail-panel wd-rail-panel-head');
+    expect(li.nextElementSibling!.className).toContain('wd-rail-panel-end');
   });
 
   it("a section's menu: rename, reorder, remove (its sessions stay, in the rest)", () => {

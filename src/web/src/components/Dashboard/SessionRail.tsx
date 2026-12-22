@@ -5,8 +5,8 @@ import {
   MAX_SECTION_NAME,
   placeForGroup,
   RAIL_COLOR_LABEL,
-  type PlacePatch,
   type RailColor,
+  type PlacePatch,
   type RailGroup,
   type RailLayout,
   type SectionOp,
@@ -36,12 +36,6 @@ import { Badge, Button, Input, Menu, Segmented, type MenuItem } from '../../ui/i
 import { modalOpen } from '../../state/modal-open.js';
 import { CARD_DESCRIBED_BY, RailHoverCard, useRailCard } from './RailHoverCard.js';
 import { usePermissionAnswer, type AnswerPrompt } from './PermissionAnswer.js';
-
-/** A row's place in its group's panel: the panel's color (a project's; none is neutral), and whether it ends it. */
-interface GroupPanel {
-  color?: RailColor;
-  end: boolean;
-}
 
 interface Props {
   sessions: SessionSummary[];
@@ -242,11 +236,8 @@ export function SessionRail({
       />
     );
   };
-  /** A row's place in its group's panel: its classes and the panel's color (renderRow and the kids line share it). */
-  const panelPiece = (inPanel: GroupPanel | undefined) => ({
-    cls: inPanel ? ` wd-rail-panel${inPanel.color ? ' wd-rail-panel-colored' : ''}${inPanel.end ? ' wd-rail-panel-end' : ''}` : '',
-    style: inPanel?.color ? { ['--rail-group' as string]: `var(--tag-${inPanel.color})` } : {},
-  });
+  /** An item's classes in its group's panel: whether it is in one, and ends it (rows, the kids line, the empty hint). */
+  const panelPiece = (inPanel: boolean, end: boolean) => (inPanel ? ` wd-rail-panel${end ? ' wd-rail-panel-end' : ''}` : '');
   const visible = groups.flatMap(rowsOf);
   const groupOf = new Map(groups.flatMap((g) => g.sessions.map((s) => [s.id, g] as const)));
   // Older is not a section: a row is never placed into it or out of it, and moves only among its own kind.
@@ -378,12 +369,11 @@ export function SessionRail({
   /**
    * A row. `oneLine`: Project's row under a project heading; under Older, which mixes projects and names none, a row
    * keeps its two lines (the project among them), in every view. Under a titled group it is a piece of the group's
-   * panel (`inPanel`: the panel's color — a project's, else none — and whether it is the panel's last row). A color
-   * of its own is a wash on the row, over the panel's. Every row has the hover card (no
+   * panel (`piece`: `panelPiece`'s classes). A color of its own is a bar at its left. Every row has the hover card (no
    * tooltip: two hovers would cover each other); a screen reader gets its state and the agent's line from a hidden
    * description, the whole card while it shows.
    */
-  const renderRow = (s: SessionSummary, oneLine: boolean, inPanel?: GroupPanel) => {
+  const renderRow = (s: SessionSummary, oneLine: boolean, piece: string) => {
     // Under its coordinator: indented, a guide line down its left (rail-views.ts nestUnderCoordinators).
     const depth = nest.depth.get(s.id) ?? 0;
     const kind = displayStatus(s);
@@ -396,16 +386,11 @@ export function SessionRail({
     const summary = s.attention?.summary;
     const request = kind === 'needs_input' ? s.attention?.request : undefined;
     const descId = `wd-rail-desc-${s.id}`;
-    // Your color for it: a wash on the row, over its group's. Its project's color is the chip on line 2 (and, in the
-    // Project view, its group's wash), never a mark on the row.
+    // Your color for it: a bar at the row's left. Its project's color is only its name's on line 2 (and, in the
+    // Project view, the heading's): a bar on every row of a project said nothing.
     const color = layout.places[s.id]?.color;
     const projectColor = layout.projectColors?.[s.target];
-    const { cls: piece, style: panelStyle } = panelPiece(inPanel);
-    const pieceStyle = {
-      ...panelStyle,
-      ...(projectColor ? { ['--rail-project' as string]: `var(--tag-${projectColor})` } : {}),
-      ...(depth ? { ['--rail-depth' as string]: String(depth) } : {}),
-    } as React.CSSProperties;
+    const pieceStyle = depth ? ({ ['--rail-depth' as string]: String(depth) } as React.CSSProperties) : undefined;
     const colored = (color ? ` wd-rail-own ${tagClass(color)}` : '') + piece + (depth ? ' wd-rail-child' : '');
     if (onRename && renamingId === s.id) {
       return (
@@ -516,7 +501,16 @@ export function SessionRail({
               </span>
               <span className="wd-dash-rail-line wd-dash-rail-sub">
                 <span className="wd-dash-rail-summary" data-rail-fill>
-                  <span className="wd-rail-project">{s.target}</span>
+                  {projectColor ? (
+                    <span
+                      className="wd-rail-project"
+                      style={{ ['--rail-project' as string]: `var(--tag-${projectColor})` } as React.CSSProperties}
+                    >
+                      {s.target}
+                    </span>
+                  ) : (
+                    s.target
+                  )}
                   {name.named ? ` · ${s.branch}` : ''}
                 </span>
                 {statusEl}
@@ -614,24 +608,20 @@ export function SessionRail({
             const older = g.key === OLDER_GROUP;
             const project = projectOfGroup(g.key);
             const dropHere = drop && 'group' in drop && drop.group === g.key;
-            // Every titled group but Older is a panel: its heading on top, its rows under it, washed in its project's
-            // color (the Project view) or neutral (Mine's, State's). Older is a label over plain rows.
+            // Every titled group but Older is a panel: its heading on top, its rows under it; a project's heading in
+            // its color, the rest neutral. Older is a label over plain rows.
             const panel = g.title !== null && !older;
             const projectColor = project !== null ? layout.projectColors?.[project] : undefined;
             const showEmpty = mine && !isFoldedNow && g.sessions.length === 0;
-            const headStyle = projectColor
-              ? ({ ['--rail-group' as string]: `var(--tag-${projectColor})` } as React.CSSProperties)
-              : undefined;
+            // On the heading and on the field that takes its place while a section is renamed, so the panel keeps its top.
+            const headPiece = panel
+              ? ' wd-rail-panel wd-rail-panel-head' + (rows.length === 0 && !showEmpty ? ' wd-rail-panel-end' : '')
+              : '';
             const home = project !== null ? cardHome(g.sessions) : null;
-            const fold = (
-              <span className="wd-dash-rail-group-caret" aria-hidden="true">
-                {isFoldedNow ? '▸' : '▾'}
-              </span>
-            );
             return [
               g.title !== null &&
                 (naming?.kind === 'rename' && naming.sectionId === g.sectionId ? (
-                  <li key={`h:${g.key}`}>
+                  <li key={`h:${g.key}`} className={headPiece.trim()}>
                     <SectionNameInput
                       initial={g.title}
                       placeholder="Section name"
@@ -640,17 +630,32 @@ export function SessionRail({
                     />
                   </li>
                 ) : (
-                  <li
+                  <GroupHeading
                     key={`h:${g.key}`}
-                    className={
-                      'wd-dash-rail-group' +
-                      (dropHere ? ' wd-dash-rail-group-drop' : '') +
-                      (project !== null ? ' wd-dash-rail-group-project' : '') +
-                      (panel ? ' wd-rail-panel wd-rail-panel-head' : '') +
-                      (panel && projectColor ? ' wd-rail-panel-colored' : '') +
-                      (panel && rows.length === 0 && !showEmpty ? ' wd-rail-panel-end' : '')
+                    name={g.title}
+                    count={g.sessions.length}
+                    folded={isFoldedNow}
+                    onToggle={() => toggle(g.key)}
+                    hint={
+                      g.sectionId
+                        ? 'Fold or unfold; right-click to rename, move or remove it'
+                        : older
+                          ? 'Sessions not entered in the last 14 days and not running. Fold or unfold'
+                          : 'Fold or unfold'
                     }
-                    style={headStyle}
+                    piece={(dropHere ? ' wd-dash-rail-group-drop' : '') + headPiece}
+                    project={
+                      project !== null
+                        ? {
+                            color: projectColor,
+                            open: home
+                              ? { title: `Open ${project}'s own checkout (${home.branch})`, run: () => onSelect(home.id) }
+                              : undefined,
+                            onNew: () => onNewWorktree(project),
+                          }
+                        : undefined
+                    }
+                    onMenu={g.sectionId && onSections ? (x, y) => setSectionMenu({ id: g.sectionId!, x, y }) : undefined}
                     onDragOver={(e) => {
                       if (!dragId || !canPlace) return;
                       if (older || inOlder(dragId)) {
@@ -661,66 +666,7 @@ export function SessionRail({
                       e.preventDefault();
                       if (!dropHere) setDrop({ group: g.key });
                     }}
-                  >
-                    {project !== null ? (
-                      // A project's heading: fold it, its name (opens the repo's own checkout, when it has a session), the count, +.
-                      <>
-                        <button
-                          type="button"
-                          className="wd-dash-rail-group-toggle wd-rail-group-fold"
-                          aria-expanded={!isFoldedNow}
-                          aria-label={`${isFoldedNow ? 'Unfold' : 'Fold'} ${project}`}
-                          title="Fold or unfold"
-                          onClick={() => toggle(g.key)}
-                        >
-                          {fold}
-                        </button>
-                        <button
-                          type="button"
-                          className="wd-rail-group-link"
-                          onClick={() => (home ? onSelect(home.id) : toggle(g.key))}
-                          title={home ? `Open ${project}'s own checkout (${home.branch})` : 'Fold or unfold'}
-                        >
-                          {g.title}
-                        </button>
-                        <span className="wd-dash-rail-group-count">{g.sessions.length}</span>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className="wd-dash-rail-group-toggle"
-                        aria-expanded={!isFoldedNow}
-                        onClick={() => toggle(g.key)}
-                        onContextMenu={(e) => {
-                          if (!g.sectionId || !onSections) return;
-                          e.preventDefault();
-                          setSectionMenu({ id: g.sectionId, x: e.clientX, y: e.clientY });
-                        }}
-                        title={
-                          g.sectionId
-                            ? 'Fold or unfold; right-click to rename, move or remove it'
-                            : older
-                              ? 'Sessions not entered in the last 14 days and not running. Fold or unfold'
-                              : 'Fold or unfold'
-                        }
-                      >
-                        {fold}
-                        <span className="wd-dash-rail-group-name">{g.title}</span>
-                        <span className="wd-dash-rail-group-count">{g.sessions.length}</span>
-                      </button>
-                    )}
-                    {project !== null && (
-                      <button
-                        type="button"
-                        className="wd-dash-rail-group-add"
-                        onClick={() => onNewWorktree(project)}
-                        title={`New worktree in ${project}`}
-                        aria-label={`New worktree in ${project}`}
-                      >
-                        +
-                      </button>
-                    )}
-                  </li>
+                  />
                 )),
               ...(() => {
                 // Each row, and under a coordinator the line that folds its sessions: the last of them ends the panel.
@@ -733,18 +679,17 @@ export function SessionRail({
                     : []),
                 ]);
                 return items.map((it, i) => {
-                  const inPanel = panel ? { color: projectColor, end: i === items.length - 1 && !showEmpty } : undefined;
-                  if (it.kind === 'row') return renderRow(it.s, compact && !older, inPanel);
+                  const piece = panelPiece(panel, i === items.length - 1 && !showEmpty);
+                  if (it.kind === 'row') return renderRow(it.s, compact && !older, piece);
                   const key = kidsKey(it.s.id);
                   const shut = folded(key);
                   const fam = familyOf(it.s.id);
                   const depth = (nest.depth.get(it.s.id) ?? 0) + 1;
-                  const piece = panelPiece(inPanel);
                   return (
                     <li
                       key={`k:${it.s.id}`}
-                      className={'wd-rail-kids wd-rail-kids-folded' + piece.cls}
-                      style={{ ['--rail-depth' as string]: String(depth), ...piece.style } as React.CSSProperties}
+                      className={'wd-rail-kids wd-rail-kids-folded' + piece}
+                      style={{ ['--rail-depth' as string]: String(depth) } as React.CSSProperties}
                     >
                       <Button
                         variant="quiet"
@@ -768,7 +713,7 @@ export function SessionRail({
                 });
               })(),
               showEmpty && (
-                <li key={`e:${g.key}`} className={'wd-dash-rail-group-empty' + panelPiece(panel ? { end: true } : undefined).cls}>
+                <li key={`e:${g.key}`} className={'wd-dash-rail-group-empty' + panelPiece(panel, true)}>
                   {g.sectionId
                     ? `Drag a session here, or right-click one → Move to “${g.title}”.`
                     : 'Drag a session here to unpin it or take it out of its section.'}
@@ -870,7 +815,82 @@ export function SessionRail({
   );
 }
 
-/** A repo's own checkout, in its Project card (first, and what the card's name opens). */
+/**
+ * A group's heading, the one for every view: fold it, its name, its count. A project's (`project`) has its color, a name
+ * that is a button of its own (it opens the repo's own checkout when that has a session, else folds too), and a +.
+ */
+function GroupHeading({
+  name,
+  count,
+  folded,
+  onToggle,
+  hint,
+  piece,
+  project,
+  onMenu,
+  onDragOver,
+}: {
+  name: string;
+  count: number;
+  folded: boolean;
+  onToggle: () => void;
+  /** The fold button's tooltip. */
+  hint: string;
+  /** Its classes in its panel, and as a drop target. */
+  piece: string;
+  project?: { color?: RailColor; open?: { title: string; run: () => void }; onNew: () => void };
+  /** Its right-click menu, at a point (a section's). */
+  onMenu?: (x: number, y: number) => void;
+  onDragOver: (e: React.DragEvent) => void;
+}) {
+  const total = <span className="wd-dash-rail-group-count">{count}</span>;
+  return (
+    <li
+      className={'wd-dash-rail-group' + (project ? ' wd-dash-rail-group-project' : '') + piece}
+      style={project?.color ? ({ ['--rail-group' as string]: `var(--tag-${project.color})` } as React.CSSProperties) : undefined}
+      onDragOver={onDragOver}
+    >
+      <button
+        type="button"
+        className={'wd-dash-rail-group-toggle' + (project ? ' wd-rail-group-fold' : '')}
+        aria-expanded={!folded}
+        aria-label={project ? `${folded ? 'Unfold' : 'Fold'} ${name}` : undefined}
+        title={hint}
+        onClick={onToggle}
+        onContextMenu={(e) => {
+          if (!onMenu) return;
+          e.preventDefault();
+          onMenu(e.clientX, e.clientY);
+        }}
+      >
+        <span className="wd-dash-rail-group-caret" aria-hidden="true">
+          {folded ? '▸' : '▾'}
+        </span>
+        {!project && <span className="wd-dash-rail-group-name">{name}</span>}
+        {!project && total}
+      </button>
+      {project && (
+        <>
+          <button type="button" className="wd-rail-group-link" onClick={project.open?.run ?? onToggle} title={project.open?.title ?? hint}>
+            {name}
+          </button>
+          {total}
+          <button
+            type="button"
+            className="wd-dash-rail-group-add"
+            onClick={project.onNew}
+            title={`New worktree in ${name}`}
+            aria-label={`New worktree in ${name}`}
+          >
+            +
+          </button>
+        </>
+      )}
+    </li>
+  );
+}
+
+/** A repo's own checkout, under its project's heading (first, and what the heading's name opens). */
 function HomeIcon() {
   return (
     <svg className="wd-rail-home" width="11" height="11" viewBox="0 0 12 12" role="img" aria-label="Its own checkout">
