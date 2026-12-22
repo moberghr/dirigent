@@ -18,7 +18,7 @@ import { CATCH_UP_PARAM, FLOW_PARAM } from './flow-control.js';
 import { gridFromParams, validGrid, windowsPtyFor } from './terminal-size.js';
 import { resumeFromParams } from './resume.js';
 import { carryOn, doneInterrupted, pendingInterrupted, recordCarriedOn } from './restart-carry-on.js';
-import { agentById } from '../agents/index.js';
+import { agentById, warmAgents } from '../agents/index.js';
 import { typeWhenFree } from './prompt-gate.js';
 
 const ATTACH_PATH = /^\/ptys\/([^/?]+)\/attach(?:\?|$)/;
@@ -332,6 +332,8 @@ export async function startPtyHost(opts: { registry?: PtyRegistry; restore?: boo
       if (adopted !== null && adopted !== undefined)
         report('info', `[pty-host] adopted ${adopted} session(s) from an older host's pty-sessions.json`);
     }
+    // What a start decides at once (Claude Code's version: its `--plugin-dir`) is learnt first, briefly.
+    if (!opts.registry) await warmAgents();
     await registry.restore();
     // The turns the last host's stop cut off (restart-carry-on.ts): each told to continue once its agent is ready.
     // Not on a registry a test hands in.

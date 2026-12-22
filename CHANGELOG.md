@@ -3,6 +3,21 @@
 Notable changes per release. Releases up to 1.16.0 are described in the
 [GitHub Releases](https://github.com/moberghr/dirigent/releases).
 
+## Unreleased
+
+- **A first install keeps its files in `~/.dirigent`.** If you already have `~/.work`, nothing changes: Dirigent keeps using it, and nothing is moved or copied. Messages that name the folder say the one your computer has.
+- **Dirigent's skills and the Moberg toolkit no longer load in every Claude on your machine.** Installing Dirigent put its own plugin and `mtk` into your Claude Code setup, so their skills and hooks showed up in every Claude you started, not only in Dirigent's sessions. Now both load only in the sessions Dirigent starts. Dirigent's own skills come with each session and are no longer installed. `mtk` stays installed and up to date but is turned off outside Dirigent; Dirigent turns it off for you once, the first time it runs after this update. If you want `mtk` in every Claude, `claude plugin enable mtk@moberg-plugins` turns it back on and Dirigent leaves it that way. Dirigent's own plugin from an earlier version is not removed by itself: run `dirigent install-skills --session-only` to see what is installed and remove it. **Restart Dirigent and its terminal host once after updating** (`dirigent pty-host --restart`; your sessions carry on): until then a copy that is still running can install the old plugin again, and new sessions can start without `mtk`.
+- **The Plan tab's Comments list says which comments go to the agent.** Each row has a badge: **Not sent** or **Reply not sent** (goes with Request changes), **Sent**, or **Kept back** (a critic's doubt you resolved). Under **To send** the list says when they go, and how to keep a critic's doubt back.
+- **The skills say Dirigent too.** In Claude Code they were listed as `work-tree:work-plan`, `work-tree:work-sessions` and `work-tree:wd-review`; they are now `dirigent:dirigent-plan`, `dirigent:dirigent-sessions` and `dirigent:dg-review` (type `/dg-review` where you typed `/wd-review`). Dirigent's sessions get them by themselves. An account that still has the plugin an earlier version installed keeps the old names until you run `dirigent install-skills --session-only`.
+
+## 3.0.6 — 2026-12-21
+
+- **Move a child session to the top level.** A session another one started (or adopted) has **Move to top level** in its rail menu and its page's ⋯ menu: the session that started it lets go — it can no longer send to it or finish it — and the row leaves its coordinator's nest for its own place in the rail. Both agents get a note (the child: report to you directly from now on; the coordinator: it is out of reach), typed in once their prompt is empty, and the coordinator's Activity says so. From a terminal: `dirigent coordinate --detach` in the child's folder (or with its repo and branch). It is yours to do: refused when an agent runs it, except the coordinator letting go of its own child. `dirigent report` in a session nothing coordinates now says nothing was sent and to report to you directly.
+
+## 3.0.5 — 2026-12-21
+
+- **The dashboard no longer crashes on a rail row whose PR pills only just fit.** At that width the row measured as having room for the pills while it showed dots, and as having none while it showed them, so it switched between the two until React gave up ("Maximum update depth exceeded") and the dashboard showed its error page. Now pills stay unless they are short by more than a pixel, and pills that didn't fit are tried again only once the rail is wider or the row has more room.
+
 ## 3.0.4 — 2026-12-18
 
 - **A switch carries on a turn the usage limit stopped.** A session whose turn had ended on an API error — the usage limit mostly, also a login or billing error, an overloaded or failing API, a network error — and that nothing happened in since is told to continue after Claude account… or Move all sessions here moves it, the way an interrupted turn is: after the restart and the owner question, held behind a draft in its prompt. One that wasn't running (asleep) is told at its next start, within a day. Activity, the toast and the debug log say so.

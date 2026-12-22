@@ -79,6 +79,8 @@ interface Props {
   accounts?: KnownAccounts;
   /** Keep it once its PR merges, or go back to archiving it then. */
   onKeep?: (keep: boolean) => void;
+  /** Move to top level (the rail menu's handler): offered only on a live session another one started. */
+  onDetach?: () => void;
   /** Open PRs for this session (PRs pane data). */
   prs?: PrInfo[];
   /** A merge from the Ship panel went through (session now archived). */
@@ -120,6 +122,7 @@ export function SessionDetail({
   onAccount,
   accounts,
   onKeep,
+  onDetach,
   prs = [],
   onShipped,
   startOnLastTurn = false,
@@ -215,6 +218,7 @@ export function SessionDetail({
         onAccount={onAccount}
         accounts={accounts}
         onKeep={onKeep}
+        onDetach={onDetach}
         onShipped={onShipped}
         onOpenSession={onOpenSession}
         onOpenTab={(t) => (subTab === t ? undefined : () => onSelectSubTab(t))}
@@ -412,6 +416,7 @@ interface HeaderProps {
   accounts?: KnownAccounts;
   /** Keep it once its PR merges, or go back to archiving it then. */
   onKeep?: (keep: boolean) => void;
+  onDetach?: () => void;
   onShipped?: () => void;
   onOpenSession?: (id: string) => void;
   /** Open the PR, Review or Plan tab (undefined while it's the one shown). */
@@ -435,6 +440,7 @@ function SessionHeader({
   onAccount,
   accounts,
   onKeep,
+  onDetach,
   onShipped,
   onOpenSession,
   onOpenTab,
@@ -549,6 +555,7 @@ function SessionHeader({
     ...(onAddRepo ? { addRepo: onAddRepo } : {}),
     ...(onAccount ? { account: onAccount } : {}),
     ...(onKeep ? { keep: onKeep } : {}),
+    ...(onDetach ? { detach: onDetach } : {}),
     focus: { on: focusOn, toggle: toggleFocusMode },
   });
   // A session folder's repos, beside its name (a single repo's session: its target says it).

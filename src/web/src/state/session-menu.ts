@@ -31,7 +31,12 @@ export interface SessionMenuActions {
   addRepo?: (s: SessionSummary) => void;
   /** Open Claude account… — given only while more than one account exists; offered for a live Claude session. */
   account?: (s: SessionSummary) => void;
+  /** Move to top level: the session that started it lets go (offered only on a session another one started). */
+  detach?: (s: SessionSummary) => void;
 }
+
+/** What Move to top level means, on the item: the one thing it costs. */
+export const DETACH_HINT = 'its coordinator can no longer send to it or finish it';
 
 export function sessionMenuItems(s: SessionSummary, a: SessionMenuActions): MenuItem[] {
   const archived = !!s.archivedAt;
@@ -72,6 +77,8 @@ export function sessionMenuItems(s: SessionSummary, a: SessionMenuActions): Menu
             ? [{ label: 'Claude account…', hint: sessionKey('account'), run: () => a.account!(s) }]
             : []),
           ...(a.addRepo && canAddRepo(s) ? [{ label: 'Add a repo…', hint: sessionKey('add-repo'), run: () => a.addRepo!(s) }] : []),
+          // Started by another session (nested under it in the rail): out from under it, an ordinary session again.
+          ...(a.detach && s.startedBy ? [{ label: 'Move to top level', hint: DETACH_HINT, run: () => a.detach!(s) }] : []),
         ]),
     { label: 'Copy branch name', hint: sessionKey('copy'), run: () => a.copyBranch(s), ...(archived ? { separated: true } : {}) },
     { label: 'Delete…', hint: sessionKey('delete'), run: () => a.remove(s), danger: true, separated: true },

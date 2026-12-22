@@ -15,7 +15,7 @@ import {
   type KnownAccounts,
 } from '../../state/accounts.js';
 import { lastActiveAt, statusHint } from '../../state/session-display.js';
-import { railPillsFit, type RailPrMark } from '../../state/rail-row.js';
+import { RAIL_PILLS_START, railPillsNext, type RailPrMark } from '../../state/rail-row.js';
 import { prsBeyondStage, stagePhrase, stageTone, type PrStageKind } from '../../../../core/pr/pr-stage.js';
 
 /**
@@ -93,28 +93,36 @@ export function PrStageChip({ session, prs = [] }: { session: SessionSummary; pr
  * The rail's PR marks (`railPrMarks`): each PR as its numbered pill (`#12`, in its stage's tone) when every one of
  * them fits and the row's text (`data-rail-fill`: its project, or its name on a one-line row) stays whole; else a
  * small dot per PR in the same colour (green can merge, red can't, purple merged, grey otherwise, a ring for a draft),
- * at most five, then `+N`. Never some pills and some dots. Measured on the row itself (`railPillsFit`): a hidden
- * copy of the pills gives their width, and the row's line is watched so a wider rail brings them back. A click on a
+ * at most five, then `+N`. Never some pills and some dots. Measured on the row itself (`railPillsNext`, which never
+ * flips back and forth on a sub-pixel difference): a hidden copy of the pills gives their width, and the row's line
+ * is watched so a wider rail brings them back. A click on a
  * mark opens its PR without selecting the row (the row itself is a button, so not a link); hovering says
  * `repo #number · stage`.
  */
 export function RailPrMarks({ marks, plain }: { marks: { shown: RailPrMark[]; more: RailPrMark[] }; plain?: boolean }) {
   const boxRef = useRef<HTMLSpanElement>(null);
   const measureRef = useRef<HTMLSpanElement>(null);
-  const [pills, setPills] = useState(false);
+  const [choice, setChoice] = useState(RAIL_PILLS_START);
+  const pills = choice.pills;
   const all = [...marks.shown, ...marks.more];
   const fit = useCallback(() => {
     const box = boxRef.current;
     const measure = measureRef.current;
     const line = box?.closest('.wd-dash-rail-line');
     const fill = line?.querySelector<HTMLElement>('[data-rail-fill]');
-    if (!box || !measure || !fill) return;
+    if (!box || !measure || !line || !fill) return;
     const range = document.createRange();
     // No layout (a test's DOM): dots.
     if (typeof range.getBoundingClientRect !== 'function') return;
     range.selectNodeContents(fill);
-    const slack = fill.clientWidth - range.getBoundingClientRect().width;
-    setPills(railPillsFit({ slack, current: box.getBoundingClientRect().width, pills: measure.getBoundingClientRect().width }));
+    const m = {
+      slack: fill.clientWidth - range.getBoundingClientRect().width,
+      current: box.getBoundingClientRect().width,
+      pills: measure.getBoundingClientRect().width,
+      line: line.getBoundingClientRect().width,
+    };
+    // railPillsNext gives back the same state when nothing changes, so this settles (no React #185).
+    setChoice((prev) => railPillsNext(prev, m));
   }, []);
   // Every render: what is beside the marks (a status, keep) changes with the row.
   useLayoutEffect(fit);

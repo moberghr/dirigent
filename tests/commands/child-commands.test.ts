@@ -22,7 +22,7 @@ const { coordinatorMessage, coordinatorSince, parentOf, reportMessage, setCoordi
   await import('../../src/core/sessions/session-children.js');
 const { coordinateCommand } = await import('../../src/commands/coordinate.js');
 const { childCommand } = await import('../../src/commands/child.js');
-const { reportCommand } = await import('../../src/commands/report.js');
+const { NO_COORDINATOR, reportCommand } = await import('../../src/commands/report.js');
 
 let home: string;
 let main: string;
@@ -92,6 +92,63 @@ describe('dirigent coordinate --adopt / --release', () => {
     expect(errors.join('\n')).toContain('drive each other');
     await run(coordinateCommand, { adopt: ['api', 'nope'] });
     expect(errors.join('\n')).toContain('No session api nope');
+  });
+});
+
+describe('dirigent coordinate --detach', () => {
+  const asAgent = (on: boolean) => vi.stubEnv('CLAUDECODE', on ? '1' : '');
+  afterEach(() => void vi.unstubAllEnvs());
+
+  it('the user, in the child’s folder: through dirigent web, which lets go and tells both agents', async () => {
+    asAgent(false);
+    setParent(kidId, bossId);
+    vi.spyOn(process, 'cwd').mockReturnValue(kid);
+    answer = () => ({ ok: true, body: { ok: true, parentId: bossId, told: { child: true, coordinator: true } } });
+    await run(coordinateCommand, { detach: true });
+    expect(calls).toEqual([{ method: 'POST', route: `/api/sessions/${encodeURIComponent(kidId)}/detach`, body: {} }]);
+    expect(out.join('\n')).toContain('can no longer send to it or finish it');
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('refused from an agent’s shell — the child’s own agent, or any but its coordinator — before anything is asked', async () => {
+    asAgent(true);
+    setParent(kidId, bossId);
+    vi.spyOn(process, 'cwd').mockReturnValue(kid);
+    await run(coordinateCommand, { detach: true });
+    expect(errors.join('\n')).toContain("is the user's to run: it was not done");
+    expect(errors.join('\n')).toContain('Move to top level');
+    expect(process.exitCode).toBe(1);
+    vi.spyOn(process, 'cwd').mockReturnValue(path.join(home, 'wt', 'api', 'feat-yours'));
+    await run(coordinateCommand, { target: 'api', branch: 'feat/kid', detach: true });
+    expect(calls).toEqual([]);
+    expect(parentOf(kidId)?.parentId).toBe(bossId);
+  });
+
+  it('its coordinator’s agent may let go of its own child (as --release does)', async () => {
+    asAgent(true);
+    setParent(kidId, bossId); // cwd: main, the coordinator
+    answer = () => ({ ok: true, body: { ok: true, parentId: bossId, told: { child: true, coordinator: false } } });
+    await run(coordinateCommand, { target: 'api', branch: 'feat/kid', detach: true });
+    expect(calls.map((c) => c.route)).toEqual([`/api/sessions/${encodeURIComponent(kidId)}/detach`]);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('no dirigent web: the link goes all the same, and it says nobody was told', async () => {
+    asAgent(false);
+    setParent(kidId, bossId);
+    vi.spyOn(process, 'cwd').mockReturnValue(kid);
+    answer = () => ({ ok: false, status: 0, error: 'dirigent web is not running' });
+    await run(coordinateCommand, { detach: true });
+    expect(parentOf(kidId)).toBeNull();
+    expect(out.join('\n')).toContain('neither agent was told');
+  });
+
+  it('a session nobody coordinates: says so, asks nothing', async () => {
+    asAgent(true);
+    await run(coordinateCommand, { detach: true });
+    expect(out.join('\n')).toContain('at the top level already');
+    expect(calls).toEqual([]);
+    expect(process.exitCode).toBe(0);
   });
 });
 
@@ -177,11 +234,13 @@ describe('dirigent report', () => {
     expect(process.exitCode).toBe(1);
   });
 
-  it('a session nobody started has no one to report to', async () => {
+  it('a session nobody coordinates (never started by one, or moved to the top level): nothing sent, report to the user', async () => {
     vi.spyOn(process, 'cwd').mockReturnValue(kid);
     expect(parentOf(kidId)).toBeNull();
     await run(reportCommand, { message: 'x' });
-    expect(errors.join('\n')).toContain('no one to report to');
+    expect(errors.join('\n')).toBe(NO_COORDINATOR);
+    expect(NO_COORDINATOR).toMatch(/^Nothing was sent.*moved to the top level.*Report to the user directly/);
     expect(calls).toEqual([]);
+    expect(process.exitCode).toBe(1);
   });
 });
