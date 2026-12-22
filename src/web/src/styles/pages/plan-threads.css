@@ -252,6 +252,12 @@
 .plan-threads-group-title {
   margin: var(--space-2) 0 var(--space-1);
 }
+/* What becomes of the To send group, under its title. */
+.plan-threads-group-note {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
 .plan-threads-rows {
   display: flex;
   flex-direction: column;

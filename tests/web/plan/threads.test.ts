@@ -9,6 +9,7 @@ import {
   resolvedLine,
   threadGroup,
   threadGroups,
+  threadSendMark,
   threadStartsOpen,
   threadState,
   unsentIn,
@@ -133,6 +134,46 @@ describe('the threads as the page shows them', () => {
     expect(threadState(sentDoubt)?.text).toBe('Sent to the agent');
     expect(threadState(keptBack)).toEqual({ text: 'Resolved — kept back from the agent', kind: 'kept' });
     expect(threadState(thread({ author: 'agent', sent: true }))).toBeNull();
+  });
+  it('threadSendMark: a row says it goes (amber) or went (grey), a dropped doubt kept back (dashed); nothing for an agent’s own', () => {
+    const goes = { tone: 'warn', title: 'Not sent yet — goes with Request changes' };
+    expect(threadSendMark(mine)).toEqual({ text: 'Not sent', ...goes });
+    expect(threadSendMark(doubt)).toEqual({ text: 'Not sent', ...goes });
+    // It went before: only your new reply goes.
+    expect(threadSendMark(myReply)).toEqual({ text: 'Reply not sent', ...goes });
+    const twoReplies = thread({
+      sent: true,
+      replies: [
+        agentReply,
+        { id: 'r2', author: 'user', body: 'a', at: AT, sent: false },
+        { id: 'r3', author: 'user', body: 'b', at: AT, sent: false },
+      ],
+    });
+    expect(threadSendMark(twoReplies)?.text).toBe('2 replies not sent');
+    // A doubt you resolved and then answered: the doubt stays back, your reply goes.
+    expect(threadSendMark({ ...keptBack, replies: [{ id: 'r4', author: 'user', body: 'c', at: AT, sent: false }] })?.text).toBe(
+      'Reply not sent',
+    );
+    expect(threadSendMark(sentMine)).toEqual({ text: 'Sent', tone: 'neutral', title: 'Sent to the agent' });
+    expect(threadSendMark(answered)).toEqual({ text: 'Sent', tone: 'neutral', title: 'Sent to the agent · it replied' });
+    expect([sentDoubt, done].map((t) => threadSendMark(t)?.text)).toEqual(['Sent', 'Sent']);
+    expect(threadSendMark(keptBack)).toEqual({
+      text: 'Kept back',
+      tone: 'neutral',
+      dashed: true,
+      title: 'Resolved — kept back from the agent',
+    });
+    expect(threadSendMark(thread({ author: 'agent', sent: true }))).toBeNull();
+  });
+  it('threadGroups: only To send says what becomes of it, and how to keep a doubt back while one of the critic’s is in it', () => {
+    const notes = threadGroups(all, 3).map((g) => [g.key, g.note]);
+    expect(notes).toEqual([
+      ['send', 'These go to the agent when you click Request changes. Resolve a doubt of the critic’s to keep it back.'],
+      ['waiting', undefined],
+      ['replied', undefined],
+      ['resolved', undefined],
+    ]);
+    expect(threadGroups([mine, myReply], 2)[0].note).toBe('These go to the agent when you click Request changes.');
   });
   it('authors, the folded line, an excerpt, the button’s label, the critic’s word', () => {
     expect([authorName('user'), authorName('agent'), authorName('critic')]).toEqual(['You', 'Agent', 'Critic']);
