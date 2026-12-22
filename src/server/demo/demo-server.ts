@@ -910,6 +910,10 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     broadcast({ event: 'comments-changed', data: { sessionId: id, id: comment.id } });
     return c.json({ how: 'typed', sentAt: new Date(scenario.clockMs()).toISOString() });
   });
+  // Nothing is ever held in the demo (message-threads.ts): its sessions' agents don't write to each other.
+  app.get('/api/message-holds', (c) => c.json({ holds: [], labels: {} }));
+  app.post('/api/message-holds/release', (c) => c.json({ done: 0, left: 0 }));
+  app.post('/api/message-holds/drop', (c) => c.json({ done: 0, left: 0 }));
   app.post('/api/sessions/:id/agent/start', (c) => (scenario.comments(c.req.param('id')) ? c.json({ how: 'running' }) : notFound(c)));
   app.post('/api/sessions/:id/agent/stop', (c) => (scenario.comments(c.req.param('id')) ? c.json({ how: 'stopped' }) : notFound(c)));
   // Nothing really runs in the demo: Stop on a background command finds none.

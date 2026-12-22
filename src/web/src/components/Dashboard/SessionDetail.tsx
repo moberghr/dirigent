@@ -48,6 +48,7 @@ import { PromptsMenu } from './PromptsMenu.js';
 import { DevChip, useDevState } from './DevChip.js';
 import { SetupChip, useSetupState } from './SetupChip.js';
 import { NeedsYouBar } from './NeedsYouBar.js';
+import { HeldMessagesStrip } from './HeldMessagesStrip.js';
 import { BranchesChip } from './BranchesChip.js';
 import { BranchesTab } from './BranchesTab.js';
 import { branchesChip } from '../../state/branches.js';
@@ -674,6 +675,7 @@ function SessionHeader({
       <CatchUpPanel catchUp={catchUp} />
       {notesOpen && <SessionNotes session={session} onClose={() => setNotesOpen(false)} />}
       {processesOpen && <SessionProcesses session={session} onClose={() => setProcessesOpen(false)} />}
+      {!archived && (session.heldMessages ?? 0) > 0 && <HeldMessagesStrip key={session.id} sessionId={session.id} />}
       {needs && (
         <NeedsYouBar
           text={needs}

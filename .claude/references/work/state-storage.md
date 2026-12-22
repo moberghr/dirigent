@@ -9,6 +9,8 @@ First open (`PRAGMA user_version` 0) creates the schema and imports the pre-SQLi
 
 **`session_parents`** and **`session_coordinators`** (schema v15): which session started which (`dirigent child spawn`), and the coordinators' grant (`dirigent coordinate --on`, the dialog's Coordinate: `{since}`; taken back: `{off}`, which beats the `coordinateOwnCheckout` setting) (`core/sessions/session-children.ts`); per session, deleted in `purgeSessionRows`, exported with the other per-session tables.
 
+**`message_threads`** (schema v18): what two sessions' agents sent each other lately and the messages held for you, one row per pair (`a`, `b` with `a < b`; `{count, lastAt, last, held}`) (`core/sessions/message-threads.ts`, every read-then-write in one `tx()`); deleted in `purgeSessionRows` when either session goes; § not exported and not in `dirigent state`'s counts on purpose (`db-export.ts`): a held message means nothing on another computer, and it is an agent's text. A row off its shape is read as no thread. See driving-a-session-from-outside-its-terminal.md.
+
 **`script_runs`** (schema v17): a session's setup-script run, one row (`running` → `done` | `failed`, the pid and its executable, per-repo exit codes, the agent start waiting on it) (`core/worktree/repo-scripts.ts`); deleted in `purgeSessionRows`, exported with the other per-session tables. The logs are files, `~/.work/scripts/<id>-setup.log` and `<id>-archive.log` (in `sessionStatePaths`, removed with the session). See `repo-scripts.md`.
 
 **`session_reviews`** (schema v14): a session's own review, the last one prepared, with the notes sent and dismissed (`core/review/local-review-store.ts`); per session, deleted in `purgeSessionRows`, exported with the other per-session tables.

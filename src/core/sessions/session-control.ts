@@ -3,6 +3,7 @@ import type { PermissionRequest, QuestionAnswer, SendHow, SessionQuestion } from
 import { stillUnsafeMessage, type LegacyUnsafe } from './legacy-unsafe.js';
 import type { NoteOutcome } from '../comments/note-delivery.js';
 import type { HeldWhy } from '../api-types.js';
+import { LOOP_AFTER, MAX_HELD, type GateAnswer } from './message-threads.js';
 
 /**
  * Driving a session from outside its terminal — another Claude, a script,
@@ -34,6 +35,13 @@ export interface SendDeps {
   archived: (id: string) => { target: string; branch: string } | null;
   /** Its agent still runs as started `--unsafe` before the retirement (legacy-unsafe.ts). REMOVE IN THE NEXT RELEASE. */
   stillUnsafe?: (id: string) => LegacyUnsafe | null;
+  /**
+   * A message from another session's agent, before it is queued (message-threads.ts `threadGate`): let through, held
+   * for the user, refused (too many held), or a repeat of the last. Absent: nothing is counted.
+   */
+  gate?: (from: string, to: string, body: string, now: Date) => GateAnswer;
+  /** How a message the gate let through was delivered (what a repeat of it is answered with). */
+  delivered?: (from: string, to: string, body: string, how: SendHow) => void;
 }
 
 /**
@@ -47,7 +55,16 @@ export function archivedRefusal(s: { target: string; branch: string }): string {
 
 export type SendResult = { ok: true; how: SendHow; held?: HeldWhy; sentAt: string } | { ok: false; status: 400 | 409 | 502; error: string };
 
-export async function sendToSession(id: string, text: string, deps: SendDeps, opts: { now?: () => Date } = {}): Promise<SendResult> {
+/**
+ * `opts.from`: the session whose agent sends it (`dirigent send / child send / report` state it). Such a message goes
+ * through the gate first; one with no sender — yours — is never counted.
+ */
+export async function sendToSession(
+  id: string,
+  text: string,
+  deps: SendDeps,
+  opts: { now?: () => Date; from?: string } = {},
+): Promise<SendResult> {
   const body = text.trim();
   if (!body) return { ok: false, status: 400, error: 'the message is empty' };
   if (body.length > MAX_SEND_CHARS) return { ok: false, status: 400, error: `the message is over ${MAX_SEND_CHARS} characters` };
@@ -56,7 +73,27 @@ export async function sendToSession(id: string, text: string, deps: SendDeps, op
   // It would act on this unreviewed, and it may have come from another agent (legacy-unsafe.ts; remove next release).
   const unsafe = deps.stillUnsafe?.(id);
   if (unsafe) return { ok: false, status: 409, error: stillUnsafeMessage(unsafe) };
-  const sentAt = (opts.now?.() ?? new Date()).toISOString();
+  const now = opts.now?.() ?? new Date();
+  const sentAt = now.toISOString();
+  const from = opts.from && opts.from !== id ? opts.from : undefined;
+  if (from && deps.gate) {
+    const gate = deps.gate(from, id, body, now);
+    if (gate.kind === 'held') return { ok: true, how: 'loop-held', sentAt };
+    // Answered as the first was: the sender must not take it for a refusal and send it a third time.
+    if (gate.kind === 'duplicate') return { ok: true, how: gate.how, sentAt };
+    if (gate.kind === 'full')
+      return {
+        ok: false,
+        status: 409,
+        error: `not sent: ${MAX_HELD} messages between these two sessions are already held for the user, who releases or drops them in Dirigent. Do not send it again; tell the user`,
+      };
+  }
+  const result = await queue(id, body, deps, sentAt);
+  if (from && result.ok) deps.delivered?.(from, id, body, result.how);
+  return result;
+}
+
+async function queue(id: string, body: string, deps: SendDeps, sentAt: string): Promise<SendResult> {
   // What the comment route did, as it decided it — not a second look at the state.
   const delivered = await deps.post(id, body);
   if (delivered.delivery === 'held') return { ok: true, how: 'held', held: delivered.held, sentAt };
@@ -67,6 +104,9 @@ export async function sendToSession(id: string, text: string, deps: SendDeps, op
     return { ok: false, status: 502, error: 'queued, but its Claude could not be started: it gets it when you open the session' };
   return { ok: true, how: 'started', sentAt };
 }
+
+/** What a sender is told when its message is held (`loop-held`): plainly, and not to send it again. */
+export const LOOP_HELD_TEXT = `held, NOT delivered: ${LOOP_AFTER} messages went between these two sessions with no file changed in either, so this one waits for the user, who releases or drops it in Dirigent. Do not send it again; carry on with your own work or stop`;
 
 /** Why a message to an idle agent waits (`HeldWhy`), after "queued: ". */
 export const HELD_TEXT: Record<HeldWhy, string> = {
@@ -90,6 +130,8 @@ export function sendHowText(how: SendHow, held?: HeldWhy): string {
       return 'queued: its Claude runs in a terminal outside Dirigent, and gets this on its next turn there';
     case 'started':
       return 'sent: its Claude was started (resuming its conversation) with this as the first message';
+    case 'loop-held':
+      return LOOP_HELD_TEXT;
   }
 }
 

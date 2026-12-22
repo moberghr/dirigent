@@ -90,6 +90,56 @@ describe('sendToSession', () => {
     expect(sendHowText('started')).toContain('started');
     expect(sendHowText('outside')).toContain('outside Dirigent');
     expect(sendHowText('next-turn')).toContain('when the turn ends');
+    expect(sendHowText('loop-held')).toMatch(/NOT delivered.*Do not send it again/);
+  });
+
+  describe("from another session's agent (message-threads.ts)", () => {
+    it('yours (no sender), or one "from" the session itself, never reaches the gate', async () => {
+      const gate = vi.fn(() => ({ kind: 'held' as const }));
+      expect(await sendToSession('s1', 'go', deps({ gate }, 'typed'), { now: NOW })).toMatchObject({ ok: true, how: 'typed' });
+      expect(await sendToSession('s1', 'go', deps({ gate }, 'typed'), { now: NOW, from: 's1' })).toMatchObject({ ok: true, how: 'typed' });
+      expect(gate).not.toHaveBeenCalled();
+    });
+
+    it('let through: sent as ever, and how it went is noted for a repeat', async () => {
+      const gate = vi.fn(() => ({ kind: 'deliver' as const }));
+      const delivered = vi.fn();
+      const d = deps({ gate, delivered }, 'typed');
+      expect(await sendToSession('s1', ' go ', d, { now: NOW, from: 's2' })).toMatchObject({ ok: true, how: 'typed' });
+      expect(gate).toHaveBeenCalledWith('s2', 's1', 'go', NOW());
+      expect(delivered).toHaveBeenCalledWith('s2', 's1', 'go', 'typed');
+      expect(d.posted).toEqual(['go']);
+    });
+
+    it('held: says so, posts nothing, starts nothing', async () => {
+      const d = deps({ gate: () => ({ kind: 'held' }) });
+      expect(await sendToSession('s1', 'go', d, { now: NOW, from: 's2' })).toEqual({
+        ok: true,
+        how: 'loop-held',
+        sentAt: NOW().toISOString(),
+      });
+      expect(d.posted).toEqual([]);
+      expect(d.start).not.toHaveBeenCalled();
+    });
+
+    it('a repeat is answered as the first was, and not sent again; too many held is a refusal (409)', async () => {
+      const d = deps({ gate: () => ({ kind: 'duplicate', how: 'started' }) });
+      expect(await sendToSession('s1', 'go', d, { now: NOW, from: 's2' })).toMatchObject({ ok: true, how: 'started' });
+      const full = deps({ gate: () => ({ kind: 'full' }) });
+      expect(await sendToSession('s1', 'go', full, { now: NOW, from: 's2' })).toMatchObject({
+        ok: false,
+        status: 409,
+        error: expect.stringContaining('Do not send it again'),
+      });
+      expect([...d.posted, ...full.posted]).toEqual([]);
+    });
+
+    it('an archived session refuses before anything is counted', async () => {
+      const gate = vi.fn(() => ({ kind: 'deliver' as const }));
+      const d = deps({ gate, archived: () => ({ target: 'api', branch: 'x' }) });
+      expect(await sendToSession('s1', 'go', d, { now: NOW, from: 's2' })).toMatchObject({ ok: false, status: 409 });
+      expect(gate).not.toHaveBeenCalled();
+    });
   });
 });
 

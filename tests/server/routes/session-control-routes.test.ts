@@ -17,6 +17,9 @@ import { saveHistory, type WorktreeSession } from '../../../src/core/sessions/hi
 import { sessionIdFor } from '../../../src/core/sessions/session-id.js';
 import { dbPtySessions } from '../../../src/core/pty/pty-sessions-file.js';
 import { stillUnsafeMessage } from '../../../src/core/sessions/legacy-unsafe.js';
+import { LOOP_AFTER } from '../../../src/core/sessions/message-threads.js';
+import { purgeSessionRows, withDb } from '../../../src/core/platform/db.js';
+import type { MessageHoldsWire } from '../../../src/core/api-types.js';
 
 /** POST …/send, …/agent/start, …/agent/stop and GET …/screen, with the PTY host and comment route faked. */
 
@@ -202,5 +205,108 @@ describe('POST /api/sessions/:id/background/stop', () => {
     const { a } = app({ stopBackground });
     expect((await a.request(`/api/sessions/${id}/background/stop`)).status).toBe(404);
     expect(stopBackground).not.toHaveBeenCalled();
+  });
+});
+
+describe("messages between two sessions' agents (message-threads.ts)", () => {
+  const other: WorktreeSession = { ...s, branch: 'feat/y', paths: ['/wt/y'] };
+  const otherId = sessionIdFor(other);
+  const clear = () => withDb((d) => [id, otherId].forEach((x) => purgeSessionRows(d, x)));
+  /** `n` messages back and forth through the route, each a new text. How each went. */
+  async function volley(a: Hono, n: number, from = 0) {
+    const hows: string[] = [];
+    for (let i = from; i < from + n; i++) {
+      const [to, sender] = i % 2 ? [id, otherId] : [otherId, id];
+      const res = await post(a, `/api/sessions/${to}/send`, { text: `message ${i}`, from: sender });
+      hows.push(res.ok ? ((await res.json()) as { how: string }).how : String(res.status));
+    }
+    return hows;
+  }
+
+  it(`holds the one after ${LOOP_AFTER}: said so, nothing queued, both rows and the strip told, one notification`, async () => {
+    saveHistory([s, other]);
+    clear();
+    const notify = vi.fn();
+    const events: string[] = [];
+    const deps = {
+      post: vi.fn(async () => ({ delivery: 'typed' as const })),
+      hostRuns: () => true,
+      archived: () => null,
+      state: () => 'idle' as const,
+    };
+    const a = new Hono();
+    mountSessionControlRoutes(a, { broadcast: (e) => events.push(e), deps, notify });
+    expect(await volley(a, LOOP_AFTER + 2)).toEqual([...Array<string>(LOOP_AFTER).fill('typed'), 'loop-held', 'loop-held']);
+    expect(deps.post).toHaveBeenCalledTimes(LOOP_AFTER);
+    expect(events).toContain('message-holds-changed');
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0][0]).toMatchObject({ kind: 'held' });
+
+    const holds = (await (await a.request('/api/message-holds')).json()) as MessageHoldsWire;
+    expect(holds.holds).toHaveLength(1);
+    expect(holds.holds[0].messages.map((m) => m.text)).toEqual([`message ${LOOP_AFTER}`, `message ${LOOP_AFTER + 1}`]);
+    expect(holds.labels).toEqual({ [id]: 'feat/x', [otherId]: 'feat/y' });
+  });
+
+  it('yours (no sender), an unknown sender, or the session itself as sender is never counted', async () => {
+    saveHistory([s, other]);
+    clear();
+    const { a, deps } = app({ hostRuns: () => true, post: vi.fn(async () => ({ delivery: 'typed' as const })) });
+    for (let i = 0; i < LOOP_AFTER + 3; i++) {
+      const body = [{}, { from: 'nobody' }, { from: otherId }][i % 3];
+      expect((await post(a, `/api/sessions/${otherId}/send`, { text: `m${i}`, ...body })).status).toBe(200);
+    }
+    expect(deps.post).toHaveBeenCalledTimes(LOOP_AFTER + 3);
+    expect(((await (await a.request('/api/message-holds')).json()) as MessageHoldsWire).holds).toEqual([]);
+  });
+
+  it('release hands them over in order as yours, and the pair goes on; what cannot be sent stays held', async () => {
+    saveHistory([s, other]);
+    clear();
+    const sent: Array<[string, string]> = [];
+    let failing = false;
+    const { a, events } = app({
+      hostRuns: () => true,
+      post: vi.fn(async (to: string, body: string) => {
+        if (failing && body.endsWith(String(LOOP_AFTER + 1))) throw new Error('host away');
+        sent.push([to, body]);
+        return { delivery: 'typed' as const };
+      }),
+    });
+    await volley(a, LOOP_AFTER + 2);
+    sent.length = 0;
+    failing = true;
+    const half = await post(a, '/api/message-holds/release', { a: otherId, b: id });
+    expect(await half.json()).toEqual({ done: 1, left: 1, error: 'host away' });
+    expect(sent).toEqual([[id, `message ${LOOP_AFTER}`]]);
+    failing = false;
+    expect(await (await post(a, '/api/message-holds/release', { a: id, b: otherId })).json()).toEqual({ done: 1, left: 0 });
+    expect(sent[1]).toEqual([otherId, `message ${LOOP_AFTER + 1}`]);
+    expect(events.filter((e) => e === 'message-holds-changed').length).toBeGreaterThanOrEqual(3);
+    // The count started again.
+    expect(await volley(a, 1, LOOP_AFTER + 2)).toEqual(['typed']);
+  });
+
+  it('drop forgets them and the next is held again; a pair is two different ids (400)', async () => {
+    saveHistory([s, other]);
+    clear();
+    const { a, deps } = app({ hostRuns: () => true, post: vi.fn(async () => ({ delivery: 'typed' as const })) });
+    await volley(a, LOOP_AFTER + 2);
+    expect(await (await post(a, '/api/message-holds/drop', { a: id, b: otherId })).json()).toEqual({ done: 2, left: 0 });
+    expect(deps.post).toHaveBeenCalledTimes(LOOP_AFTER);
+    expect(await volley(a, 1, LOOP_AFTER + 2)).toEqual(['loop-held']);
+    expect((await post(a, '/api/message-holds/release', { a: id })).status).toBe(400);
+    expect((await post(a, '/api/message-holds/drop', { a: id, b: id })).status).toBe(400);
+  });
+
+  it('release and drop are POSTs, and the list changes nothing', async () => {
+    saveHistory([s, other]);
+    clear();
+    const { a } = app({ hostRuns: () => true, post: vi.fn(async () => ({ delivery: 'typed' as const })) });
+    await volley(a, LOOP_AFTER + 1);
+    expect((await a.request('/api/message-holds/release')).status).toBe(404);
+    expect((await a.request('/api/message-holds/drop')).status).toBe(404);
+    await a.request('/api/message-holds');
+    expect(((await (await a.request('/api/message-holds')).json()) as MessageHoldsWire).holds[0].messages).toHaveLength(1);
   });
 });

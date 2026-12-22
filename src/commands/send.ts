@@ -48,6 +48,8 @@ export const sendCommand: CommandModule = {
     const me = findSessionForCwd(process.cwd(), loadHistory());
     const r = await callWorkWeb<SendWire>('POST', `/api/sessions/${id}/send`, {
       text: asCoordinatorSend(me ? { id: sessionIdFor(me), label: me.title?.trim() || `${me.target} · ${me.branch}` } : null, id, text),
+      // Sent from inside a session: counted, and held when the two only write to each other (message-threads.ts).
+      ...(me && sessionIdFor(me) !== id ? { from: sessionIdFor(me) } : {}),
     });
     if (!r.ok) {
       console.error(chalk.red(r.error));
@@ -55,7 +57,8 @@ export const sendCommand: CommandModule = {
       return;
     }
     console.error(chalk.gray(`${s.target} · ${s.branch}: ${sendHowText(r.body.how, r.body.held)}`));
-    if (!argv.wait) return;
+    // Held: it was not delivered, so no turn starts — waiting for one would only run out the timeout.
+    if (!argv.wait || r.body.how === 'loop-held') return;
 
     console.error(chalk.gray('Waiting for its turn to end…'));
     const done = await waitForTurn(id, cliWaitDeps, { after: r.body.sentAt, timeoutMs: timeoutMs! });
