@@ -582,3 +582,134 @@ describe('ScreenMirror in-band status (stream-status.ts): what the parser hands 
     expect(m.streamSignal()).toBeNull();
   });
 });
+
+describe('ScreenMirror.rebuild: after a parse that threw', () => {
+  /** CSI z made to throw, as an xterm bug would: the throw leaves xterm's write queue standing. */
+  const THROWS = `${CSI}z`;
+  function throwing(m: ScreenMirror): void {
+    m.terminal.parser.registerCsiHandler({ final: 'z' }, () => {
+      throw new Error('made-up parse error');
+    });
+  }
+  /** Runs `fn` with the process's uncaught-exception handlers replaced by one that collects (the runner's would fail the test). */
+  async function catching(fn: (caught: unknown[]) => Promise<void>): Promise<void> {
+    const before = process.listeners('uncaughtException');
+    process.removeAllListeners('uncaughtException');
+    const caught: unknown[] = [];
+    process.on('uncaughtException', (err) => void caught.push(err));
+    try {
+      await fn(caught);
+    } finally {
+      process.removeAllListeners('uncaughtException');
+      for (const l of before) process.on('uncaughtException', l);
+    }
+  }
+  const until = async (cond: () => boolean) => {
+    for (let i = 0; i < 200 && !cond(); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(cond()).toBe(true);
+  };
+
+  it('a parse that throws leaves the mirror stuck, with what was queued behind it never parsed', async () => {
+    await catching(async (caught) => {
+      const m = mirror(20, 5);
+      throwing(m);
+      expect(m.stuck()).toBe(false);
+      m.write(`before${THROWS}`);
+      m.write('after');
+      await until(() => caught.length === 1);
+      expect(m.stuck()).toBe(true);
+      expect(String((caught[0] as Error).stack)).toMatch(/xterm/);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(m.screenText()).not.toContain('after');
+    });
+  });
+
+  it('rebuilt, it keeps the screen it had, parses what was queued behind and new output, at the same grid', async () => {
+    await catching(async (caught) => {
+      const m = mirror(20, 5);
+      await write(m, `one\r\n${CSI}?25l${CSI}?1006h${ESC}]2;my title\x07`);
+      throwing(m);
+      let done = 0;
+      m.write(`two${THROWS}`, () => done++);
+      m.write('three', () => done++);
+      // Asked behind the piece that throws: on the stuck terminal neither would ever be answered.
+      const waiting = m.snapshotSettled();
+      const settled = m.settled();
+      m.resize(30, 6);
+      await until(() => caught.length === 1);
+      const stuckTerminal = m.terminal;
+
+      m.rebuild();
+      expect(m.stuck()).toBe(false);
+      expect(m.terminal).not.toBe(stuckTerminal);
+      await write(m, ' four');
+      await settled;
+      // 'two' was parsed before the throw; the piece that threw is not parsed again.
+      expect(m.screenText().split('\n').slice(0, 2)).toEqual(['one', 'twothree four']);
+      expect(done).toBe(2);
+      expect([m.terminal.cols, m.terminal.rows]).toEqual([30, 6]);
+      expect(m.state()).toMatchObject({ cursorHidden: true, title: 'my title', mouseEncoding: [{ mode: 1006, on: true }] });
+      expect(await waiting).toContain('twothree');
+      // And a fresh terminal written its snapshot shows the same.
+      const view = browserLike(30, 6);
+      await write(view, m.snapshot()!);
+      expect(view.buffer.active.getLine(1)?.translateToString(true)).toBe('twothree four');
+    });
+  });
+
+  it('the refill is never answered, and queries after it are', async () => {
+    await catching(async (caught) => {
+      const m = mirror(20, 5);
+      const sent: string[] = [];
+      let answer = true;
+      m.answerQueries({ now: () => answer, send: (r) => sent.push(r), colors: new TerminalColors() });
+      throwing(m);
+      m.write(`x${THROWS}`);
+      await until(() => caught.length === 1);
+      sent.length = 0;
+      m.rebuild();
+      await m.settled();
+      expect(sent).toEqual([]);
+      await write(m, `${CSI}6n`);
+      expect(sent).toEqual([`${CSI}1;2R`]);
+      answer = false;
+      await write(m, `${CSI}6n`);
+      expect(sent).toHaveLength(1);
+    });
+  });
+
+  it('rebuilt blank, nothing of the old screen is carried over but the title, and it still parses', async () => {
+    await catching(async (caught) => {
+      const m = mirror(20, 5);
+      await write(m, `old screen${ESC}]2;kept\x07${CSI}?25l`);
+      throwing(m);
+      m.write(THROWS);
+      m.write('new');
+      await until(() => caught.length === 1);
+      m.rebuild(true);
+      await m.settled();
+      expect(m.screenText().split('\n')[0]).toBe('new');
+      expect(m.state()).toMatchObject({ title: 'kept', cursorHidden: false });
+    });
+  });
+
+  it('a disposed mirror is not stuck and a rebuild of it does nothing', () => {
+    const m = new ScreenMirror(10, 3);
+    const t = m.terminal;
+    m.dispose();
+    m.rebuild();
+    expect(m.stuck()).toBe(false);
+    expect(m.terminal).toBe(t);
+  });
+
+  it('a caller callback that throws does not stop the queue', async () => {
+    const m = mirror(20, 5);
+    swallowed.length = 0;
+    m.write('a', () => {
+      throw new Error('caller');
+    });
+    await write(m, 'b');
+    expect(m.screenText().split('\n')[0]).toBe('ab');
+    expect(swallowed).toContain('screen copy: a write callback');
+  });
+});

@@ -56,6 +56,28 @@ Measured on a developer laptop, 200 columns × 50 rows of coloured agent output 
 
 **The last snapshot is kept until the screen changes.** `ScreenMirror.snapshot()` keeps the text it last made (one with the scrollback, one of the screen only) and hands it out again until a write or a resize: attaching again to a session that printed nothing since — a reload, switching back to it — skips the `serialize()` above. It is kept and used only with nothing queued, because xterm parses a long write in slices and a snapshot between two of them is of a screen still changing. Cost: the frame's text held per session that was attached to, until its next output. Measured with the terminal bench (`--only flood,open`, 2000 lines of history, headed Chromium at 120 Hz): the socket's first frame arrives 14–17 ms after it opens where it took 25–31 ms; switching back to the session draws in ~15.5 ms where it took ~21 ms, and a reload's first draw is at ~143 ms where it was ~157 ms. A session that is printing gains nothing: every write drops what was kept.
 
+## A parse that throws
+
+The host's screen copy is an `@xterm/headless` terminal, and xterm parses a write later, in a timer (`WriteBuffer._innerWrite`, read in 6.0.0). A throw in its parser, or in one of the hooks the mirror hangs on it, is therefore an uncaught exception of the host process: no `try`/`catch` around `ScreenMirror.write` sees it. `src/bin.ts` ended the process on it, and every agent with it. And xterm never picks that terminal's queue up again: every later write, and every snapshot waiting behind them, would wait for ever. None was ever seen; the idea of guarding against one is novadeck's (it patches xterm; none of its code is used, and a patch would not reach an installed package, since tsup keeps `@xterm/headless` external).
+
+Now `handleFatalError` asks `surviveParseThrow(err)` (`core/pty/parse-guard.ts`, which imports nothing of xterm: every `dirigent` start loads it) before it logs FATAL and exits:
+
+- **Survived only when** the error's stack is inside xterm (the package's path, or `webpack://xterm/` with source maps on) **and** a mirror's parse stands unfinished (`ScreenMirror.stuck()`). The mirror knows: it keeps its own list of what is queued (`ops`), and an empty write before each piece sets `parsing`, which that piece's own callback clears. Any other error, or no stuck mirror, is fatal as before.
+- **The stuck mirror gets a fresh terminal** (`ScreenMirror.rebuild`): the same grid, addons, parser hooks and answers. It is written a snapshot of the screen the old one had come to (its buffers are whole; only its queue is dead), then what was queued behind the piece that threw, resizes in their order. The piece that threw is dropped. Snapshots and `settled()` calls that were waiting are answered by the new terminal.
+- **A second throw from the same mirror within 10 s** (`BLANK_WITHIN_MS`) means what was carried over is what throws: it starts blank (the title kept) and fills as the agent repaints.
+- **A third within a minute** (`FATAL_WITHIN_MS`) is fatal as before, as is a rebuild that itself fails.
+- One line in `~/.work/debug.log` each time (`screen copy: a parse threw, rebuilt` and the error's message), with no terminal output in it.
+
+§ The refill is never answered: it is queued with `answer: false`, whatever `answers.now()` says, and a snapshot holds no query anyway. Replaying old output with answering on would type stale DA / DSR / colour replies into the agent.
+
+§ Nothing the mirror runs inside xterm's write queue may throw (`applyResize`, a caller's `done`: each is caught and logged): a throw there stops the queue exactly as a parse does, but with `parsing` already cleared, so the guard would not know which mirror to rebuild.
+
+§ `ScreenMirror.terminal` is a getter over the terminal of now. Never keep it across a turn of the event loop.
+
+Not taken: refilling from the pacer's `OutputTail` (the last 256 KB of raw output). The tail already holds the piece that threw (the pacer takes each piece in as it is written to the mirror), so a refill from it would throw again every time; and it is the pacer's, not the mirror's. The snapshot costs nothing while nothing throws and keeps the whole scrollback.
+
+Left open: the slice between the empty write and its piece (xterm stops a parse run after 12 ms) can leave a healthy mirror looking stuck at the moment another one throws; it is then rebuilt too and loses one piece of output. Only the host is guarded: the browser's own xterm throwing on the same bytes is the page's (`web-ui.md`, "When the page fails"). A real parse throw was never reproduced; the tests make one with a parser hook that throws (`tests/core/pty/screen-mirror.test.ts`, `parse-guard.test.ts`, and in a real process `tests/functional/parse-throw.test.ts`).
+
 ## `dirigent attach` letting go
 
 When `dirigent attach` stops showing a session (Ctrl+], the agent ended, the host went away), it writes `TERMINAL_RESET` (`core/pty/terminal-reset.ts`) to your terminal. Without it, the agent's modes stayed on in the shell you returned to. The mouse sent escape codes on every click, a paste arrived wrapped in `200~` / `201~`, the keys stayed in kitty's CSI-u encoding (Superset fixes the same "keys stuck after a killed agent"), the cursor stayed hidden, or the alternate screen stayed up. The sequence is fixed rather than tracked: the client doesn't parse what it shows, and each part is harmless when the mode is already off (tested).
