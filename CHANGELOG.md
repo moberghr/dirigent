@@ -6,6 +6,7 @@ Notable changes per release. Releases up to 1.16.0 are described in the
 ## Unreleased
 
 - **Dirigent's skills and the Moberg toolkit no longer load in every Claude on your machine.** Installing Dirigent put its own plugin and `mtk` into your Claude Code setup, so their skills and hooks showed up in every Claude you started, not only in Dirigent's sessions. Now both load only in the sessions Dirigent starts. Dirigent's own skills come with each session and are no longer installed. `mtk` stays installed and up to date but is turned off outside Dirigent; Dirigent turns it off for you once, the first time it runs after this update. If you want `mtk` in every Claude, `claude plugin enable mtk@moberg-plugins` turns it back on and Dirigent leaves it that way. Dirigent's own plugin from an earlier version is not removed by itself: run `dirigent install-skills --session-only` to see what is installed and remove it. **Restart Dirigent and its terminal host once after updating** (`dirigent pty-host --restart`; your sessions carry on): until then a copy that is still running can install the old plugin again, and new sessions can start without `mtk`.
+- **The Plan tab's Comments list says which comments go to the agent.** Each row has a badge: **Not sent** or **Reply not sent** (goes with Request changes), **Sent**, or **Kept back** (a critic's doubt you resolved). Under **To send** the list says when they go, and how to keep a critic's doubt back.
 
 ## 3.0.6 — 2026-12-21
 
