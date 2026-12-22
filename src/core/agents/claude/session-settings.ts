@@ -7,6 +7,8 @@ import { workCommand, type WorkInvocationDeps } from '../../platform/work-comman
 import type { AiToolSpec } from '../../platform/ai-launcher.js';
 import { SESSION_HOOKS } from '../session-hooks.js';
 import { CLAUDE_EVENT } from './hooks.js';
+import { isSessionPluginPath } from './session-plugin.js';
+import { pluginSpecs } from './skills.js';
 
 /**
  * work's hooks and status line for the Claudes work starts, and only those: a settings file of work's own
@@ -29,7 +31,11 @@ export const SESSION_ALLOW: readonly string[] = ['work', 'dirigent'].flatMap((cl
 export const sessionSettingsPath = (): string => path.join(getConfigDir(), SESSION_SETTINGS_NAME);
 
 /** The settings themselves. `statusLine: false` (config `usage.statusLine: false`): the user's own line, untouched. */
-export function claudeSessionSettings(o: { statusLine: boolean; invocation?: WorkInvocationDeps }): Record<string, unknown> {
+export function claudeSessionSettings(o: {
+  statusLine: boolean;
+  invocation?: WorkInvocationDeps;
+  plugins?: readonly string[];
+}): Record<string, unknown> {
   const hooks: Record<string, unknown[]> = {};
   for (const h of SESSION_HOOKS) {
     (hooks[CLAUDE_EVENT[h.edge]] ??= []).push({
@@ -70,6 +76,10 @@ export function claudeSessionSettings(o: { statusLine: boolean; invocation?: Wor
     // `work report` reaches only the session that started this one. Everything else that drives another session
     // (`work send / stop / answer`) keeps asking.
     permissions: { allow: [...SESSION_ALLOW] },
+    // The plugins shipped with Dirigent (setting `claudePlugins`, mtk by default) are installed but OFF user-wide
+    // (skills.ts): on for the Claudes Dirigent starts, here. Measured on Claude Code 2.1.352: a `--settings` file turns
+    // on a plugin the user's settings have off, and naming one that isn't installed is silent.
+    ...(o.plugins?.length ? { enabledPlugins: Object.fromEntries(o.plugins.map((p) => [p, true])) } : {}),
     ...(o.statusLine ? { statusLine: { type: 'command', command: workCommand(['hook', 'statusline'], o.invocation) } } : {}),
   };
 }
@@ -80,7 +90,8 @@ export function writeSessionSettings(o: { statusLine?: boolean; invocation?: Wor
   const config = loadConfig();
   // work's own line, when chosen, needs the hook even with the limits' reading turned off.
   const statusLine = o.statusLine ?? (config?.usage?.statusLine !== false || config?.claudeStatusLine === 'work');
-  const text = JSON.stringify(claudeSessionSettings({ statusLine, invocation: o.invocation }), null, 2) + '\n';
+  const text =
+    JSON.stringify(claudeSessionSettings({ statusLine, invocation: o.invocation, plugins: pluginSpecs(config) }), null, 2) + '\n';
   let now: string | null = null;
   try {
     now = fs.readFileSync(file, 'utf-8');
@@ -119,4 +130,22 @@ export function withSessionSettings(tool: AiToolSpec, file: string = sessionSett
     rest.push(tool.baseArgs[i]!);
   }
   return { ...tool, baseArgs: ['--settings', file, ...rest] };
+}
+
+/**
+ * The same tool with Dirigent's plugin for this process (session-plugin.ts): `--plugin-dir <dir>` FIRST, once, so an
+ * option always follows its value — a Claude Code before 2.1.76 took several paths there, and a first prompt right
+ * after it would be read as one. An older one of Dirigent's (a stored spec, another home) goes; `dir` null only takes
+ * it out. A `--plugin-dir` of the user's own stays where it is.
+ */
+export function withSessionPlugin(tool: AiToolSpec, dir: string | null): AiToolSpec {
+  const rest: string[] = [];
+  for (let i = 0; i < tool.baseArgs.length; i++) {
+    if (tool.baseArgs[i] === '--plugin-dir' && isSessionPluginPath(tool.baseArgs[i + 1])) {
+      i++;
+      continue;
+    }
+    rest.push(tool.baseArgs[i]!);
+  }
+  return { ...tool, baseArgs: dir ? ['--plugin-dir', dir, ...rest] : rest };
 }

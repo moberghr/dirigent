@@ -53,7 +53,12 @@ beforeEach(() => {
   process.exitCode = undefined;
   spawnSync.mockReset();
   // `claude …` answers OK (the skills install after an add runs `claude --version`, `plugin …`).
-  spawnSync.mockReturnValue({ status: 0, stdout: 'moberg-plugins', stderr: '' });
+  // `plugin list --json`: nothing installed yet. Anything else (the marketplaces, a login) just works.
+  spawnSync.mockImplementation((_cmd: string, args: string[] = []) => ({
+    status: 0,
+    stdout: args[1] === 'list' ? '[]' : 'moberg-plugins',
+    stderr: '',
+  }));
   callWeb.mockReset();
   hostPtys.list = [];
   saveConfig({ worktreesRoot: path.join(home, 'wt'), repos: {}, groups: {}, copyFiles: [] });
@@ -81,24 +86,24 @@ describe('dirigent account', () => {
     expect(text()).toContain('/login');
   });
 
-  it('after the login, installs work’s skills (the Claude plugin) into the new account’s folder', async () => {
+  it('after the login, installs the plugins shipped with Dirigent (mtk) into the new account’s folder', async () => {
     await run({ action: 'add', name: 'work' });
     const dir = path.join(home, '.claude-work');
     const calls = spawnSync.mock.calls as Array<[string, string[], { stdio?: string; env?: Record<string, string> }]>;
     expect(calls[0][2].stdio).toBe('inherit'); // the login first
     const rest = calls.slice(1);
-    expect(rest.map((c) => c[1].join(' '))).toContain('plugin install dirigent@moberg-plugins --scope user');
+    expect(rest.map((c) => c[1].join(' '))).toContain('plugin install mtk@moberg-plugins --scope user');
     expect(rest.every((c) => c[0] === 'claude' && c[2].env?.CLAUDE_CONFIG_DIR === dir && c[2].stdio === 'pipe')).toBe(true);
     expect(text()).toContain('installed the Claude Code plugin');
   });
 
-  it('skills <name> installs work’s skills into that account alone (what the Accounts page runs in a child after a login)', async () => {
+  it('skills <name> installs the shipped plugins into that account alone (what the Accounts page runs in a child after a login)', async () => {
     await run({ action: 'add', name: 'work', login: false });
     spawnSync.mockClear();
     await run({ action: 'skills', name: 'work' });
     const dir = path.join(home, '.claude-work');
     const calls = spawnSync.mock.calls as Array<[string, string[], { stdio?: string; env?: Record<string, string> }]>;
-    expect(calls.map((c) => c[1].join(' '))).toContain('plugin install dirigent@moberg-plugins --scope user');
+    expect(calls.map((c) => c[1].join(' '))).toContain('plugin install mtk@moberg-plugins --scope user');
     expect(calls.every((c) => c[2].env?.CLAUDE_CONFIG_DIR === dir && c[2].stdio === 'pipe')).toBe(true);
     expect(process.exitCode).toBeUndefined();
     out = [];

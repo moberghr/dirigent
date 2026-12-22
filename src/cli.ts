@@ -130,6 +130,9 @@ function showHelp() {
   console.log(
     '  dirigent account <add|list|default|remove|switch>  - Claude Code accounts (a second login for when a limit runs out; switch moves a session)',
   );
+  console.log(
+    '  dirigent install-skills [--session-only]           - Install the plugins shipped with Dirigent; --session-only takes an older install out of every other Claude',
+  );
   console.log('  dirigent attach [target] [branch]                  - Attach this terminal to a session (Ctrl+] detaches)');
   console.log('  dirigent todo                                      - List tasks');
   console.log('  dirigent todo add <text>                           - Add a task');

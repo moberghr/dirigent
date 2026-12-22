@@ -14,12 +14,13 @@ rebrand; the rename is done in layers.
   is the intro's bulk. Claude Code shows only a preview of hook output over 10,000 characters
   (`work-intro.test.ts` keeps the note under 9,500), so the skill was cut from 9,482 to 7,130 characters when it was
   renamed: per-flag detail went (`dirigent <command> --help` has it); every rule about asking the user first stayed.
-- **The Claude Code plugin** is `dirigent` (`plugins/dirigent`, installed as `dirigent@moberg-plugins`), its skills
+- **The Claude Code plugin** is `dirigent` (`plugins/dirigent`, `dirigent@moberg-plugins` in the marketplace), its skills
   `dirigent-plan`, `dirigent-sessions` and `dg-review` — they were `work-tree`, `work-plan`, `work-sessions` and
-  `wd-review` (reported: "the plan skill is still called work-tree:work-plan"). The moberg-plugins marketplace
-  (another repo) must list `dirigent` with the path `plugins/dirigent`; until it does the install fails and says
-  so, and an account keeps the old plugin. One that has the old plugin is moved over by the install
-  (`agents/claude/skills.ts`, `OLD_PLUGIN_SPEC`).
+  `wd-review` (reported: "the plan skill is still called work-tree:work-plan"). Dirigent's sessions
+  get it with `--plugin-dir`; it is no longer installed (`agents.md`). An account that has it user-wide from an
+  earlier build, under either name (`agents/claude/session-plugin.ts`, `OWN_PLUGIN_SPECS`), keeps using that one until
+  `dirigent install-skills --session-only` removes it. The moberg-plugins marketplace (another repo) lists `dirigent`
+  with the path `plugins/dirigent` for a Claude started outside Dirigent.
 - **The npm package** is `@moberg_hr/dirigent` (it was `@moberg_hr/work-tree`; `packageRoot` still knows a copy under
   the old name as ours). A release publishes under the new name, so before one the package's Trusted Publisher must
   be set on npmjs.com (`release.yml`'s header). The old package gets no more versions: deprecate it there, pointing

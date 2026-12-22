@@ -1,4 +1,11 @@
-import { lastSkillsRefresh, noteSkillsRefresh, skillsDue, skillsKey } from '../core/agents/skills-refresh.js';
+import {
+  lastSkillsRefresh,
+  noteSessionOnly,
+  noteSkillsRefresh,
+  sessionOnlyDone,
+  skillsDue,
+  skillsKey,
+} from '../core/agents/skills-refresh.js';
 import { agentOf } from '../core/agents/index.js';
 import { createStartupQuestions } from '../core/status/startup-question.js';
 import type { SessionLocalReviewWire, SessionPlanWire } from '../core/api-types.js';
@@ -90,7 +97,7 @@ import { isRestoring, onArchivingChange } from '../core/archive/archiving.js';
 import { defaultArchiveDeps, archiveMergedSession } from '../core/archive/session-archive-deps.js';
 import { agentsBySession, summarizeAgents } from '../core/sessions/live-agents.js';
 import { allParents } from '../core/sessions/session-children.js';
-import { liveAgents, activityRoots, knownAgents } from '../core/agents/index.js';
+import { liveAgents, activityRoots, knownAgents, warmAgents } from '../core/agents/index.js';
 import { branchCheckedOut, shadowedSessions } from '../core/worktree/shared-folders.js';
 import { sessionIdFor } from '../core/sessions/session-id.js';
 import { DiffStatCache, wantsDiffStat } from '../core/diff/diff-stat.js';
@@ -1518,6 +1525,23 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   // a child `dirigent install-skills` when work's version or the plugin list changed, else once a day. The install step
   // can't be trusted to have done it (Homebrew runs no install script of ours).
   const refreshSkills = async () => {
+    // Once: what earlier builds turned on for every Claude becomes Dirigent's sessions' alone (skills-refresh.ts). A
+    // failure isn't recorded: the next refresh tries again.
+    if (!sessionOnlyDone()) {
+      const run = activity.start('updates', "Making Dirigent's plugins its sessions' alone");
+      const r = await runWorkChild(getWorkBin(), ['install-skills', '--session-only', '--configured', '--yes'], { timeoutMs: 5 * 60_000 });
+      if (r.code === 0 && !r.spawnError && !r.timedOut) {
+        noteSessionOnly(Date.now());
+        run.done(childText(r.stdout) || 'done');
+      } else
+        run.fail(
+          r.spawnError
+            ? `couldn't start work: ${r.spawnError}`
+            : r.timedOut
+              ? 'it took too long'
+              : childText(r.stdout) || `exited ${r.code}`,
+        );
+    }
     const key = skillsKey(VERSION, loadConfig());
     if (!skillsDue(lastSkillsRefresh(), key, Date.now())) return;
     const run = activity.start('updates', "Installing Dirigent's skills and plugins");
@@ -1531,6 +1555,8 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       run.done(said || 'done');
     }
   };
+  // What a session's start decides at once (agents `launch.warm`), learnt now: the specs dirigent web builds use it.
+  if (jobs) void warmAgents();
   const skillsFirst = !jobs ? null : setTimeout(() => void refreshSkills(), 90_000);
   skillsFirst?.unref?.();
   const skillsTimer = !jobs ? null : setInterval(() => void refreshSkills(), 3 * 3600_000);

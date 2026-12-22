@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Best-effort: give each agent work knows its skills (dirigent-sessions,
-// dg-review) — src/core/skills.ts, where each agent's adapter does it its own
-// way (Claude Code: register the moberg-plugins marketplace and install the
-// plugin). It runs dist/install-skills-bin.js, only that: the whole CLI would
-// write ~/.work during the install. Never fails the npm install — every step
-// is optional.
+// Best-effort: install the plugins shipped with Dirigent (setting
+// claudePlugins, mtk by default), on in its sessions only —
+// src/core/agents/skills.ts, where each agent's adapter does it its own way.
+// Dirigent's own skills are not installed: each session is started with them.
+// It runs dist/install-skills-bin.js, only that: the whole CLI would write
+// ~/.work during the install. Never fails the npm install — every step is
+// optional.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';

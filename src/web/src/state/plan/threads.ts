@@ -37,9 +37,17 @@ export function orphanThreads(threads: readonly PlanThreadWire[]): PlanThreadWir
  * `threadGroup`, which must tell per thread whether something in it goes; a total is the wire's `unsent`.
  */
 export function unsentIn(t: PlanThreadWire): number {
-  let n = !t.sent && (t.author === 'user' || (t.author === 'critic' && !t.resolved)) ? 1 : 0;
-  for (const r of t.replies) if (r.author === 'user' && !r.sent) n++;
-  return n;
+  return (firstGoes(t) ? 1 : 0) + unsentReplies(t);
+}
+
+/** The thread's first message goes with Request changes: the user's, or the critic's left unresolved, not sent yet. */
+function firstGoes(t: PlanThreadWire): boolean {
+  return !t.sent && (t.author === 'user' || (t.author === 'critic' && !t.resolved));
+}
+
+/** The user's replies in the thread not sent yet. */
+function unsentReplies(t: PlanThreadWire): number {
+  return t.replies.filter((r) => r.author === 'user' && !r.sent).length;
 }
 
 /** Where a thread stands, as the list groups them. */
@@ -72,6 +80,14 @@ interface ThreadGroupView {
   threads: PlanThreadWire[];
   /** It starts folded (the resolved ones). */
   folded: boolean;
+  /** Said under its title: what becomes of it (only To send has one). */
+  note?: string;
+}
+
+/** What becomes of the To send group, and how to keep a critic's doubt back when one is in it. */
+function sendNote(threads: readonly PlanThreadWire[]): string {
+  const doubt = threads.some((t) => t.author === 'critic' && firstGoes(t));
+  return `These go to the agent when you click Request changes.${doubt ? ' Resolve a doubt of the critic’s to keep it back.' : ''}`;
 }
 
 const GROUP_TITLES: Record<ThreadGroupKey, string> = {
@@ -93,6 +109,7 @@ export function threadGroups(threads: readonly PlanThreadWire[], unsent: number)
       count: key === 'send' ? unsent : by[key].length,
       threads: by[key],
       folded: key === 'resolved',
+      ...(key === 'send' ? { note: sendNote(by.send) } : {}),
     }));
 }
 
@@ -104,6 +121,31 @@ export function threadState(t: PlanThreadWire): { text: string; kind: 'send' | '
   if (t.sent && t.author !== 'agent')
     return { text: g === 'replied' ? 'Sent to the agent · it replied' : 'Sent to the agent', kind: 'sent' };
   return null;
+}
+
+/** The badge on a row of the side list: whether the thread goes with Request changes or went already. */
+export interface ThreadSendMark {
+  text: string;
+  tone: 'warn' | 'neutral';
+  /** A critic's doubt you resolved, so it never went. */
+  dashed?: boolean;
+  /** `threadState`'s sentence, for the tooltip. */
+  title: string;
+}
+
+/**
+ * What a row's badge says, from `threadState` so the row and the thread under its element can't disagree: `Not sent`
+ * (its first message goes), `Reply not sent` / `2 replies not sent` (it went before; only your new replies go), `Sent`,
+ * `Kept back` (a critic's doubt you resolved); nothing for a thread of the agent's own.
+ */
+export function threadSendMark(t: PlanThreadWire): ThreadSendMark | null {
+  const state = threadState(t);
+  if (!state) return null;
+  if (state.kind === 'kept') return { text: 'Kept back', tone: 'neutral', dashed: true, title: state.text };
+  if (state.kind === 'sent') return { text: 'Sent', tone: 'neutral', title: state.text };
+  const replies = unsentReplies(t);
+  const text = firstGoes(t) ? 'Not sent' : replies === 1 ? 'Reply not sent' : `${count(replies, 'reply', 'replies')} not sent`;
+  return { text, tone: 'warn', title: state.text };
 }
 
 /** Who wrote a message, as its chip says it. */

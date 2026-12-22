@@ -81,7 +81,7 @@ export function oneLine(text: string, max = 200): string {
   const line =
     text
       .split(/\r?\n/)
-      .map((l) => l.replace(/[\u0000-\u001f\u007f-\u009f]|\u001b\[[0-9;]*[A-Za-z]/g, '').trim())
+      .map((l) => l.replace(/\u001b\[[0-9;]*[A-Za-z]|[\u0000-\u001f\u007f-\u009f]/g, '').trim())
       .find((l) => l.length > 0) ?? '';
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }

@@ -570,7 +570,7 @@ export const removeAccount = (name: string, force = false) =>
 /** Start the account's login terminal in the PTY host; its id, for the terminal. */
 export const startAccountLogin = (name: string) =>
   accountCall<import('../../../core/api-types.js').AccountLoginWire>('POST', `${accountPath(name)}/login`).then((r) => r.id);
-/** Stop it (work's skills then go into a new account's folder). */
+/** Stop it (the plugins shipped with Dirigent then go into a new account's folder). */
 export const stopAccountLogin = (name: string) => accountCall<{ ok: true }>('DELETE', `${accountPath(name)}/login`).then(() => undefined);
 
 export function fetchSessions(withArchived = false): Promise<SessionSummary[]> {

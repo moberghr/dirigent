@@ -18,7 +18,7 @@ import { dbPtySessions } from './pty-sessions-file.js';
 import { ensureFile, withFileLock } from '../platform/fs-safe.js';
 import { forgetPersistedSession } from './pty-sessions-file.js';
 import { loadConfig } from '../platform/config.js';
-import { hasEnvDelta, type EnvDelta } from '../platform/env-delta.js';
+import { applyEnvDelta, hasEnvDelta, type EnvDelta } from '../platform/env-delta.js';
 import { ensureHost, findHost, PtyHostClient, findHostPatient, PtyHostVersionError } from './pty-host-client.js';
 import { logSwallowed, swallow } from '../platform/best-effort.js';
 import { ASSISTANT_ID, prepareAssistantDir } from '../agents/assistant.js';
@@ -188,7 +188,7 @@ export function assistantSpec(): { cwd: string; tool: ReturnType<AgentAdapter['l
   const agentEnv = agent.launch.env?.(null);
   return {
     cwd: prepareAssistantDir(agent),
-    tool: sessionToolFor(agent.launch.tool(settings), { write: mayStartHost }),
+    tool: sessionToolFor(agent.launch.tool(settings), { write: mayStartHost, env: applyEnvDelta(process.env, agentEnv) }),
     ...(hasEnvDelta(agentEnv) ? { agentEnv } : {}),
   };
 }
@@ -230,7 +230,8 @@ export function spawnSpecFor(session: WorktreeSession): SpawnSpec | null {
   // directory you trust?", default "No, exit", from 2.1.33x on; measured: a folder trusted on the account skips it). Each
   // is its coordinator's own scratch folder under a root only you can write to or read (`sessionTempFolders`).
   for (const folder of shared) trustAgentFolder(agent, session, folder);
-  const base = sessionToolFor(launch.tool(config), { write: mayStartHost });
+  // (`env`: this process's with the session's account applied — the host decides again with the one it really starts.)
+  const base = sessionToolFor(launch.tool(config), { write: mayStartHost, env: applyEnvDelta(process.env, agentEnv) });
   const tool = shared.length && launch.withFolders ? launch.withFolders(base, shared) : base;
   return { cwd, tool, port: session.port, ...(hasEnvDelta(agentEnv) ? { agentEnv } : {}) };
 }

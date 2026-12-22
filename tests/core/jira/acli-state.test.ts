@@ -63,4 +63,13 @@ describe('AcliDownError', () => {
     expect(e.fix).toEqual({ command: ACLI_LOGIN_COMMAND, login: true });
     expect(new AcliDownError({ state: 'failed' }).message).toBe('Jira: acli failed');
   });
+
+  it('a coloured line is shown without its colour codes, whole ones and not the ESC alone', () => {
+    const run = {
+      err: Object.assign(new Error('exit 1'), { code: 1 }),
+      stdout: '',
+      stderr: '\u001b[31m✗ Error: \u001b[0;1mboom\u001b[0m\n',
+    };
+    expect(acliState(run).detail).toBe('boom');
+  });
 });

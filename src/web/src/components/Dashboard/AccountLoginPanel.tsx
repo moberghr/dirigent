@@ -15,8 +15,8 @@ interface Props {
 /**
  * An account's login terminal (the Accounts page's Add and Log in): Claude Code on that account, started in the PTY host
  * so it shows here, where you type /login and follow it. It starts in its normal permission mode, as every Claude work
- * starts, and is stopped when this closes (work's skills then go into a new account's folder). The panel itself is
- * the shared LoginTerminalPanel.
+ * starts, and is stopped when this closes (the plugins shipped with Dirigent then go into a new account's folder). The
+ * panel itself is the shared LoginTerminalPanel.
  */
 export function AccountLoginPanel({ name, onClose, start = startAccountLogin, stop = stopAccountLogin }: Props) {
   const begin = useCallback(() => start(name), [name, start]);
