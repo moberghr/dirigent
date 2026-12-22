@@ -79,6 +79,17 @@ describe('aliveOnly', () => {
     const list = [claude(1), claude(2), claude(3), claude(4), claude(1, { conversationId: 'old', startedAt: 10 })];
     expect(aliveOnly(list, table, 1_000_000).map((c) => c.conversationId)).toEqual(['c1', 'c3']);
   });
+
+  it("believes Claude Code's native build, whose executable is named by its version", () => {
+    const table = new Map([
+      [1, '2.1.353'],
+      [2, '2.2.0-beta.1'],
+      [3, '2.1'],
+      [4, 'python3.12'],
+    ]);
+    const list = [claude(1), claude(2), claude(3), claude(4)];
+    expect(aliveOnly(list, table, 1_000_000).map((c) => c.conversationId)).toEqual(['c1', 'c2']);
+  });
 });
 
 describe('summarizeClaudes', () => {
