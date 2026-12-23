@@ -49,7 +49,7 @@ import { lineKey, openLink, type Disposable, type EngineOptions, type TerminalEn
  */
 
 /** The module, served next to the page (Vite copies it; the server knows its type). */
-const WASM_URL = new URL('../../../../../../vendor/libghostty-vt/ghostty-vt-1.0.1.wasm', import.meta.url);
+const WASM_URL = new URL('../../../../../../vendor/libghostty-vt/ghostty-vt-1.1.0.wasm', import.meta.url);
 /** The longest a program may hold the screen (2026) before a frame is drawn anyway: xterm.js's 1 s. */
 const HOLD_MAX_MS = 1000;
 const BLINK_MS = 600;

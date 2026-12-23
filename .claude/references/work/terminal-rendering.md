@@ -810,7 +810,7 @@ perf log and when to fit; what parses, draws, measures and turns keys into bytes
   typing returns it to the bottom. On the alternate screen, when no program has the mouse, the wheel is arrow keys
   while alternate scroll (1007, on by default) is.
 - **Selection** (`core/pty/ghostty/pointer.ts`): libghostty's selection gestures — a drag selects by cell (a cell counts
-  once the pointer passes its middle), a double click a word, a triple click the whole line (wrapped rows with it),
+  once the pointer passes its middle), a double click a word, a triple click the whole line (wrapped rows and, since 1.1.0, its indentation with it; the copy leaves shared indentation out),
   Shift+click moves the nearer end; a drag past the top or bottom edge scrolls the view a row every 50 ms
   (`AUTOSCROLL_TICK`, our timer). The selection is the terminal's own, so it stays on its text as output scrolls and
   works in the scrollback. Each row's selected columns come from the render state and are painted in the

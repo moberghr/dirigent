@@ -44,7 +44,7 @@ export default defineConfig({
   // time from next to the chunk that loads it (src/core/pty/ghostty/wasm.ts), and only when that engine is picked.
   onSuccess: async () => {
     mkdirSync('dist', { recursive: true });
-    copyFileSync('vendor/libghostty-vt/ghostty-vt-1.0.1.wasm', 'dist/ghostty-vt-1.0.1.wasm');
-    copyFileSync('vendor/libghostty-vt/LICENSE', 'dist/ghostty-vt-1.0.1.LICENSE');
+    copyFileSync('vendor/libghostty-vt/ghostty-vt-1.1.0.wasm', 'dist/ghostty-vt-1.1.0.wasm');
+    copyFileSync('vendor/libghostty-vt/LICENSE', 'dist/ghostty-vt-1.1.0.LICENSE');
   },
 });

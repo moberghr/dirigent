@@ -80,6 +80,17 @@ describe('selection gestures', () => {
     expect(hasSelection(t)).toBe(false);
   });
 
+  // Since libghostty-vt 1.1.0. The tab's copy leaves shared indentation out (terminal-copy.ts), so only the highlight shows it.
+  it('a triple click takes a line’s indentation with it, not the empty cells after it', () => {
+    const { t, s } = make();
+    t.write('    x = 1;\r\nnext');
+    for (const ms of [1000, 1100, 1200]) {
+      s.press(at(6, 0), ms);
+      s.release(at(6, 0));
+    }
+    expect(selectedText(t)).toMatchObject({ text: '    x = 1;', startX: 0 });
+  });
+
   it('presses far apart in time are single clicks', () => {
     const { t, s } = make();
     t.write('hello world');

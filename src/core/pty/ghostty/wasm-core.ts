@@ -7,7 +7,7 @@
  * dropping its instance, and one terminal's memory never grows another's.
  */
 
-export const LIBRARY_VERSION = '1.0.1';
+export const LIBRARY_VERSION = '1.1.0';
 export const WASM_NAME = `ghostty-vt-${LIBRARY_VERSION}.wasm`;
 
 /** Every export used, with its parameter count: checked against the module, so a different build fails loudly here. */

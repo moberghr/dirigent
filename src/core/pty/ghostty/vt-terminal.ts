@@ -6,7 +6,7 @@ import { callback, type GhosttyInstance } from './wasm-core.js';
  * and the key encoder (key-encoder.ts) work on one of these.
  */
 
-/** The C API's option, data and formatter numbers used here (libghostty-vt 1.0.1, include/ghostty/vt/*.h). */
+/** The C API's option, data and formatter numbers used here (libghostty-vt 1.1.0, include/ghostty/vt/*.h). */
 const OPT = {
   WRITE_PTY: 2,
   COLOR_FOREGROUND: 12,
