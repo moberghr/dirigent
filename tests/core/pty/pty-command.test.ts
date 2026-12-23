@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { PtySession, resolvePtyCommand, startsAsBatch, terminalEnv, utf8Locale } from '../../../src/core/pty/pty-session.js';
+import { PtySession, resolvePtyCommand, startsAsBatch, sessionEnv, terminalEnv, utf8Locale } from '../../../src/core/pty/pty-session.js';
 import type { AiToolSpec } from '../../../src/core/platform/ai-launcher.js';
 
 const SHIM = path.resolve(__dirname, '../../functional/fixtures/echo-ai.cmd');
@@ -223,6 +223,29 @@ describe('terminalEnv', () => {
   it('keeps the launching terminal\'s identity (terminal-rendering.md, "Terminal identity")', () => {
     const env = { TERM_PROGRAM: 'ghostty', WT_SESSION: 'x' };
     expect(terminalEnv(env)).toMatchObject(env);
+  });
+});
+
+describe('sessionEnv', () => {
+  const claude = { cmd: 'claude' };
+
+  it('asks Claude for whole frames, which it writes only to terminals it knows', () => {
+    expect(sessionEnv({ tool: claude, env: { PATH: '/bin' } })).toMatchObject({ PATH: '/bin', CLAUDE_CODE_FORCE_SYNC_OUTPUT: '1' });
+  });
+
+  it('keeps a value you set', () => {
+    expect(sessionEnv({ tool: claude, env: { CLAUDE_CODE_FORCE_SYNC_OUTPUT: '0' } }).CLAUDE_CODE_FORCE_SYNC_OUTPUT).toBe('0');
+  });
+
+  it('is for Claude alone: not another agent, nor a PTY that runs another command', () => {
+    expect(sessionEnv({ tool: { cmd: 'opencode' }, env: {} })).not.toHaveProperty('CLAUDE_CODE_FORCE_SYNC_OUTPUT');
+    const had = process.env.CLAUDE_CODE_FORCE_SYNC_OUTPUT;
+    delete process.env.CLAUDE_CODE_FORCE_SYNC_OUTPUT;
+    try {
+      expect(sessionEnv()).not.toHaveProperty('CLAUDE_CODE_FORCE_SYNC_OUTPUT');
+    } finally {
+      if (had !== undefined) process.env.CLAUDE_CODE_FORCE_SYNC_OUTPUT = had;
+    }
   });
 });
 

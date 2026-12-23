@@ -124,6 +124,8 @@ export interface AgentLaunch {
   resumeLaunch(session: WorktreeSession): { launchPath: string; hasConversation: boolean };
   /** The environment to start it with: what a parent session of this agent set (it would think it runs inside one) taken out. */
   cleanEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
+  /** What this agent needs set to draw its best in our terminal, unless the environment sets it itself. Absent: nothing. */
+  terminalDefaults?: Readonly<Record<string, string>>;
   /**
    * What the agent's environment must differ by for this session (Claude: its account's `CLAUDE_CONFIG_DIR`), applied
    * OVER whatever environment it would inherit — a name set to a value, or `null` to take it out. `null` session: work's

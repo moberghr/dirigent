@@ -315,7 +315,9 @@ Left open:
 
 ## Synchronized output
 
-An agent wraps each repaint in `CSI ? 2026 h` … `CSI ? 2026 l` (BSU … ESU) so that the terminal shows whole frames. Claude Code does it for every frame.
+An agent wraps each repaint in `CSI ? 2026 h` … `CSI ? 2026 l` (BSU … ESU) so that the terminal shows whole frames. Claude Code does it for every frame, but only in a terminal it knows.
+
+§ **Claude is told to** (`terminalDefaults` of its adapter, put in by `sessionEnv`, `pty-session.ts`): `CLAUDE_CODE_FORCE_SYNC_OUTPUT=1`, a documented setting of Claude Code's. Without it, it went by the terminal the host was started from. Measured with Claude Code 2.1.357 started by `PtySession`, frames opened in its first 7 s: `TERM_PROGRAM=ghostty` 2; `Apple_Terminal`, or none (as from the desktop app), 0; with the setting 2. So those sessions got none of what is below. A value you set wins. Only the agent gets it, not a login terminal nor another command. A terminal that doesn't know the mode (`dirigent attach` in one) ignores it.
 
 **What xterm.js 6.0.0 does with it.** While a frame is open, it keeps the rows to refresh and draws none. At the next animation frame it draws only if no frame is open then. Its 1 s safety timeout starts at a BSU and is cleared at the ESU. So a frame that reaches it in two writes is drawn only if no animation frame falls between them. A stream in which every write ends mid-frame is never drawn: each frame ends within the second, so the timeout never runs out, and every animation frame finds a frame open (xterm.js #6071).
 
