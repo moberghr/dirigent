@@ -7,7 +7,7 @@
 - [ ] **Shared-state writes** — read-modify-write on session state is one `tx()` in `src/core/platform/db.ts` terms; remaining JSON files (config, settings.json) go through `withFileLock` + `atomicWriteFile`, not a bare `writeFileSync`.
 - [ ] **Subprocess safety** — git/shell commands use `cross-spawn` with an argv array; no shell-string interpolation of branch names or paths.
 - [ ] **React rendering** — React only under `src/web/` (browser SPA); stable keys on rendered lists; no Node-only imports in the SPA.
-- [ ] **Two binaries** — CLI-wiring changes account for both `work` (`src/bin.ts`) and `wd` (`src/wd-bin.ts`) where relevant.
+- [ ] **Two binaries** — CLI-wiring changes account for both `dirigent` (`src/bin.ts`; old name `work`) and `dg` (`src/wd-bin.ts`; old name `wd`) where relevant.
 - [ ] **Tests for new public behavior** — new core functions / commands have a Vitest test under `tests/`.
-- [ ] **No PII in logs** — `~/.work/debug.log` and console output don't leak secrets or sensitive paths.
+- [ ] **No PII in logs** — `debug.log` in Dirigent's folder and console output don't leak secrets or sensitive paths.
 - [ ] **No hardcoded secrets** — no tokens, credentials, or absolute user-specific paths committed.
