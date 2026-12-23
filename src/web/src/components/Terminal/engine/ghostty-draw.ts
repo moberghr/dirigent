@@ -393,12 +393,14 @@ const UNSHIFTED: Record<string, string> = {
 };
 
 /** The parts of a KeyboardEvent the encoder needs. */
-export type KeyEventLike = Pick<KeyboardEvent, 'code' | 'key' | 'shiftKey' | 'ctrlKey' | 'altKey' | 'metaKey' | 'repeat'>;
+export type KeyEventLike = Pick<KeyboardEvent, 'code' | 'key' | 'shiftKey' | 'ctrlKey' | 'altKey' | 'metaKey' | 'repeat'> &
+  Partial<Pick<KeyboardEvent, 'getModifierState'>>;
 
 /**
  * A browser key event as libghostty's key encoder wants it. `text` is what the key types (`e.key` when it is one
  * character); on a Mac, Option composing a character (`å`) has spent Alt on it, as xterm.js does by default
- * (macOptionIsMeta off), so the character is sent and not ESC + `a`.
+ * (macOptionIsMeta off), so the character is sent and not ESC + `a`. Elsewhere AltGr does the same with Ctrl and Alt:
+ * Windows reports it as both held (`@` on a Croatian keyboard is AltGr+V), and the character has spent them.
  */
 export function keyInput(e: KeyEventLike, mac: boolean, action: 'press' | 'release' = 'press'): KeyInput {
   const text = [...e.key].length === 1 ? e.key : '';
@@ -407,14 +409,15 @@ export function keyInput(e: KeyEventLike, mac: boolean, action: 'press' | 'relea
   const base = letter ? letter[1]!.toLowerCase() : digit ? digit[1]! : (UNSHIFTED[e.code] ?? (!e.shiftKey && text ? text : ''));
   const unshifted = base.codePointAt(0) ?? 0;
   const lowered = text.toLowerCase();
+  const altGr = !mac && !!text && !!e.getModifierState?.('AltGraph');
   const composedByOption = mac && e.altKey && !!text && lowered !== base && !e.ctrlKey;
   return {
     code: e.code,
     text,
     unshifted,
     shift: e.shiftKey,
-    ctrl: e.ctrlKey,
-    alt: e.altKey,
+    ctrl: e.ctrlKey && !altGr,
+    alt: e.altKey && !altGr,
     meta: e.metaKey,
     consumed: { shift: e.shiftKey && !!text && text !== base, alt: composedByOption },
     action: action === 'release' ? 'release' : e.repeat ? 'repeat' : 'press',

@@ -370,6 +370,7 @@ import {
   WRITE_PIECE,
   openLink,
 } from '../../src/web/src/components/Terminal/PtyView.js';
+import { readEngineSetting, resetEngineSetting } from '../../src/web/src/components/Terminal/engine/terminal-engine.js';
 import { SETTING_UP } from '../../src/core/pty/start-refused.js';
 import { ACK_EVERY } from '../../src/core/pty/flow-control.js';
 import { WEBGL_RETRY_MS } from '../../src/web/src/state/webgl-recovery.js';
@@ -403,7 +404,7 @@ beforeEach(() => {
   FakeWebSocket.instances = [];
   (globalThis as { WebSocket: unknown }).WebSocket = FakeWebSocket;
   // These tests drive the view through the xterm.js engine (faked above): picked for this browser, as
-  // ?terminalEngine=xterm does. The default, libghostty-vt, draws on a canvas jsdom doesn't have (e2e covers it).
+  // ?terminalEngine=xterm does, so nothing waits for the setting (ghostty-engine.test.ts has the other engine's).
   localStorage.setItem('work.terminalEngine', 'xterm');
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -1691,20 +1692,60 @@ describe('PtyView: the terminal engine switch', () => {
     expect(h.terms).toHaveLength(1);
   });
 
-  it('libghostty-vt by default; when it cannot be loaded it falls back to xterm.js, and the corner says so', async () => {
-    localStorage.removeItem('work.terminalEngine');
+  const render = () =>
     act(() => {
       root.render(createElement(PtyView, { sessionId: 's1' }));
     });
-    expect(h.terms).toHaveLength(0);
-    await act(async () => {
+  const settle = () =>
+    act(async () => {
       await new Promise((r) => setTimeout(r, 0));
     });
+  /** A browser that has never read the setting; `arrive` answers its first read. */
+  const newBrowser = () => {
+    localStorage.clear();
+    resetEngineSetting();
+    let arrive!: (s: { values: Record<string, unknown> }) => void;
+    void readEngineSetting(() => new Promise((r) => (arrive = r)));
+    return (terminalEngine: string) => arrive({ values: { terminalEngine } });
+  };
+  afterEach(() => {
+    resetEngineSetting();
+    localStorage.clear();
+  });
+
+  it('libghostty-vt when picked; when it cannot be loaded it falls back to xterm.js, and the corner says so', async () => {
+    localStorage.setItem('work.terminalEngine', 'ghostty');
+    render();
+    expect(h.terms).toHaveLength(0);
+    await settle();
     expect(h.terms).toHaveLength(1);
     expect(FakeWebSocket.instances).toHaveLength(1);
     const badge = container.querySelector('.wd-pty-latency')!;
     expect(badge.textContent).toContain('xterm.js');
     expect(badge.getAttribute('title')).toContain('libghostty-vt could not be loaded (no module)');
+  });
+
+  it('the first terminal in a new browser waits for the setting, then uses it', async () => {
+    const arrive = newBrowser();
+    render();
+    await settle();
+    expect(h.terms).toHaveLength(0);
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    arrive('ghostty');
+    await settle();
+    await settle();
+    // The picked engine was asked for (here it can't be had: the corner says so).
+    expect(container.querySelector('.wd-pty-latency')!.getAttribute('title')).toContain('libghostty-vt could not be loaded');
+  });
+
+  it('closed while it waits, it makes no terminal', async () => {
+    const arrive = newBrowser();
+    render();
+    act(() => root.render(null));
+    arrive('xterm');
+    await settle();
+    expect(h.terms).toHaveLength(0);
+    expect(FakeWebSocket.instances).toHaveLength(0);
   });
 });
 

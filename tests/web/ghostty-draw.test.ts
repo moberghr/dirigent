@@ -159,4 +159,27 @@ describe('keyInput: a browser key as the key encoder wants it', () => {
     expect(keyInput(ev({ code: 'Digit1', key: '!', shiftKey: true }), false)).toMatchObject({ text: '!', unshifted: 0x31 });
     expect(keyInput(ev({ code: 'Slash', key: '?', shiftKey: true }), false)).toMatchObject({ text: '?', unshifted: 0x2f });
   });
+
+  it.each([
+    ['@', 'KeyV'],
+    ['{', 'KeyB'],
+    ['[', 'KeyF'],
+    ['\\', 'KeyQ'],
+  ])('AltGr’s %s (Croatian) has spent the Ctrl and Alt Windows reports with it', (k, code) => {
+    const altGr = { ctrlKey: true, altKey: true, getModifierState: (m: string) => m === 'AltGraph' };
+    expect(keyInput(ev({ code, key: k, ...altGr }), false)).toMatchObject({ text: k, ctrl: false, alt: false });
+  });
+
+  it('Ctrl+Alt without AltGr, a named key with it, and a Mac’s Option keep their modifiers', () => {
+    const held = { ctrlKey: true, altKey: true };
+    expect(keyInput(ev({ code: 'KeyA', key: 'a', ...held, getModifierState: () => false }), false)).toMatchObject({
+      ctrl: true,
+      alt: true,
+    });
+    expect(keyInput(ev({ code: 'ArrowUp', key: 'ArrowUp', ...held, getModifierState: () => true }), false)).toMatchObject({
+      ctrl: true,
+      alt: true,
+    });
+    expect(keyInput(ev({ code: 'KeyA', key: 'a', altKey: true, getModifierState: () => true }), true).alt).toBe(true);
+  });
 });

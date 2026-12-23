@@ -55,6 +55,8 @@ const HOLD_MAX_MS = 1000;
 const BLINK_MS = 600;
 /** The width FitAddon keeps for xterm.js's scrollbar: kept here too, so both engines fit the same grid (and the thumb is drawn in it). */
 const SCROLLBAR_CSS = 14;
+/** The textarea while nothing needs it seen: a point at the cursor. */
+const TEXTAREA_HIDDEN = 'width:1px;height:1px;opacity:0;';
 /** How often a drag past the top or bottom edge scrolls the view a row. */
 const AUTOSCROLL_MS = 50;
 
@@ -196,7 +198,7 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
   textarea.setAttribute('autocomplete', 'off');
   textarea.setAttribute('autocorrect', 'off');
   textarea.spellcheck = false;
-  textarea.style.cssText = 'position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;padding:0;border:0;resize:none;overflow:hidden;';
+  textarea.style.cssText = `position:absolute;left:0;top:0;padding:0;border:0;resize:none;overflow:hidden;${TEXTAREA_HIDDEN}`;
   box.append(canvas, textarea);
   host.append(box);
   const ctx = canvas.getContext('2d', { alpha: false });
@@ -425,6 +427,36 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
     ctx.fillRect(gx + Math.round(m.dpr * 4), y, Math.round(m.dpr * 6), thumb);
   };
 
+  /** Text an input method (or a dead key) is composing: shown at the cursor, in the textarea itself, until it is committed. */
+  let composing: string | null = null;
+  /** The textarea is under the pointer, for the browser's context menu (onContextMenu). */
+  let underPointer = false;
+  /** The textarea follows the cursor: an input method's window opens there (set when it moves: a style write a frame costs a recalc). */
+  const placeTextarea = () => {
+    if (underPointer || !cursor) return;
+    let x = (cursor.x * m.cw) / m.dpr;
+    if (composing !== null) {
+      ctx.font = font(false, false);
+      const width = Math.ceil(Math.max(m.cw, ctx.measureText(composing).width) / m.dpr) + 2;
+      // Near the right edge it is moved left, whole.
+      x = Math.max(0, Math.min(x, (t.cols * m.cw) / m.dpr - width));
+      textarea.style.width = `${width}px`;
+    }
+    const left = `${x}px`;
+    const top = `${(cursor.y * m.ch) / m.dpr}px`;
+    if (textarea.style.left !== left) textarea.style.left = left;
+    if (textarea.style.top !== top) textarea.style.top = top;
+  };
+  const hideTextarea = () => {
+    composing = null;
+    underPointer = false;
+    textarea.value = '';
+    textarea.style.width = '1px';
+    textarea.style.height = '1px';
+    textarea.style.opacity = '0';
+    placeTextarea();
+  };
+
   /** The rows a frame redraws: one set, cleared each frame. */
   const repaint = new Set<number>();
   const frame = () => {
@@ -472,11 +504,7 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
     else for (const y of repaint) if (y < rows) paintRow(y, cols);
     drawCursor();
     if (all) drawScrollbar();
-    // The textarea follows the cursor: an input method's window opens there (set when it moves: a style write a frame costs a recalc).
-    const left = `${(next.x * m.cw) / m.dpr}px`;
-    const top = `${(next.y * m.ch) / m.dpr}px`;
-    if (textarea.style.left !== left) textarea.style.left = left;
-    if (textarea.style.top !== top) textarea.style.top = top;
+    placeTextarea();
     if (path && (all || path.span.cells.some((c) => repaint.has(c.y))) && !stillThere(path)) clearPath();
     if (all || repaint.size) for (const l of renderListeners) l();
   };
@@ -511,9 +539,17 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
     const s = selectedText(t);
     return s ? terminalCopy(markedOr(s.text, markedVt(s.vt)), t.cols, s.startX) : null;
   };
+  /** The browser's zoom and tab keys (Ctrl with 0 to 9, plus, minus; on a Mac they are ⌘'s): never sent. */
+  const browserKey = (e: KeyboardEvent) => !mac && e.ctrlKey && !e.altKey && !e.metaKey && /^[0-9+=-]$/.test(e.key);
+  /** A dead key (´ before e): the browser composes it with the next one, and the character comes as composed text. */
+  const composes = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229 || e.key === 'Dead';
+  const copyKey = (e: KeyboardEvent) =>
+    e.ctrlKey && !e.altKey && !e.metaKey && (e.key.toLowerCase() === 'c' || (e.key === 'Insert' && !e.shiftKey));
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'c' && e.ctrlKey && !e.shiftKey && hasSelection(t)) {
+    if (composes(e) || browserKey(e)) return;
+    if (underPointer) hideTextarea();
+    // Ctrl+C, Ctrl+Shift+C, Ctrl+Insert.
+    if (copyKey(e) && hasSelection(t)) {
       e.preventDefault();
       const copy = selected();
       if (copy) void writeRich(copy).catch(() => {});
@@ -551,14 +587,27 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
     typed(out);
   };
   const onKeyUp = (e: KeyboardEvent) => {
-    if (e.isComposing) return;
+    if (composes(e) || browserKey(e)) return;
     // Only a program that asked for key releases (kitty's flag) is sent one: the encoder says nothing otherwise.
     const out = keys.encode(keyInput(e, mac, 'release'));
     if (out) emit(out);
   };
+  const onComposing = (e: CompositionEvent) => {
+    underPointer = false;
+    composing = e.data;
+    const css = textarea.style;
+    css.font = `${style.fontSize}px ${style.fontFamily}`;
+    css.lineHeight = css.height = `${m.ch / m.dpr}px`;
+    css.color = style.theme.foreground;
+    css.background = style.theme.background;
+    css.whiteSpace = 'pre';
+    css.outline = 'none';
+    css.opacity = '1';
+    placeTextarea();
+  };
   const onComposed = (e: CompositionEvent) => {
+    hideTextarea();
     if (e.data) typed(e.data);
-    textarea.value = '';
   };
   const onInput = (e: Event) => {
     const ev = e as InputEvent;
@@ -570,7 +619,8 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
     const text = e.clipboardData?.getData('text/plain');
     if (!text) return; // no text (an image): PtyView sends ^V for it
     e.preventDefault();
-    typed(encodePaste(t, text));
+    // Each line's end is one Enter, as xterm.js pastes it: \r\n (Windows) would be two.
+    typed(encodePaste(t, text.replace(/\r?\n/g, '\r')));
   };
   const agents = followAgentCopy(box, textarea);
   const osc52 = new Osc52Reader();
@@ -636,11 +686,24 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
     fullNext = true;
     schedule();
   };
+  // Any button: the browser would move the focus off the textarea, and the keyboard with it.
   const onMouseDown = (e: MouseEvent) => {
-    if (e.button === 0) {
-      e.preventDefault();
-      textarea.focus();
-    }
+    e.preventDefault();
+    textarea.focus({ preventScroll: true });
+  };
+  // The browser's own menu, with its Copy and Paste: it offers them for the textarea, so that goes under the pointer with
+  // the selection in it (as xterm.js does), until the pointer or a key goes on. A path's menu is PtyView's.
+  const onContextMenu = (e: MouseEvent) => {
+    if (path || composing !== null) return;
+    underPointer = true;
+    const r = box.getBoundingClientRect();
+    textarea.style.left = `${e.clientX - r.left - 10}px`;
+    textarea.style.top = `${e.clientY - r.top - 10}px`;
+    textarea.style.width = '20px';
+    textarea.style.height = '20px';
+    textarea.value = selected()?.text ?? agents.copy.current(Date.now()) ?? '';
+    textarea.focus({ preventScroll: true });
+    textarea.select();
   };
 
   // ---- the pointer: reports to a program that has the mouse, else selection (and Shift selects in spite of it), links.
@@ -739,6 +802,7 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
   };
   const reportsMouse = (e: MouseEvent) => t.mouseTracking() && !e.shiftKey;
   const onPointerDown = (e: PointerEvent) => {
+    if (underPointer) hideTextarea();
     const p = pointerAt(e);
     last = p;
     if (reportsMouse(e)) {
@@ -760,6 +824,7 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
     schedule();
   };
   const onPointerMove = (e: PointerEvent) => {
+    if (underPointer) hideTextarea();
     const p = pointerAt(e);
     last = p;
     if (pressed === 'report' || (!pressed && reportsMouse(e))) {
@@ -824,6 +889,8 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
   };
   textarea.addEventListener('keydown', onKeyDown);
   textarea.addEventListener('keyup', onKeyUp);
+  textarea.addEventListener('compositionstart', onComposing);
+  textarea.addEventListener('compositionupdate', onComposing);
   textarea.addEventListener('compositionend', onComposed);
   textarea.addEventListener('input', onInput);
   textarea.addEventListener('paste', onPaste);
@@ -831,6 +898,7 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
   textarea.addEventListener('blur', onBlur);
   box.addEventListener('wheel', onWheel, { passive: false });
   box.addEventListener('mousedown', onMouseDown);
+  box.addEventListener('contextmenu', onContextMenu);
   box.addEventListener('pointerdown', onPointerDown);
   box.addEventListener('pointermove', onPointerMove);
   box.addEventListener('pointerup', onPointerUp);
@@ -866,6 +934,20 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
       refit();
     },
   );
+  // The window moved to a monitor of another scale (or the page was zoomed): drawn again at it now, not at the next
+  // resize. The query matches one scale, so it is made again after each change.
+  let scale: MediaQueryList | undefined;
+  const onScale = () => {
+    watchScale();
+    remeasure();
+    refit();
+  };
+  function watchScale() {
+    scale?.removeEventListener('change', onScale);
+    scale = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    scale?.addEventListener('change', onScale);
+  }
+  watchScale();
   sizeCanvas();
   schedule();
 
@@ -953,8 +1035,11 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
       clearInterval(blink);
       stopAutoscroll();
       stopFonts();
+      scale?.removeEventListener('change', onScale);
       textarea.removeEventListener('keydown', onKeyDown);
       textarea.removeEventListener('keyup', onKeyUp);
+      textarea.removeEventListener('compositionstart', onComposing);
+      textarea.removeEventListener('compositionupdate', onComposing);
       textarea.removeEventListener('compositionend', onComposed);
       textarea.removeEventListener('input', onInput);
       textarea.removeEventListener('paste', onPaste);
@@ -962,6 +1047,7 @@ export async function createGhosttyEngine({ host, style: firstStyle, label, refi
       textarea.removeEventListener('blur', onBlur);
       box.removeEventListener('wheel', onWheel);
       box.removeEventListener('mousedown', onMouseDown);
+      box.removeEventListener('contextmenu', onContextMenu);
       box.removeEventListener('pointerdown', onPointerDown);
       box.removeEventListener('pointermove', onPointerMove);
       box.removeEventListener('pointerup', onPointerUp);

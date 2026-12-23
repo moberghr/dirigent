@@ -42,6 +42,7 @@ import { OutputPace } from '../../state/output-pace.js';
 import { createXtermEngine } from './engine/xterm-engine.js';
 import {
   engineChoice,
+  engineSettled,
   loadGhosttyEngine,
   readEngineSetting,
   type EngineOptions,
@@ -897,19 +898,28 @@ export function PtyView({ sessionId, target, branch, active = true, dictation = 
     void readEngineSetting();
     let stop: (() => void) | undefined;
     let gone = false;
-    if (engineChoice() === 'ghostty') {
-      loadGhosttyEngine(options).then(
-        (engine) => {
-          if (gone) engine.dispose();
-          else stop = connect(engine);
-        },
-        (err: unknown) => {
-          if (gone) return;
-          setEngineFailure(err instanceof Error ? err.message : String(err));
-          stop = connect(createXtermEngine(options));
-        },
-      );
-    } else stop = connect(createXtermEngine(options));
+    const start = () => {
+      if (engineChoice() === 'ghostty') {
+        loadGhosttyEngine(options).then(
+          (engine) => {
+            if (gone) engine.dispose();
+            else stop = connect(engine);
+          },
+          (err: unknown) => {
+            if (gone) return;
+            setEngineFailure(err instanceof Error ? err.message : String(err));
+            stop = connect(createXtermEngine(options));
+          },
+        );
+      } else stop = connect(createXtermEngine(options));
+    };
+    // A browser that has never read the setting waits for it (a second at most): the first terminal is the picked one too.
+    const settled = engineSettled();
+    if (settled)
+      void settled.then(() => {
+        if (!gone) start();
+      });
+    else start();
     return () => {
       gone = true;
       stop?.();

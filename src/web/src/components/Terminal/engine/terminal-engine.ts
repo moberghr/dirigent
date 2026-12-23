@@ -139,11 +139,11 @@ export function readEngineSetting(load: () => Promise<{ values: Record<string, u
   settingRead ??= load().then(
     (s) => {
       const v = s.values.terminalEngine;
-      setting = isKind(v) ? v : 'ghostty';
+      setting = isKind(v) ? v : 'xterm';
       store(SETTING_KEY, setting);
     },
     () => {
-      /* no setting to be had (an older server, offline): the last known one, else libghostty-vt */
+      /* no setting to be had (an older server, offline): the last known one, else xterm.js */
     },
   );
   return settingRead;
@@ -151,7 +151,7 @@ export function readEngineSetting(load: () => Promise<{ values: Record<string, u
 
 /**
  * The engine a terminal made now uses: `?terminalEngine=ghostty|xterm` on the page's address (remembered in this
- * browser; `?terminalEngine=` alone forgets it), else the one remembered, else the setting, else libghostty-vt.
+ * browser; `?terminalEngine=` alone forgets it), else the one remembered, else the setting, else xterm.js.
  */
 export function engineChoice(search = typeof location === 'undefined' ? '' : location.search): EngineKind {
   const params = new URLSearchParams(search);
@@ -159,7 +159,26 @@ export function engineChoice(search = typeof location === 'undefined' ? '' : loc
     const asked = params.get('terminalEngine');
     store(OVERRIDE_KEY, isKind(asked) ? asked : null);
   }
-  return stored(OVERRIDE_KEY) ?? setting ?? stored(SETTING_KEY) ?? 'ghostty';
+  return stored(OVERRIDE_KEY) ?? setting ?? stored(SETTING_KEY) ?? 'xterm';
+}
+
+/** The longest a browser's first terminal waits for the setting. */
+export const SETTING_WAIT_MS = 1000;
+
+/**
+ * What a terminal made now must wait for before `engineChoice` is the user's: null when this browser knows (an
+ * override, or the setting read now or on an earlier page), else the setting's first read, for at most SETTING_WAIT_MS.
+ */
+export function engineSettled(): Promise<void> | null {
+  engineChoice(); // an override on the page's address is kept first
+  if (stored(OVERRIDE_KEY) ?? setting ?? stored(SETTING_KEY)) return null;
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, SETTING_WAIT_MS);
+    void readEngineSetting().then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }
 
 /** For tests: forget the setting read. */
