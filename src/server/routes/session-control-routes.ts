@@ -9,7 +9,31 @@ import { NOTE_NUDGE } from '../../core/comments/pending-delivery.js';
 import { outcomeFromWire } from '../../core/comments/note-delivery.js';
 import { archivedRefusal, sendToSession, type SendDeps } from '../../core/sessions/session-control.js';
 import { legacyUnsafeCheck } from '../../core/sessions/legacy-unsafe-io.js';
-import type { AgentControlWire, BackgroundStopWire, LastReplyWire, ScreenWire, SendWire } from '../../core/api-types.js';
+import type {
+  AgentControlWire,
+  BackgroundStopWire,
+  LastReplyWire,
+  MessageHoldsActWire,
+  MessageHoldsWire,
+  NotifyEvent,
+  ScreenWire,
+  SendWire,
+} from '../../core/api-types.js';
+import {
+  allHolds,
+  beginRelease,
+  didWork,
+  dropHeld,
+  endRelease,
+  noteDelivered,
+  noteFailed,
+  pairOf,
+  releasedOne,
+  stillHeld,
+  threadGate,
+} from '../../core/sessions/message-threads.js';
+import { loadManifest } from '../../core/diff/checkpoint.js';
+import { scopeHashForPaths } from '../../core/diff/scope-manager.js';
 import { stopBackgroundWork } from '../../core/sessions/background-work.js';
 import { agentOf } from '../../core/agents/index.js';
 import { lastReplyOf } from '../../core/conversations/last-reply.js';
@@ -18,7 +42,11 @@ import { lastReplyOf } from '../../core/conversations/last-reply.js';
  * Driving a session from outside its terminal (session-control.ts), for
  * `dirigent send / start / stop / screen` and anything else that asks:
  *
- *   POST /api/sessions/:id/send         {text}         → SendWire
+ *   POST /api/sessions/:id/send         {text, from?}  → SendWire (`from`: the session whose agent sends it; such
+ *                                                         messages are counted and may be held, message-threads.ts)
+ *   GET  /api/message-holds                            → MessageHoldsWire (changes nothing)
+ *   POST /api/message-holds/release     {a, b}         → MessageHoldsActWire (the user's: hands them over, in order)
+ *   POST /api/message-holds/drop        {a, b}         → MessageHoldsActWire (the user's: forgets them)
  *   POST /api/sessions/:id/agent/start  {force?}       → AgentControlWire (resumes its conversation)
  *   POST /api/sessions/:id/agent/stop                  → AgentControlWire
  *   POST /api/sessions/:id/background/stop             → BackgroundStopWire (its agent's background commands, at its prompt)
@@ -64,6 +92,14 @@ function realDeps(app: Hono): ControlDeps {
     },
     // From before --unsafe was retired (legacy-unsafe.ts; remove next release).
     stillUnsafe: legacyUnsafeCheck(ptyPids),
+    // A turn checkpoint is only kept when files changed: read from its file at once, inside the gate's transaction.
+    gate: (from, to, body, now) =>
+      threadGate(from, to, body, now, (sid, since) => {
+        const s = findSession(sid);
+        return !!s && didWork(loadManifest(scopeHashForPaths(s.paths)).entries, since);
+      }),
+    delivered: noteDelivered,
+    failed: noteFailed,
     // `dirigent stop`: recorded like a sleep, so the Terminal tab starts it again when opened.
     stop: async (id) => {
       await disposePty(id);
@@ -87,25 +123,111 @@ function realDeps(app: Hono): ControlDeps {
 
 export function mountSessionControlRoutes(
   app: Hono,
-  opts: { broadcast: (event: string, data: unknown) => void; deps?: Partial<ControlDeps> },
+  opts: {
+    broadcast: (event: string, data: unknown) => void;
+    deps?: Partial<ControlDeps>;
+    /** A desktop notification (the first message held between two sessions). */
+    notify?: (event: NotifyEvent, sessionName: string) => void;
+  },
 ): void {
   const deps: ControlDeps = { ...realDeps(app), ...opts.deps };
   const body = async (c: { req: { json: () => Promise<unknown> } }) =>
-    ((await c.req.json().catch(() => null)) ?? {}) as { text?: unknown; force?: unknown };
+    ((await c.req.json().catch(() => null)) ?? {}) as { text?: unknown; force?: unknown; from?: unknown; a?: unknown; b?: unknown };
+  const holdsChanged = () => {
+    opts.broadcast('message-holds-changed', { ts: Date.now() });
+    // Both sessions' rows say so (the Inbox, the rail's badge).
+    opts.broadcast('sessions-changed', { ts: Date.now() });
+  };
+  const nameOf = (sid: string) => {
+    const s = findSession(sid);
+    return s ? s.title || s.branch : sid;
+  };
 
   app.post('/api/sessions/:id/send', async (c) => {
     const id = c.req.param('id');
     if (!findSession(id)) return c.json({ error: 'unknown session' }, 404);
     const b = await body(c);
     if (typeof b.text !== 'string') return c.json({ error: 'text is required' }, 400);
-    const r = await sendToSession(id, b.text, deps).catch((err: Error) => ({
+    // The sender is only ever a session we know, and never the one written to: anything else is sent uncounted.
+    const from = typeof b.from === 'string' && b.from !== id && findSession(b.from) ? b.from : undefined;
+    const r = await sendToSession(id, b.text, deps, { from }).catch((err: Error) => ({
       ok: false as const,
       status: 502 as const,
       error: err.message,
     }));
     if (!r.ok) return c.json({ error: r.error }, r.status);
-    opts.broadcast('sessions-changed', { ts: Date.now() });
-    return c.json({ how: r.how, ...(r.held ? { held: r.held } : {}), sentAt: r.sentAt } satisfies SendWire);
+    if (r.how === 'loop-held' && from && !r.repeat) {
+      holdsChanged();
+      const pair = allHolds().find((h) => (h.a === from && h.b === id) || (h.a === id && h.b === from));
+      // Once, when the first is held: the rest wait behind it.
+      if (pair?.messages.length === 1) {
+        const to = findSession(id);
+        opts.notify?.(
+          { sessionId: id, kind: 'held', title: `${nameOf(id)}: messages held`, body: `Between it and ${nameOf(from)}: no file changed.` },
+          to ? `${to.target} · ${to.branch}` : id,
+        );
+      }
+    } else opts.broadcast('sessions-changed', { ts: Date.now() });
+    return c.json({
+      how: r.how,
+      ...(r.held ? { held: r.held } : {}),
+      sentAt: r.sentAt,
+      ...(r.repeat ? { repeat: true } : {}),
+    } satisfies SendWire);
+  });
+
+  // A read: changes nothing (§1.5).
+  app.get('/api/message-holds', (c) => {
+    const holds = allHolds();
+    const labels: Record<string, string> = {};
+    for (const h of holds) for (const sid of [h.a, h.b]) if (findSession(sid)) labels[sid] = nameOf(sid);
+    return c.json({ holds, labels } satisfies MessageHoldsWire);
+  });
+
+  const pairIn = async (c: Parameters<typeof body>[0]) => {
+    const b = await body(c);
+    return typeof b.a === 'string' && typeof b.b === 'string' && b.a !== b.b ? { a: b.a, b: b.b } : null;
+  };
+
+  app.post('/api/message-holds/release', async (c) => {
+    const pair = await pairIn(c);
+    if (!pair) return c.json({ error: 'a and b (two session ids) are required' }, 400);
+    const waiting = beginRelease(pair.a, pair.b, new Date());
+    if (waiting === 'busy') return c.json({ error: 'these messages are being released already' }, 409);
+    let done = 0;
+    let error: string | undefined;
+    // A session that refused one takes no more of them (their order); the other session's still go.
+    const refused = new Set<string>();
+    try {
+      // In the order they were sent, as yours (no sender: not counted again). Each stays held until it is handed over.
+      for (const m of waiting) {
+        if (refused.has(m.to) || !stillHeld(pair.a, pair.b, m.id)) continue;
+        const r = await sendToSession(m.to, m.text, deps).catch((err: Error) => ({
+          ok: false as const,
+          status: 502 as const,
+          error: err.message,
+        }));
+        if (!r.ok) error ??= `${nameOf(m.to)}: ${r.error}`;
+        // In its queue though its agent could not be started: handed over (again would double it), and said.
+        if (r.ok || ('queued' in r && r.queued)) {
+          releasedOne(pair.a, pair.b, m.id);
+          done++;
+        } else refused.add(m.to);
+      }
+    } finally {
+      endRelease(pair.a, pair.b);
+      holdsChanged();
+    }
+    const left = allHolds().find((h) => h.a === pairOf(pair.a, pair.b).a && h.b === pairOf(pair.a, pair.b).b)?.messages.length ?? 0;
+    return c.json({ done, left, ...(error ? { error } : {}) } satisfies MessageHoldsActWire);
+  });
+
+  app.post('/api/message-holds/drop', async (c) => {
+    const pair = await pairIn(c);
+    if (!pair) return c.json({ error: 'a and b (two session ids) are required' }, 400);
+    const done = dropHeld(pair.a, pair.b);
+    holdsChanged();
+    return c.json({ done, left: 0 } satisfies MessageHoldsActWire);
   });
 
   app.post('/api/sessions/:id/agent/start', async (c) => {

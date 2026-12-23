@@ -190,7 +190,7 @@ describe('dirigent child', () => {
     await run(childCommand, { action: 'send', target: 'api', branch: 'feat/kid', message: 'and the tests' });
     await run(childCommand, { action: 'finish', target: 'api', branch: 'feat/kid' });
     expect(calls.map((c) => [c.route, c.body])).toEqual([
-      [`/api/sessions/${kidId}/send`, { text: coordinatorMessage('api · main', 'and the tests') }],
+      [`/api/sessions/${kidId}/send`, { text: coordinatorMessage('api · main', 'and the tests'), from: bossId }],
       [`/api/sessions/${kidId}/archive`, { archived: true }],
     ]);
     expect(out.join('\n')).toContain('archived');
@@ -220,7 +220,7 @@ describe('dirigent report', () => {
       {
         method: 'POST',
         route: `/api/sessions/${bossId}/send`,
-        body: { text: reportMessage('api · feat/kid', 'Export added, tests pass.') },
+        body: { text: reportMessage('api · feat/kid', 'Export added, tests pass.'), from: kidId },
       },
     ]);
   });

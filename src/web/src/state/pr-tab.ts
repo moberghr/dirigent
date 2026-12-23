@@ -176,6 +176,7 @@ interface SessionPrFacts {
   prStage?: PrStage | null;
   openReviewThreads?: number;
   replyDrafts?: number;
+  heldMessages?: number;
   isGroup?: boolean;
   /** Its own review, when it has one: its line is what its row says while it waits for you. */
   localReview?: { status: string; seen?: boolean; line?: string } | null;
@@ -221,6 +222,8 @@ export function prNeedsLine(s: SessionPrFacts): string | null {
         return []; // a finished turn is the Diff's, not GitHub's
       case 'plan':
         return [s.plan?.line ?? 'a plan to review'];
+      case 'held':
+        return []; // the strip under the header says it, with Release and Drop
       case 'reply':
         return [`${o.count} ${o.count === 1 ? 'reply' : 'replies'} to post`];
       case 'thread':
@@ -245,7 +248,7 @@ export function prNeedsLine(s: SessionPrFacts): string | null {
  * the rest is.
  */
 export function needsYouTab(s: SessionPrFacts): 'pr' | 'review' | 'plan' {
-  const owed = owedToYou(s).filter((o) => o.kind !== 'turn');
+  const owed = owedToYou(s).filter((o) => o.kind !== 'turn' && o.kind !== 'held');
   if (owed.some((o) => o.kind === 'plan')) return 'plan';
   return owed.length > 0 && owed.every((o) => o.kind === 'review') ? 'review' : 'pr';
 }

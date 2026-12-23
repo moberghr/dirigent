@@ -7,7 +7,8 @@ import { networkMountRoots, onNetworkVolume } from '../platform/network-mounts.j
  * A file a session shows beside its terminal (asked for: an agent wrote a spec and asked for approval, and reading
  * the spec meant leaving the terminal for the Code tab and coming back to answer). The agent, or you, names a file
  * of the session (`dirigent show <file>`); the Terminal tab draws it next to the terminal — Markdown rendered with its
- * contents, an image as an image, anything else as text — and follows the file as it changes.
+ * contents, an image as an image, a PDF in the browser's own viewer, a CSV or TSV as a table, a video played, anything
+ * else as text — and follows the file as it changes.
  *
  * Only a file the Code tab would show: inside one of the session's folders and not ignored by git (the routes check
  * through `codeFilePath`) — or one in its agent's own scratch folders (`tempFolders`: Claude writes an artifact's HTML
@@ -26,7 +27,7 @@ export interface ShownFile {
   temp?: string;
 }
 
-export type ShownKind = 'markdown' | 'image' | 'html' | 'text';
+export type ShownKind = 'markdown' | 'image' | 'html' | 'text' | 'pdf' | 'table' | 'video';
 
 /** How a shown file is drawn, from its name. An SVG is text: drawn as an image it could carry a script. Pure. */
 export function shownKind(file: string): ShownKind {
@@ -35,7 +36,44 @@ export function shownKind(file: string): ShownKind {
   // Drawn in a sandboxed frame (its own origin, scripts on: an artifact is often interactive), never as part of the page.
   if (ext === 'html' || ext === 'htm') return 'html';
   if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'].includes(ext)) return 'image';
+  if (ext === 'pdf') return 'pdf';
+  // Its text, drawn as a table (the pane parses it; the file is read as any text file is).
+  if (ext === 'csv' || ext === 'tsv') return 'table';
+  if (videoType(file)) return 'video';
   return 'text';
+}
+
+/** A video's type for the browser, from its name; null: not one we serve as a video. Pure. */
+export function videoType(file: string): string | null {
+  const ext = file.slice(file.lastIndexOf('.') + 1).toLowerCase();
+  const types: Record<string, string> = { mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime' };
+  return types[ext] ?? null;
+}
+
+/**
+ * Which bytes a `Range` header asks for of a file of `size`, at most `cap` of them: one range (`bytes=a-b`, `a-`,
+ * `-n`; the first of several). Null: no range asked for (or not one in bytes). 'unsatisfiable': it starts past the
+ * end, or is malformed. An answer shorter than what was asked is a valid one: the browser asks for the rest. Pure.
+ */
+export function byteRange(header: string | undefined, size: number, cap: number): { start: number; end: number } | 'unsatisfiable' | null {
+  if (!header) return null;
+  const m = /^bytes=\s*(\d*)-(\d*)\s*(?:,|$)/.exec(header.trim());
+  if (!m) return header.trim().toLowerCase().startsWith('bytes=') ? 'unsatisfiable' : null;
+  const [, from, to] = m;
+  if (from === '' && to === '') return 'unsatisfiable';
+  let start: number;
+  let end: number;
+  if (from === '') {
+    const last = Number(to);
+    if (!Number.isSafeInteger(last) || last === 0) return 'unsatisfiable';
+    start = Math.max(size - last, 0);
+    end = size - 1;
+  } else {
+    start = Number(from);
+    end = to === '' ? size - 1 : Math.min(Number(to), size - 1);
+  }
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= size || end < start) return 'unsatisfiable';
+  return { start, end: Math.min(end, start + cap - 1) };
 }
 
 /** An image's type for the browser, from its name; null: not one we serve as an image. Pure. */
@@ -153,6 +191,41 @@ export async function readShownFile(real: string, limit: number): Promise<{ byte
       n += bytesRead;
     }
     return n > limit ? { error: 'too large' } : { bytes: buf.subarray(0, n) };
+  } catch {
+    return { error: 'not there' };
+  } finally {
+    await fh.close().catch(() => undefined);
+  }
+}
+
+/**
+ * One range of a shown file's bytes (`start` to `end`, both included), as `readShownFile` reads: no link followed, only
+ * a plain file, checked as it is now. A video is read this way, never whole. 'range': the file as it is now doesn't
+ * hold those bytes (it shrank since it was checked).
+ */
+export async function readShownRange(
+  real: string,
+  start: number,
+  end: number,
+): Promise<{ bytes: Buffer; size: number } | { error: 'not there' | 'range' }> {
+  let fh: fs.promises.FileHandle;
+  try {
+    fh = await fs.promises.open(real, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  } catch {
+    return { error: 'not there' };
+  }
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) return { error: 'not there' };
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end >= st.size) return { error: 'range' };
+    const buf = Buffer.alloc(end - start + 1);
+    let n = 0;
+    while (n < buf.length) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, start + n);
+      if (bytesRead === 0) break;
+      n += bytesRead;
+    }
+    return n < buf.length ? { error: 'range' } : { bytes: buf, size: st.size };
   } catch {
     return { error: 'not there' };
   } finally {

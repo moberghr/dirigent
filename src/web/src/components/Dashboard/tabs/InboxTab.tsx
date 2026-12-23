@@ -63,7 +63,7 @@ const SECTIONS: Section[] = [
   {
     rank: 2,
     title: 'Needs you',
-    hint: 'A plan to review, replies to post, review threads with no answer, a PR ready to merge, conflicting or failing its checks — whatever its Claude is doing',
+    hint: 'A plan to review, messages held between two sessions, replies to post, review threads with no answer, a PR ready to merge, conflicting or failing its checks — whatever its Claude is doing',
     kind: null,
     action: 'Open',
   },

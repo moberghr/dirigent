@@ -243,6 +243,7 @@ export function statusHint(kind: DisplayKind): string | undefined {
 export const OWED_SHORT: Record<Owed['kind'], (n: number) => string> = {
   turn: () => 'review',
   plan: () => 'plan to review',
+  held: (n) => `${n} held`,
   reply: (n) => `${n} ${n === 1 ? 'reply' : 'replies'}`,
   thread: (n) => `${n} ${n === 1 ? 'thread' : 'threads'}`,
   conflict: () => 'conflict',
@@ -254,6 +255,8 @@ export const OWED_SHORT: Record<Owed['kind'], (n: number) => string> = {
 export const OWED_LONG: Record<Owed['kind'], (n: number) => string> = {
   turn: () => 'a finished turn to review',
   plan: () => 'a plan waits for your review: open its Plan tab',
+  held: (n) =>
+    `${n} ${n === 1 ? 'message' : 'messages'} between it and another session held: they went back and forth with no file changed. Release or drop them on its page`,
   reply: (n) => `${n} ${n === 1 ? 'reply' : 'replies'} to post`,
   thread: (n) => `${n} review ${n === 1 ? 'thread' : 'threads'} with no answer`,
   conflict: (n) => (n === 1 ? 'a merge conflict' : `${n} PRs with merge conflicts`),

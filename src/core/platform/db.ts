@@ -28,7 +28,7 @@ import { importLegacyState } from './db-import.js';
 export type Db = Database.Database;
 
 /** 1: the first schema (and the JSON import). 2: pr_replies. */
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -124,6 +124,10 @@ CREATE TABLE IF NOT EXISTS session_plans (session_id TEXT PRIMARY KEY, data TEXT
 -- A session's last setup-script run: running / done / failed, the script's pid, each repo's exit, and the agent
 -- start that waits on it (core/worktree/repo-scripts.ts). (v17)
 CREATE TABLE IF NOT EXISTS script_runs (session_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+
+-- The messages two sessions' agents sent each other lately, and the ones held for you: one row per pair, a < b
+-- (core/sessions/message-threads.ts). Not exported: it means nothing on another computer. (v18)
+CREATE TABLE IF NOT EXISTS message_threads (a TEXT NOT NULL, b TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (a, b));
 
 -- Change counters, so a long-lived reader (dirigent web's sidebar) can notice
 -- another process's writes by polling one row instead of watching files.
@@ -356,6 +360,8 @@ export function purgeSessionRows(d: Db, sessionId: string): void {
   d.prepare('DELETE FROM comments WHERE store = ?').run(sessionId);
   // Its children are nobody's now: a later session on the same repo and branch (the same id) must not inherit them.
   d.prepare("DELETE FROM session_parents WHERE json_extract(data, '$.parentId') = ?").run(sessionId);
+  // What went between it and any other session, and what was held of it.
+  d.prepare('DELETE FROM message_threads WHERE a = ? OR b = ?').run(sessionId, sessionId);
 }
 
 /** JSON.parse that returns `unknown` (and null on bad JSON): stored rows
