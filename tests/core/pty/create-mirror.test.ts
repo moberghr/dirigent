@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMirror, terminalEngine } from '../../../src/core/pty/create-mirror.js';
 import { GhosttyMirror } from '../../../src/core/pty/ghostty-mirror.js';
 import type { TerminalMirror } from '../../../src/core/pty/mirror.js';
+import { surviveParseThrow } from '../../../src/core/pty/parse-guard.js';
+import type { ScreenMirror } from '../../../src/core/pty/screen-mirror.js';
 import { TerminalColors } from '../../../src/core/pty/terminal-colors.js';
 
 const open: TerminalMirror[] = [];
@@ -54,6 +56,29 @@ describe('a libghostty screen copy whose module fails', () => {
     const rows = m.screenText().split('\n');
     expect(rows).toHaveLength(6);
     expect(rows[0]).toBe('x'.repeat(30));
+  });
+
+  it('and xterm’s copy is under the parse guard: a parse of its that throws is survived', async () => {
+    const m = make(20, 4);
+    vi.spyOn(GhosttyMirror.prototype, 'write').mockImplementation(trap);
+    await write(m, 'kept ');
+    const before = process.listeners('uncaughtException');
+    process.removeAllListeners('uncaughtException');
+    const survived: boolean[] = [];
+    process.on('uncaughtException', (err) => survived.push(surviveParseThrow(err)));
+    try {
+      const { terminal } = (m as unknown as { inner: ScreenMirror }).inner;
+      terminal.parser.registerCsiHandler({ final: 'z' }, () => {
+        throw new Error('made-up parse error');
+      });
+      m.write('\x1b[z');
+      await write(m, 'after');
+    } finally {
+      process.removeAllListeners('uncaughtException');
+      for (const l of before) process.on('uncaughtException', l);
+    }
+    expect(survived).toEqual([true]);
+    expect(m.screenText().split('\n')[0]).toBe('kept after');
   });
 
   it('and one that can’t even be freed throws nothing', () => {

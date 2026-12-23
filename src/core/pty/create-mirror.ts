@@ -37,7 +37,7 @@ let warnedFailed = false;
  * throws (a wasm trap leaves the instance unusable) frees it and goes on with xterm's at the same grid. The old screen
  * can't be read any more, so the new copy starts empty, with the output that failed, and fills as the agent redraws.
  */
-class GuardedMirror implements TerminalMirror {
+class FallbackMirror implements TerminalMirror {
   private failed = false;
   private answers: MirrorAnswers | null = null;
 
@@ -113,14 +113,14 @@ class GuardedMirror implements TerminalMirror {
 
 /**
  * A screen copy on the engine asked for (read now: once per terminal). If libghostty-vt can't be loaded, the copy is
- * xterm's and that is reported once per process; if it fails later, that terminal's copy becomes xterm's (GuardedMirror).
+ * xterm's and that is reported once per process; if it fails later, that terminal's copy becomes xterm's (FallbackMirror).
  * The PTY host never fails over it.
  */
 export function createMirror(cols: number, rows: number, opts: { windowsPty?: WindowsPty; engine?: TerminalEngine } = {}): TerminalMirror {
   const engine = opts.engine ?? terminalEngine();
   if (engine === 'ghostty') {
     try {
-      return new GuardedMirror(new GhosttyMirror(cols, rows, undefined, { windowsPty: opts.windowsPty }), cols, rows, opts.windowsPty);
+      return new FallbackMirror(new GhosttyMirror(cols, rows, undefined, { windowsPty: opts.windowsPty }), cols, rows, opts.windowsPty);
     } catch (err) {
       if (!warned) {
         warned = true;

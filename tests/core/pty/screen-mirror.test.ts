@@ -582,3 +582,219 @@ describe('ScreenMirror in-band status (stream-status.ts): what the parser hands 
     expect(m.streamSignal()).toBeNull();
   });
 });
+
+describe('ScreenMirror.rebuild: after a parse that threw', () => {
+  /** CSI z made to throw, as an xterm bug would: the throw leaves xterm's write queue standing. */
+  const THROWS = `${CSI}z`;
+  function throwing(m: ScreenMirror): void {
+    m.terminal.parser.registerCsiHandler({ final: 'z' }, () => {
+      throw new Error('made-up parse error');
+    });
+  }
+  /** Runs `fn` with the process's uncaught-exception handlers replaced by one that collects (the runner's would fail the test). */
+  async function catching(fn: (caught: unknown[]) => Promise<void>): Promise<void> {
+    const before = process.listeners('uncaughtException');
+    process.removeAllListeners('uncaughtException');
+    const caught: unknown[] = [];
+    process.on('uncaughtException', (err) => void caught.push(err));
+    try {
+      await fn(caught);
+    } finally {
+      process.removeAllListeners('uncaughtException');
+      for (const l of before) process.on('uncaughtException', l);
+    }
+  }
+  const until = async (cond: () => boolean) => {
+    for (let i = 0; i < 200 && !cond(); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(cond()).toBe(true);
+  };
+
+  it('a parse that throws leaves the mirror stuck, with what was queued behind it never parsed', async () => {
+    await catching(async (caught) => {
+      const m = mirror(20, 5);
+      throwing(m);
+      expect(m.stuck()).toBe(false);
+      m.write(`before${THROWS}`);
+      m.write('after');
+      await until(() => caught.length === 1);
+      expect(m.stuck()).toBe(true);
+      expect(String((caught[0] as Error).stack)).toMatch(/xterm/);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(m.screenText()).not.toContain('after');
+    });
+  });
+
+  it('rebuilt, it keeps the screen it had, parses what was queued behind and new output, at the same grid', async () => {
+    await catching(async (caught) => {
+      const m = mirror(20, 5);
+      await write(m, `one\r\n${CSI}?25l${CSI}?1006h${ESC}]2;my title\x07`);
+      throwing(m);
+      let done = 0;
+      m.write(`two${THROWS}`, () => done++);
+      m.write('three', () => done++);
+      // Asked behind the piece that throws: on the stuck terminal neither would ever be answered.
+      const waiting = m.snapshotSettled();
+      const settled = m.settled();
+      m.resize(30, 6);
+      await until(() => caught.length === 1);
+      const stuckTerminal = m.terminal;
+
+      m.rebuild();
+      expect(m.stuck()).toBe(false);
+      expect(m.terminal).not.toBe(stuckTerminal);
+      await write(m, ' four');
+      await settled;
+      // 'two' was parsed before the throw; the piece that threw is not parsed again.
+      expect(m.screenText().split('\n').slice(0, 2)).toEqual(['one', 'twothree four']);
+      expect(done).toBe(2);
+      expect([m.terminal.cols, m.terminal.rows]).toEqual([30, 6]);
+      expect(m.state()).toMatchObject({ cursorHidden: true, title: 'my title', mouseEncoding: [{ mode: 1006, on: true }] });
+      expect(await waiting).toContain('twothree');
+      // And a fresh terminal written its snapshot shows the same.
+      const view = browserLike(30, 6);
+      await write(view, m.snapshot()!);
+      expect(view.buffer.active.getLine(1)?.translateToString(true)).toBe('twothree four');
+    });
+  });
+
+  it('the refill is never answered, and queries after it are', async () => {
+    await catching(async (caught) => {
+      const m = mirror(20, 5);
+      const sent: string[] = [];
+      let answer = true;
+      m.answerQueries({ now: () => answer, send: (r) => sent.push(r), colors: new TerminalColors() });
+      throwing(m);
+      m.write(`x${THROWS}`);
+      await until(() => caught.length === 1);
+      sent.length = 0;
+      m.rebuild();
+      await m.settled();
+      expect(sent).toEqual([]);
+      await write(m, `${CSI}6n`);
+      expect(sent).toEqual([`${CSI}1;2R`]);
+      answer = false;
+      await write(m, `${CSI}6n`);
+      expect(sent).toHaveLength(1);
+    });
+  });
+
+  it('rebuilt blank, no cell of the old screen is carried over, its modes are, and it still parses', async () => {
+    await catching(async (caught) => {
+      const m = mirror(20, 5);
+      // An agent on the alternate screen that stated its modes once: mouse, bracketed paste, keyboard flags, no cursor.
+      await write(m, `shell${CSI}?1049h${CSI}?1000h${CSI}?1006h${CSI}?2004h${CSI}>1u${CSI}?25lold screen${ESC}]2;kept\x07`);
+      throwing(m);
+      m.write(THROWS);
+      m.write(`${CSI}Hnew`);
+      await until(() => caught.length === 1);
+      m.rebuild(true);
+      await m.settled();
+      expect(m.screenText()).not.toContain('old screen');
+      expect(m.screenText().split('\n')[0]).toBe('new');
+      expect(m.terminal.buffer.active.type).toBe('alternate');
+      expect(m.terminal.modes).toMatchObject({ mouseTrackingMode: 'vt200', bracketedPasteMode: true });
+      expect(m.state()).toMatchObject({ title: 'kept', cursorHidden: true, mouseEncoding: [{ mode: 1006, on: true }] });
+      expect(m.state().alternate.keyboardFlags).toEqual([1]);
+      // So a client attaching now is put in them too.
+      const view = browserLike(20, 5);
+      await write(view, m.snapshot()!);
+      expect(view.buffer.active.type).toBe('alternate');
+      expect(view.modes).toMatchObject({ mouseTrackingMode: 'vt200', bracketedPasteMode: true });
+    });
+  });
+
+  it("the replaced terminal's late callbacks touch nothing: each write's callback runs once, and the queue stays the new one's", async () => {
+    // A healthy mirror rebuilt with its writes still queued (what happens to one that only looked stuck when another
+    // threw): xterm's dispose leaves its timer, so the old terminal parses them after all and runs their callbacks.
+    const m = mirror(20, 5);
+    const done = [0, 0, 0];
+    m.write('a', () => done[0]++);
+    m.write('b', () => done[1]++);
+    m.write('c', () => done[2]++);
+    m.rebuild();
+    await m.settled();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(done).toEqual([1, 1, 1]);
+    expect(m.stuck()).toBe(false);
+    await write(m, 'd');
+    // The first piece is the one taken to have thrown: dropped.
+    expect(m.screenText().split('\n')[0]).toBe('bcd');
+    expect(m.snapshot()).toContain('bcd');
+  });
+
+  it("the replaced terminal's late parse touches nothing either: no state, no status, no reply to the agent", async () => {
+    // As above. The hooks and listeners don't ask whose terminal they are on: xterm's dispose takes them off (6.0.0).
+    // This fails if an xterm to come no longer does.
+    const m = mirror(20, 5);
+    const sent: string[] = [];
+    m.answerQueries({ now: () => true, send: (r) => sent.push(r), colors: new TerminalColors() });
+    const old = m.terminal;
+    let oldParsed = false;
+    m.write(`${ESC}]2;stale\x07${CSI}?25l${CSI}?1006h${CSI}2;4r${ESC}7${CSI}>1u${ESC}(0${ESC}]9;4;1;50\x07`);
+    m.rebuild();
+    // Queries parsed on the old terminal while the new one answers for a piece of its own.
+    old.write(`${CSI}6n${CSI}c${ESC}]11;?\x07`, () => (oldParsed = true));
+    const before = m.state();
+    (m as unknown as { answering: boolean }).answering = true;
+    await new Promise((r) => setTimeout(r, 50));
+    await m.settled();
+    expect(oldParsed).toBe(true);
+    expect(sent).toEqual([]);
+    expect(m.state()).toEqual(before);
+    expect(m.streamSignal()).toBeNull();
+    // The terminal of now is followed as ever.
+    await write(m, `${ESC}]2;now\x07${CSI}?25l${CSI}6n`);
+    expect(m.state()).toMatchObject({ title: 'now', cursorHidden: true });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('retired, it parses nothing more and has no screen to give; what waited is answered, and nothing hangs', async () => {
+    await catching(async (caught) => {
+      const m = mirror(20, 5);
+      await write(m, 'old');
+      throwing(m);
+      let done = 0;
+      m.write(THROWS, () => done++);
+      m.write('queued', () => done++);
+      const waiting = m.snapshotSettled();
+      const settled = m.settled();
+      await until(() => caught.length === 1);
+      m.retire();
+      await settled;
+      expect(await waiting).toBeNull();
+      expect(done).toBe(2);
+      expect(m.stuck()).toBe(false);
+      m.write('later', () => done++);
+      m.resize(30, 6);
+      expect(done).toBe(3);
+      await m.settled();
+      expect(m.snapshot()).toBeNull();
+      expect(await m.snapshotSettled()).toBeNull();
+      expect(m.promptScreen()).toBeNull();
+      expect(m.screenText().trim()).toBe('');
+      m.rebuild();
+      expect(m.snapshot()).toBeNull();
+      m.dispose();
+    });
+  });
+
+  it('a disposed mirror is not stuck and a rebuild of it does nothing', () => {
+    const m = new ScreenMirror(10, 3);
+    const t = m.terminal;
+    m.dispose();
+    m.rebuild();
+    expect(m.stuck()).toBe(false);
+    expect(m.terminal).toBe(t);
+  });
+
+  it('a caller callback that throws does not stop the queue', async () => {
+    const m = mirror(20, 5);
+    swallowed.length = 0;
+    m.write('a', () => {
+      throw new Error('caller');
+    });
+    await write(m, 'b');
+    expect(m.screenText().split('\n')[0]).toBe('ab');
+    expect(swallowed).toContain('screen copy: a write callback');
+  });
+});

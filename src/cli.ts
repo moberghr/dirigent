@@ -49,6 +49,7 @@ export const COMMANDS: Array<{ names: string[]; load: () => Promise<CommandModul
   { names: ['read'], load: async () => (await import('./commands/read.js')).readCommand },
   { names: ['screen'], load: async () => (await import('./commands/screen.js')).screenCommand },
   { names: ['send'], load: async () => (await import('./commands/send.js')).sendCommand },
+  { names: ['holds'], load: async () => (await import('./commands/holds.js')).holdsCommand },
   { names: ['wait'], load: async () => (await import('./commands/wait.js')).waitCommand },
   { names: ['start'], load: async () => (await import('./commands/start.js')).startCommand },
   { names: ['stop'], load: async () => (await import('./commands/stop.js')).stopCommand },
