@@ -1,14 +1,14 @@
 # libghostty-vt 1.0.1 (WebAssembly)
 
-The terminal emulator library of [Ghostty](https://ghostty.org), as its official prebuilt WebAssembly modules. work
+The terminal emulator library of [Ghostty](https://ghostty.org), as its official prebuilt WebAssembly modules. Dirigent
 uses it as an optional engine for the PTY host's copy of each terminal's screen (`src/core/pty/ghostty-mirror.ts`,
-bound in `src/core/pty/ghostty/`), picked with config `terminalEngine: "ghostty"` or `WORK_TERMINAL_ENGINE=ghostty`
-(`.claude/references/work/configuration.md`). The default engine is @xterm/headless; nothing here is read unless
-ghostty is picked.
+bound in `src/core/pty/ghostty/`) and for the Terminal tab, picked with config `terminalEngine: "ghostty"` (the host
+also by `WORK_TERMINAL_ENGINE=ghostty`, the tab by `?terminalEngine=ghostty`; `.claude/references/work/configuration.md`).
+The default engine is xterm.js, in both; nothing here is read unless ghostty is picked.
 
 | File | What | SHA-256 |
 |---|---|---|
-| `ghostty-vt-1.0.1.wasm` | the fast build (ReleaseFast) — the one work loads | `2ee8434a58866aa3ce43cebbbf284d684f5f5b64c4f6040fa031cfe789e11646` |
+| `ghostty-vt-1.0.1.wasm` | the fast build (ReleaseFast) — the one Dirigent loads | `2ee8434a58866aa3ce43cebbbf284d684f5f5b64c4f6040fa031cfe789e11646` |
 | `ghostty-vt-1.0.1-small.wasm` | the small build (ReleaseSmall) — kept for size/speed comparisons, not loaded | `e226900d2126faab515668e5400b69fc78ba3d99aaf9525b325f79707b29bf01` |
 | `LICENSE` | Ghostty's licence: MIT | |
 
@@ -24,7 +24,7 @@ Source: <https://release.files.ghostty.org/libghostty-vt/1.0.1/> (the release's 
   package's `files`, so npm installs carry it.
 - **Browser** (the Terminal tab's ghostty engine, `src/web/.../Terminal/engine/ghostty-engine.ts`): Vite emits the
   module as a hashed asset (`new URL('…/ghostty-vt-1.0.1.wasm', import.meta.url)`, so its version is in that path too);
-  `work web` serves it as `application/wasm`. Fetched only when that engine is picked.
+  `dirigent web` serves it as `application/wasm`. Fetched only when that engine is picked.
 - **Desktop app**: `desktop/scripts/stage-cli.mjs` copies the package's `files` (so `dist/`, wasm included); it needs
   no change of its own.
 

@@ -700,9 +700,9 @@ The same page-wide clear follows a `webglcontextrestored` on any terminal: on a 
 
 ## The libghostty engine
 
-Everything above was written for the xterm screen copy, `ScreenMirror` (@xterm/headless), which stays as the
-fallback. The default is `GhosttyMirror` (`core/pty/ghostty-mirror.ts`, on libghostty-vt's wasm build:
-`vendor/libghostty-vt/README.md`); config `terminalEngine` / `WORK_TERMINAL_ENGINE` picks per terminal (`create-mirror.ts`,
+Everything above was written for the xterm screen copy, `ScreenMirror` (@xterm/headless), which is the default.
+`GhosttyMirror` (`core/pty/ghostty-mirror.ts`, on libghostty-vt's wasm build: `vendor/libghostty-vt/README.md`) is
+opt-in; config `terminalEngine` / `WORK_TERMINAL_ENGINE` picks per terminal (`create-mirror.ts`,
 falling back to xterm with one warning if the module can't load). Pacing, the output tail and reattaching where you
 left off work on the output stream, not on the screen copy: they are the same on either. Both implement `TerminalMirror` (`mirror.ts`); the
 snapshot is the same layout (`START`, screen, state, never 2026, no palette), whichever engine the browser draws with
@@ -718,6 +718,14 @@ snapshot is the same layout (`START`, screen, state, never 2026, no palette), wh
   answer. Nothing else is tracked by hand; the only tables are the reply translation (DA1/DA2 as xterm.js's,
   colour replies from `TerminalColors`) and the replies dropped (XTVERSION, DA3, XTGETTCAP, `CSI ? u`, kitty
   graphics, the OSC 7501 probe). OSC 9;4 / 7501 come from libghostty's own parser (`programReport`).
+- § **A failing module costs one screen copy, never the host** (`GuardedMirror`, `create-mirror.ts`): a write or resize that
+  throws (a wasm trap leaves the instance unusable) frees it, and that terminal goes on with a `ScreenMirror` at the
+  same grid. The old screen can't be read any more, so the new copy starts with the output that failed and fills as the
+  agent redraws. Reported once per process; each one is in the debug log.
+- **A sequence too long to copy** (unfinished, over the 64 KiB libghostty keeps: a pasted image): the snapshot is the screen
+  with the default cursor shape, scroll region and saved cursor, without the normal screen under an alternate one and
+  without the sequence so far.
+- **Mode 2048** (resizes reported in the output) is answered as not known, as xterm.js does: the host never sends them.
 - **Writes are parsed in the call**, so there is no write queue: a resize applies at once and `snapshotSettled` takes
   the snapshot now. A snapshot taken mid-sequence ends with the sequence so far (`continuation`), so the output after
   it completes it; ScreenMirror has no such tail (an attach between pieces cut mid-sequence draws the rest as text).
@@ -739,9 +747,15 @@ perf log and when to fit; what parses, draws, measures and turns keys into bytes
 
 - **Which:** `?terminalEngine=ghostty|xterm` on the page's address (kept in this browser's localStorage; `?terminalEngine=`
   forgets it), else the `terminalEngine` setting (the same key as the mirror's; read once per page in the background and
-  remembered for the next load, so the first terminal never waits for it), else libghostty-vt (`engineChoice`). If its module can't be loaded the tab
+  remembered for the next load), else xterm.js (`engineChoice`). Only the first terminal of a browser that has never read the
+  setting waits for it, for at most 1 s (`engineSettled`). If libghostty's module can't be loaded the tab
   draws with xterm.js and its corner says why.
-- **xterm.js** (`engine/xterm-engine.ts`, the fallback, and what `terminalEngine: xterm` picks): unchanged — WebGL with its retry, fonts, copy, links, Unicode 11.
+- **xterm.js** (`engine/xterm-engine.ts`, the default, and the fallback): WebGL with its retry and the page's glyph atlas, fonts,
+  copy, links, Unicode 11.
+- **Both** take the terminal style (`restyle`), the links to files (`EngineLinks`: PtyView looks paths up, opens them and has
+  their menu), `file://` hyperlinks, the Mac's line keys (`lineKey`), the text the agent copied when you dragged over it
+  (`agent-copy-events.ts`; libghostty doesn't say an OSC 52 came, so its engine looks for one in the output in the seconds
+  after your drag, `Osc52Reader`), and dictated text (`input`, `bracketedPaste`).
 - **libghostty-vt** (`engine/ghostty-engine.ts`, its own chunk, loaded with `import()` only when picked): the module is
   a served asset (`new URL(... .wasm, import.meta.url)`; `spa-handler.ts` serves it as `application/wasm`), compiled
   once per page, a fresh instance per terminal. The binding is the mirror's: `wasm-core.ts`, `vt-terminal.ts`,
@@ -762,7 +776,11 @@ perf log and when to fit; what parses, draws, measures and turns keys into bytes
   the emoji font draws them wider). A program may still turn it off.
 - **Input:** a hidden textarea; keys through libghostty's key encoder (kitty flags, DECCKM, modifyOtherKeys as the
   program set them; `keyInput` maps a browser event), pastes through its paste encoder (2004), focus reports (1004).
-  Shift+Enter is ESC CR unless the program asked for kitty keys. Replies (`WRITE_PTY`) go out once, after the write,
+  Shift+Enter is ESC CR unless the program asked for kitty keys. A paste's line ends are each one CR, as xterm.js's.
+  AltGr's character has spent the Ctrl and Alt Windows reports with it (`@` on a Croatian keyboard). A dead key is left to
+  the browser, whose composed character comes as composed text; text being composed is shown in the textarea itself, at
+  the cursor. Ctrl with 0 to 9, plus and minus stay the browser's (zoom, tabs; not on a Mac, where they are ⌘'s). Tested with
+  made-up events only (`tests/web/ghostty-engine.test.ts`), not on real Windows or Japanese keyboards. Replies (`WRITE_PTY`) go out once, after the write,
   translated as the mirror's (`translateReplies`, colour replies passed through: this terminal has the real colours).
 - **Scrollback:** libghostty's viewport (wheel, Shift+PageUp/PageDown); new output never moves a view scrolled up;
   typing returns it to the bottom. On the alternate screen, when no program has the mouse, the wheel is arrow keys
@@ -771,10 +789,11 @@ perf log and when to fit; what parses, draws, measures and turns keys into bytes
   once the pointer passes its middle), a double click a word, a triple click the whole line (wrapped rows with it),
   Shift+click moves the nearer end; a drag past the top or bottom edge scrolls the view a row every 50 ms
   (`AUTOSCROLL_TICK`, our timer). The selection is the terminal's own, so it stays on its text as output scrolls and
-  works in the scrollback. Each row's selected columns come from the render state and are painted as xterm.js paints
-  its default selection: white at 30% over the backgrounds, under the text. Typing (or a paste) clears it, as xterm.js's
+  works in the scrollback. Each row's selected columns come from the render state and are painted in the
+  theme's selection colour over the backgrounds, under the text, as xterm.js does. Typing (or a paste) clears it, as xterm.js's
   `onUserInput` does. While a program has the mouse, selecting needs Shift held.
-- **Copy:** Ctrl+C with a selection copies (and clears it), without one it is ^C; the browser's own copy (⌘C, menus) is
+- **Copy:** Ctrl+C, Ctrl+Shift+C or Ctrl+Insert with a selection copies (and clears it), Ctrl+C without one is ^C; the browser's own copy (⌘C, menus: a
+  right-click puts the textarea, holding the selection, under the pointer, so its menu offers Copy and Paste) is
   handled on the box's `copy` event — both as xterm-engine's. The text is libghostty's formatter over the selection
   (soft-wrapped rows joined, trailing blanks trimmed), and its VT form gives the bold and italic marks (`markedVt`,
   checked against the text with `markedOr`); then `terminalCopy` and `writeRich` as xterm's path.
@@ -787,9 +806,12 @@ perf log and when to fit; what parses, draws, measures and turns keys into bytes
   `ghostty-pointer.ts`, `urlAt`) is underlined with a pointer cursor while hovered (an OSC 8 link's address in the
   tooltip, as xterm's `linkHandler.hover`); a click without a drag opens it with `openLink` (http/https only), which
   both engines share from `terminal-engine.ts`. Not while a program has the mouse.
+- **Another screen's scale:** a `matchMedia` query for the current scale, made again after each change, measures and draws at
+  once when the window moves to a monitor of another scale or the page is zoomed.
 - **Testing:** the box has `wdScreenText()` (the rows as last drawn) for `e2e/ghostty-terminal.spec.ts`.
 - **Not yet:** search, an accessibility tree, ligatures and font fallback tuning.
 - **Known differences from xterm.js:** shades (░▒▓) are drawn as translucent fills, not dither patterns;
   `setWindowsPty` is a no-op (libghostty always reflows); the corner never says DOM/WebGL (`ghostty`); a drag's end
   cell follows libghostty's half-cell rule (xterm.js takes the cell under the pointer); Shift+click extends from the
-  selection's nearer end, not from the original press; middle-click and right-click do nothing without mouse reporting.
+  selection's nearer end, not from the original press; a middle-click does nothing without mouse reporting; links and paths need Shift held
+  while a program has the mouse; a path that starts above the view isn't found.

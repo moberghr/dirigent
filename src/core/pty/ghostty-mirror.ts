@@ -78,8 +78,8 @@ function parseRegion(reply: string, rows: number): Region | null {
 const regionText = (r: Region): string => `${CSI}${r.top + 1};${r.bottom + 1}r`;
 
 /**
- * The PTY host's copy of a terminal's screen on libghostty-vt (its wasm build, bound in core/pty/ghostty/), the default
- * engine (ScreenMirror, on xterm, is the fallback: mirror.ts). The snapshot is the same
+ * The PTY host's copy of a terminal's screen on libghostty-vt (its wasm build, bound in core/pty/ghostty/), picked
+ * with config `terminalEngine` (ScreenMirror, on xterm, is the default: mirror.ts). The snapshot is the same
  * kind of plain VT bytes, laid out as ScreenMirror's: START, the screen (and scrollback), then the state.
  *
  * The state is read from libghostty, not followed by hand: modes, title, kitty flags, the cursor, the pen and
@@ -189,8 +189,18 @@ export class GhosttyMirror implements TerminalMirror {
         return START + this.graphemes(t) + this.body(t, scrollback) + this.rehydrate(t, { cursorStyle, region, saved });
       }
       const heard: string[] = [];
-      const copy = t.clone({ reply: (r) => heard.push(r) });
-      probe = copy;
+      try {
+        probe = t.clone({ reply: (r) => heard.push(r) });
+      } catch (err) {
+        // An unfinished sequence longer than libghostty keeps (64 KiB: a pasted image, say) can't be copied. The screen
+        // itself is whole: sent with the defaults for what only a copy can be asked, and nothing of the normal screen
+        // under an alternate one.
+        logSwallowed('screen copy: copy the terminal for a snapshot', err);
+        const above = t.screen() === 'alternate' ? ENTER_ALT + this.body(t, false) : this.body(t, scrollback);
+        const saved = { x: 0, y: 0, pendingWrap: false };
+        return START + this.graphemes(t) + above + this.rehydrate(t, { cursorStyle: DEFAULT_CURSOR_STYLE, region: null, saved });
+      }
+      const copy = probe;
       const ask = (query: string): string => {
         heard.length = 0;
         copy.write(query);

@@ -186,9 +186,9 @@ export interface WorkConfig {
    */
   useBundledConpty?: boolean;
   /**
-   * The engine of the PTY host's screen copy (pty/mirror.ts): `xterm` (@xterm/headless, the default) or `ghostty`
-   * (libghostty-vt's wasm build, for comparing them). The `WORK_TERMINAL_ENGINE` environment variable wins over
-   * it. Read at each terminal start; a running one keeps what it has.
+   * The engine of the PTY host's screen copy (pty/mirror.ts) and of the Terminal tab: `xterm` (xterm.js, the default)
+   * or `ghostty` (libghostty-vt's wasm build). The `WORK_TERMINAL_ENGINE` environment variable wins over it in the
+   * host. Read at each terminal start; a running one keeps what it has.
    */
   terminalEngine?: 'xterm' | 'ghostty';
   /**

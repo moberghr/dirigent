@@ -735,3 +735,45 @@ describe('a GhosttyMirror snapshot that cannot be taken', () => {
     m.dispose();
   });
 });
+
+describe('a snapshot inside an escape sequence too long to copy (over 64 KiB)', () => {
+  // What makes a snapshot ask a copy: a sequence unfinished. libghostty keeps 64 KiB of one.
+  const LONG = `${ESC}]1337;File=:${'A'.repeat(70_000)}`;
+
+  it('is the screen, its colours and cursor', async () => {
+    const m = ghostty(20, 4);
+    m.write(`one\r\n${CSI}31mtwo${LONG}`);
+    const target = browserLike(20, 4);
+    const snapshot = m.snapshot();
+    expect(snapshot).not.toBeNull();
+    await write(target, snapshot!);
+    const line = (y: number) => target.buffer.active.getLine(y)!.translateToString(true);
+    expect([line(0), line(1)]).toEqual(['one', 'two']);
+    expect([target.buffer.active.cursorX, target.buffer.active.cursorY]).toEqual([3, 1]);
+    expect(target.buffer.active.getLine(1)!.getCell(0)!.getFgColor()).toBe(1);
+  });
+
+  it('on the alternate screen, that screen', async () => {
+    const m = ghostty(20, 4);
+    m.write(`normal${CSI}?1049h${CSI}Halt${LONG}`);
+    const target = browserLike(20, 4);
+    await write(target, m.snapshot()!);
+    expect(target.buffer.active.type).toBe('alternate');
+    expect(target.buffer.active.getLine(0)!.translateToString(true)).toBe('alt');
+  });
+});
+
+describe('mode 2048 (resizes reported in the output)', () => {
+  it('is answered as not known, as xterm.js answers it, set or not', async () => {
+    const xterm = await ask(browserLike(20, 4), `${CSI}?2048$p`);
+    expect(xterm).toBe(`${CSI}?2048;0$y`);
+    for (const reply of [`${CSI}?2048;1$y`, `${CSI}?2048;2$y`]) expect(translateReply(reply)).toBe(xterm);
+    expect(translateReply(`${CSI}?2004;1$y`)).toBe(`${CSI}?2004;1$y`);
+    const m = ghostty(20, 4);
+    const answers: string[] = [];
+    m.answerQueries({ now: () => true, send: (r) => answers.push(r), colors: new TerminalColors() });
+    m.write(`${CSI}?2048h${CSI}?2048$p`);
+    expect(answers).toContain(xterm);
+    expect(answers.join('')).not.toMatch(/2048;[1-4]/);
+  });
+});

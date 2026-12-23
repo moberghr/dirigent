@@ -16,6 +16,8 @@ const XTERM_DA2 = `${CSI}>0;276;0c`;
  * answers it: terminal-rendering.md).
  */
 const DROPPED = [/^\x1bP>\|/, /^\x1bP!\|/, /^\x1bP[01]\+r/, /^\x1b\[\?\d*u$/, /^\x1b_G/, /^\x1b\]7501;/];
+/** Whether it knows mode 2048 (resizes reported in the output): xterm.js doesn't, and the host sends no such reports. */
+const RESIZE_REPORTS = /^\x1b\[\?2048;\d+\$y$/;
 const COLOR_REPLY = /^\x1b\]((?:1[012])|4;\d+);/;
 
 /**
@@ -28,6 +30,7 @@ export function translateReply(reply: string, colors?: Pick<TerminalColors, 'rep
   if (colors && color) return colors.reply(color[1].startsWith('4;') ? `4;${Number(color[1].slice(2))}` : color[1]);
   if (/^\x1b\[\?[\d;]*c$/.test(reply)) return XTERM_DA1;
   if (/^\x1b\[>[\d;]*c$/.test(reply)) return XTERM_DA2;
+  if (RESIZE_REPORTS.test(reply)) return `${CSI}?2048;0$y`;
   return DROPPED.some((re) => re.test(reply)) ? null : reply;
 }
 
