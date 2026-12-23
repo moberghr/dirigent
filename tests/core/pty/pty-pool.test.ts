@@ -557,6 +557,35 @@ describe('ensurePty', () => {
   });
 });
 
+describe('the assistant: a new conversation once the old one went quiet', () => {
+  const MIN = 60_000;
+  it('spawned with no prompt lately (or none ever): fresh; asked something a minute ago: it continues', async () => {
+    const pool = await freshPool();
+    const { noteAssistantPrompt } = await import('../../../src/core/agents/assistant.js');
+    expect(pool.assistantSpec().fresh).toBe(true); // never asked anything
+    noteAssistantPrompt(Date.now() - MIN);
+    expect(pool.assistantSpec().fresh).toBeUndefined();
+    noteAssistantPrompt(Date.now() - 31 * MIN);
+    expect(pool.assistantSpec().fresh).toBe(true);
+  });
+
+  it('the pane opening stops a running one gone quiet, so the next attach starts it fresh; one in use is kept', async () => {
+    const pool = await freshPool();
+    const { noteAssistantPrompt } = await import('../../../src/core/agents/assistant.js');
+    expect(await pool.freshenAssistant()).toBe(false); // nothing runs: nothing to stop
+    noteAssistantPrompt(Date.now() - MIN);
+    await pool.ensurePty('assistant');
+    expect(host.spawned.at(-1)!.spec).not.toHaveProperty('fresh');
+    expect(await pool.freshenAssistant()).toBe(false);
+    expect(host.killed).toEqual([]);
+    noteAssistantPrompt(Date.now() - 31 * MIN);
+    expect(await pool.freshenAssistant()).toBe(true);
+    expect(host.killed).toEqual(['assistant']);
+    await pool.ensurePty('assistant');
+    expect(host.spawned.at(-1)!.spec).toMatchObject({ fresh: true });
+  });
+});
+
 describe('ensurePty for a terminal reconnecting with its screen kept (attachOnly)', () => {
   it('attaches to what runs, and never starts a host or an agent', async () => {
     hostRunning = true;

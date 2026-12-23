@@ -905,6 +905,11 @@ export function fetchSessionHistory(
   }));
 }
 
+/** The Ctrl+K pane opened: `fresh` when the server ended a conversation gone quiet (attach again: a new one starts). */
+export function assistantOpened(): Promise<{ fresh: boolean }> {
+  return postJson('/api/assistant/open', {});
+}
+
 /** What the dashboard shows, for the Ctrl+K assistant's context. */
 export function reportAssistantView(view: AssistantView): Promise<{ ok: true }> {
   return postJson('/api/assistant/context', view);

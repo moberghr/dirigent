@@ -1343,6 +1343,8 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     scenario.setAssistantView(`the ${body.tab} tab${typeof body.sessionId === 'string' ? ` (session ${body.sessionId})` : ''}`);
     return c.json({ ok: true });
   });
+  // The pretend assistant has no conversation to end.
+  app.post('/api/assistant/open', (c) => c.json({ fresh: false }));
   app.get('/api/cleanup', (c) => c.json(scenario.cleanup()));
   app.post('/api/cleanup/scan', (c) => c.json(scenario.cleanupScan()));
   app.post('/api/cleanup/apply', async (c) => {

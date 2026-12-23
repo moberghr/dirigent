@@ -9,8 +9,10 @@ import type { AgentAdapter, AllowRule, WorkHook } from './types.js';
 import { branchesText } from '../sessions/branch-view.js';
 
 /**
- * The dashboard assistant (Ctrl+K): a persistent agent session in the PTY
- * host, like any worktree's, with its own folder under ~/.work/assistant. It
+ * The dashboard assistant (Ctrl+K): an agent session in the PTY host, like
+ * any worktree's, with its own folder under ~/.work/assistant — its
+ * conversation kept while you use it, a new one once it went quiet
+ * (`FRESH_AFTER_MS`). It
  * runs config `assistantAgent` (Claude Code by default; `assistantAgent()`).
  *
  * That folder is written by work: the agent's instructions file (CLAUDE.md
@@ -36,6 +38,43 @@ export function assistantDir(): string {
   return path.join(getConfigDir(), 'assistant');
 }
 const contextFile = () => path.join(assistantDir(), 'context.json');
+
+/**
+ * A conversation quiet this long is over: the next open starts a new one (`assistantWentQuiet`). It is a throwaway
+ * helper over the dashboard's state, which is read again each time — an old conversation only adds views and
+ * sessions that are gone, and tokens. What should last belongs in its instructions, not its transcript.
+ */
+export const FRESH_AFTER_MS = 30 * 60_000;
+/** Output this recent: it may still be working on the last prompt (a long answer), never cut off. */
+export const BUSY_OUTPUT_MS = 2 * 60_000;
+const lastPromptFile = () => path.join(assistantDir(), 'last-prompt.json');
+
+/** The user sent it a prompt now (its turn-start hook). */
+export function noteAssistantPrompt(now = Date.now()): void {
+  fs.mkdirSync(assistantDir(), { recursive: true });
+  atomicWriteFile(lastPromptFile(), JSON.stringify({ at: new Date(now).toISOString() }));
+}
+
+/** When the user last sent it a prompt (ms); null when never, or unreadable. */
+export function assistantLastPromptMs(): number | null {
+  try {
+    const v = JSON.parse(fs.readFileSync(lastPromptFile(), 'utf-8')) as unknown;
+    const at = v && typeof v === 'object' ? (v as { at?: unknown }).at : undefined;
+    const ms = typeof at === 'string' ? Date.parse(at) : NaN;
+    return Number.isFinite(ms) ? ms : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Its conversation is over: no prompt for `FRESH_AFTER_MS` (or none recorded) and, when it runs, no output for
+ * `BUSY_OUTPUT_MS`. Pure.
+ */
+export function assistantWentQuiet(lastPromptMs: number | null, lastOutputMs: number | null, now = Date.now()): boolean {
+  if (lastPromptMs !== null && now - lastPromptMs < FRESH_AFTER_MS) return false;
+  return lastOutputMs === null || now - lastOutputMs >= BUSY_OUTPUT_MS;
+}
 
 /**
  * Read-only commands it may run without asking (each agent's adapter writes
