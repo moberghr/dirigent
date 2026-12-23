@@ -668,8 +668,21 @@ What a key costs between the press and its character on screen, and what the pag
 **Measured** with `scripts/terminal-bench/` (the real app from `dist/` in a throwaway HOME, a scripted agent that echoes at once, Chromium in a window on a 120 Hz screen, M3 Pro; times taken in the page by wrapping the socket and the WebGL draw calls, so two builds compare):
 
 - `bench.ts`: echo idle and while the agent repaints, a flood, opening, switching, reloading, scrolling. `--headed` for real numbers: headless Chromium paces its frames differently and reads about twice as slow.
+  `--engine xterm|xterm-dom|ghostty` picks the engine of the tab and the host both; its `cost` phase (Chromium only) is the
+  CPU time and memory of the page, the graphics process and the PTY host, in a page whose draw calls are left alone.
+- `others.ts`: both engines beside other web terminals, each alone in a bare page. The others are not dependencies: they are
+  installed in a folder of their own, given as `--packages`.
+- `corpora.ts`: the inputs, shared by `others.ts` and `scripts/terminal-engines.ts` (the two engines in the host, no browser).
 - `hops.ts`: the same echo with no browser. node-pty alone 0.5 ms; through the PTY host's socket 1.2 ms (p99 2 ms).
 - `frame-deferral.ts`: the bare-page experiment below.
+
+Two traps, both met in December 2026:
+
+- § **Measure on mains power.** On a battery under 20% Chromium draws 30 frames a second instead of 60. The output says `fps`:
+  check it before comparing runs.
+- § **A 2× screen must be a real one in Chromium** (`--force-device-scale-factor=2`, no emulated viewport). Under Playwright's
+  `deviceScaleFactor` the browser reports `devicePixelContentBoxSize` at 1×, from which xterm.js sizes its WebGL canvas: it
+  drew a quarter of the pixels and looked cheaper than it is. `screen` in the output lists the canvases' sizes.
 
 **The browser hands a key's echo over a frame late whenever the page animates.** After a key press Chromium runs the next frame before any other task, a socket's message included, if a frame is on its way. One always is while anything animates: a `requestAnimationFrame` loop, or a CSS animation, even one the compositor draws by itself (`transform`, `opacity`). The echo, back from the host after 1 ms, is then handed over after that frame and drawn in the next one. On a bare page (80 keys each):
 
@@ -762,6 +775,29 @@ snapshot is the same layout (`START`, screen, state, never 2026, no palette), wh
   flag stack is not readable (only the current flags are replayed); 1007 and 2031 are replayed only when they differ
   from libghostty's default, DECSCUSR 2 never; no resize without reflow (ConPTY's `windowsPty` only stops scrollback
   being pulled back); libghostty drops whole scrollback pages, so it is given twice `REPLAY_SCROLLBACK`.
+
+### The two engines measured
+
+`docs/benchmarks/terminal-engines.html` has every number with its spread (libghostty 1.1.0, M3 Pro, 23–24 December 2026). In short:
+
+| | xterm.js | libghostty |
+|---|---|---|
+| Host: CPU to read 1 MiB of build log | 23.5 ms | 5.0 ms |
+| Host: the same for an agent's redraws | 28.0 ms | 4.7 ms |
+| Host: a snapshot with 2,000 lines | 11.0 ms | 1.4 ms |
+| Host: memory of 20 terminals | 159 MiB | 102 MiB |
+| Tab: 200,000 lines until drawn, Chromium / WebKit | 675 / 686 ms | 548 / 473 ms |
+| Tab: a key's echo, agent idle, Chromium / WebKit | 3.0 / 12 ms | 2.5 / 12 ms (no clear difference) |
+| Tab: main-thread CPU for 5 s of repaints | 757 ms | 764 ms (no clear difference) |
+| Tab: main-thread CPU for 2 s of scrolling back | 554 ms | 776 ms |
+
+- **libghostty is worse at** scrolling back (40% more main-thread time, 57% on a page slowed six times), repaints on a slowed page
+  (18% more), the download (443 against 163 kB compressed) and a snapshot asked for twice (it keeps none; `ScreenMirror` does).
+- **1.1.0 against 1.0.1:** 7 of 30 inputs and sizes cost 3 to 20% less CPU, one 1% more, the rest show no difference. The small build
+  needs 2 to 17% more CPU in 20 of the 30, so the larger one is vendored.
+- **OSC 8 links** are xterm.js's weakest input (485 against 7.9 ms a MiB in the host). It is xterm.js itself, and it grows with the
+  scrollback; not looked into further.
+- **The JavaScript heap** leaves out wasm memory: compare the page process's memory, where the engines are within 7%.
 
 ## The Terminal tab's engines
 

@@ -2,19 +2,27 @@
  * What the Terminal tab costs, measured in the real app: work web and a PTY host from dist/ in a throwaway HOME
  * (e2e/fixtures.ts), a scripted agent (bench-ai.cjs), Chromium driven by Playwright. Run `npm run build` first.
  *
- *   npx tsx scripts/terminal-bench/bench.ts [--runs 3] [--only echo,stream,flood,open,scroll] [--headed]
+ *   npx tsx scripts/terminal-bench/bench.ts [--runs 3] [--only echo,stream,flood,open,scroll,cost] [--headed]
+ *           [--engine xterm|xterm-dom|ghostty]   (the tab and the PTY host both; xterm-dom: with WebGL refused)
  *           [--throttle 4] [--out file.json] [--label name] [--quiet-page] [--flood-lines 200000]
  *           [--browser webkit]   (the macOS desktop app's engine; no --throttle there)
+ *
+ * Measure on mains power: on a battery under 20% Chromium draws 30 frames a second instead of 60 (`fps` in the output).
  *
  * Times are taken in the page by wrapping what the app uses, not by the app's own meter, so two builds compare:
  *   sent     the socket's `input` frame leaves
  *   arrived  the first binary frame after it
- *   drawn    the first WebGL draw call after that (or, on the DOM renderer, the first frame)
+ *   drawn    the first draw after that: a WebGL draw call, a fillRect on libghostty's canvas, a row changed in the DOM
+ *
+ * `cost` (Chromium only) is what drawing costs, in a page of its own with the draw calls left alone: CPU time of the
+ * page's main thread, of its whole process, of the GPU process and of the PTY host, and the memory they hold.
  */
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, webkit, type Page } from '@playwright/test';
+import { chromium, webkit, type Browser, type Page } from '@playwright/test';
 import { WorkEnv } from '../../e2e/fixtures.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -25,9 +33,21 @@ const arg = (name: string, dflt: string) => {
   return i >= 0 && args[i + 1] ? args[i + 1]! : dflt;
 };
 const RUNS = Number(arg('runs', '3'));
-const ONLY = new Set(arg('only', 'echo,stream,flood,open,scroll').split(','));
+const ONLY = new Set(arg('only', 'echo,stream,flood,open,scroll,cost').split(','));
 const THROTTLE = Number(arg('throttle', '1'));
 const FLOOD_LINES = Number(arg('flood-lines', '200000'));
+const ENGINE = arg('engine', 'xterm');
+if (!['xterm', 'xterm-dom', 'ghostty'].includes(ENGINE)) throw new Error(`--engine ${ENGINE}: xterm, xterm-dom or ghostty`);
+const TERMINAL = ENGINE === 'ghostty' ? '.wd-pty-host .wd-ghostty canvas' : '.wd-pty-host .xterm';
+
+/**
+ * A retina screen. In Chromium a real one: Playwright's deviceScaleFactor leaves devicePixelContentBoxSize at 1×, from
+ * which xterm.js sizes its WebGL canvas — it then drew a quarter of the pixels everything else did. The window is taller
+ * than the page by the browser's own bars.
+ */
+const RETINA = ['--force-device-scale-factor=2', '--window-size=1440,987'];
+const SCREEN =
+  arg('browser', 'chromium') === 'webkit' ? { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 } : { viewport: null };
 
 interface Bench {
   sends: number[];
@@ -93,6 +113,87 @@ const echoStats = (b: Bench) => ({
   drawn: stat(b.echo.map((e) => e.drawn - e.sent)),
 });
 
+/** CPU time (ms) and memory (MB) of a process as `ps` says them (macOS and Linux). */
+function processUse(pid: number): { cpuMs: number; rssMb: number } {
+  const [time = '', rss = ''] = spawnSync('ps', ['-o', 'time=,rss=', '-p', String(pid)], { encoding: 'utf-8' })
+    .stdout.trim()
+    .split(/\s+/);
+  const parts = time.split(/[-:]/).map(Number);
+  return { cpuMs: parts.reduce((sum, n) => sum * 60 + n, 0) * 1000, rssMb: Number(rss) / 1024 };
+}
+
+/** What a terminal costs while the agent repaints, floods and is scrolled: a page of its own, its draw calls not wrapped. */
+async function costs(browser: Browser, page: Page, hostPid: number, add: (name: string, value: unknown) => void): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  const all = await browser.newBrowserCDPSession();
+  await cdp.send('Performance.enable');
+  const read = async () => {
+    const { metrics } = await cdp.send('Performance.getMetrics');
+    const metric = (name: string) => metrics.find((m) => m.name === name)?.value ?? 0;
+    const { processInfo } = await all.send('SystemInfo.getProcessInfo');
+    const of = (type: string) => processInfo.filter((p) => p.type === type);
+    const cpu = (type: string) => of(type).reduce((sum, p) => sum + p.cpuTime, 0) * 1000;
+    return {
+      mainMs: metric('TaskDuration') * 1000,
+      scriptMs: metric('ScriptDuration') * 1000,
+      pageMs: cpu('renderer'),
+      gpuMs: cpu('GPU'),
+      hostMs: processUse(hostPid).cpuMs,
+      rssMb: Math.max(...of('renderer').map((p) => processUse(p.id).rssMb)),
+      gpuRssMb: Math.max(...of('GPU').map((p) => processUse(p.id).rssMb)),
+      hostRssMb: processUse(hostPid).rssMb,
+    };
+  };
+  const heapMb = async () => {
+    await cdp.send('HeapProfiler.collectGarbage');
+    return (await cdp.send('Runtime.getHeapUsage')).usedSize / 1e6;
+  };
+  const phase = async (name: string, act: () => Promise<void>) => {
+    await reset(page, true);
+    const before = await read();
+    await act();
+    await sleep(200);
+    const after = await read();
+    const b = await bench(page);
+    const spent = (k: 'mainMs' | 'scriptMs' | 'pageMs' | 'gpuMs' | 'hostMs') => round(after[k] - before[k], 0);
+    add(`cost-${name}`, {
+      mainMs: spent('mainMs'),
+      scriptMs: spent('scriptMs'),
+      pageMs: spent('pageMs'),
+      gpuMs: spent('gpuMs'),
+      hostMs: spent('hostMs'),
+      rssMb: round(after.rssMb),
+      gpuRssMb: round(after.gpuRssMb),
+      hostRssMb: round(after.hostRssMb),
+      heapMb: round(await heapMb()),
+      frames: frames(b.frames),
+      long: stat(b.long.length ? b.long : [0]),
+    });
+  };
+  // Nothing happening: what the page costs by itself (its rail's spinner, the app's own polling).
+  await phase('idle', () => sleep(5000).then(() => undefined));
+  await phase('stream', async () => {
+    await page.keyboard.press('Control+b');
+    await waitDone(page, 60_000);
+  });
+  await phase('flood', async () => {
+    await page.keyboard.press('Control+a');
+    await waitDone(page, 180_000);
+  });
+  await phase('scroll', () => wheel(page));
+  await page.keyboard.press('Enter');
+}
+
+/** The wheel over the terminal: a second up, a second down. */
+async function wheel(page: Page): Promise<void> {
+  const box = (await page.locator(TERMINAL).first().boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let i = 0; i < 120; i++) {
+    await page.mouse.wheel(0, i < 60 ? -120 : 120);
+    await sleep(16);
+  }
+}
+
 async function main(): Promise<void> {
   const work = new WorkEnv();
   const results: Record<string, unknown[]> = {};
@@ -101,6 +202,7 @@ async function main(): Promise<void> {
     console.log(name, JSON.stringify(value));
   };
   const WEBKIT = arg('browser', 'chromium') === 'webkit';
+  const browserName = WEBKIT ? 'webkit' : 'chromium';
   const browser = WEBKIT
     ? await webkit.launch({ headless: !flag('headed') })
     : await chromium.launch({
@@ -108,13 +210,14 @@ async function main(): Promise<void> {
         // The full browser's headless mode, not the headless shell: it has the GPU.
         channel: 'chromium',
         // A real GPU in headless too: the app refuses WebGL on a software rasterizer (webgl-gate.ts).
-        args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'],
+        args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader', ...RETINA],
       });
   try {
     work.setup(['bench/a', 'bench/b', 'bench/c']);
     const config = path.join(work.workDir, 'config.json');
     const cfg = JSON.parse(fs.readFileSync(config, 'utf-8')) as Record<string, unknown>;
     cfg.aiCommand = `node ${path.join(HERE, 'bench-ai.cjs')}`;
+    cfg.terminalEngine = ENGINE === 'ghostty' ? 'ghostty' : 'xterm';
     fs.writeFileSync(config, JSON.stringify(cfg, null, 2));
     work.env.BENCH_FLOOD_LINES = String(FLOOD_LINES);
     // --host-prof <dir>: a CPU profile of every node process it starts (the PTY host's is the big one), written as each exits.
@@ -129,15 +232,18 @@ async function main(): Promise<void> {
     }
 
     for (let run = 0; run < RUNS; run++) {
-      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+      const context = await browser.newContext(SCREEN);
       const page = await context.newPage();
+      const kind = { noWebgl: ENGINE === 'xterm-dom', bare: false };
+      const init = (k: typeof kind) => `window.__benchPage = ${JSON.stringify(k)};`;
+      await page.addInitScript(init(kind));
       await page.addInitScript({ path: path.join(HERE, 'instrument.js') });
       page.on('pageerror', (e) => console.error('page error:', e.message));
       if (THROTTLE > 1 && !WEBKIT) {
         const cdp = await context.newCDPSession(page);
         await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
       }
-      const term = page.locator('.wd-pty-host .xterm').first();
+      const term = page.locator(TERMINAL).first();
 
       // Open: navigation to the first screen's bytes, and to the first draw after them.
       const t0 = Date.now();
@@ -151,8 +257,13 @@ async function main(): Promise<void> {
           firstScreen: round(opened.firstScreen),
           firstDraw: round(opened.firstDraw),
           wall: Date.now() - t0,
-          webgl: opened.draws > 0,
+          drew: opened.draws > 0,
         });
+        // What is drawn, and how sharp: two engines compare only when both fill the screen's own pixels.
+        const canvases = await page.evaluate(() =>
+          [...document.querySelectorAll<HTMLCanvasElement>('.wd-pty-host canvas')].map((c) => `${c.width}×${c.height}`),
+        );
+        add('screen', { dpr: await page.evaluate(() => devicePixelRatio), canvases });
       }
       await term.click();
       await sleep(300);
@@ -193,12 +304,7 @@ async function main(): Promise<void> {
         await waitDone(page, 30_000);
         await sleep(300);
         await reset(page, true);
-        const box = (await term.boundingBox())!;
-        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-        for (let i = 0; i < 120; i++) {
-          await page.mouse.wheel(0, i < 60 ? -120 : 120);
-          await sleep(16);
-        }
+        await wheel(page);
         await sleep(200);
         const s = await bench(page);
         add('scroll', { frames: frames(s.frames), long: stat(s.long.length ? s.long : [0]) });
@@ -287,6 +393,21 @@ async function main(): Promise<void> {
         });
       }
       await context.close();
+      if (ONLY.has('cost') && !WEBKIT) {
+        work.work(['restart', 'app', 'bench/a']);
+        const alone = await browser.newContext(SCREEN);
+        const page = await alone.newPage();
+        await page.addInitScript(init({ ...kind, bare: true }));
+        await page.addInitScript({ path: path.join(HERE, 'instrument.js') });
+        if (THROTTLE > 1) await (await alone.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
+        await page.goto(`${work.url}#/s/${a}/term`);
+        await page.locator(TERMINAL).first().waitFor({ state: 'visible' });
+        await work.waitForScreen(a, 'BENCH-AI READY');
+        await page.locator(TERMINAL).first().click();
+        await sleep(1500);
+        await costs(browser, page, work.hostInfo()!.pid, add);
+        await alone.close();
+      }
       // A fresh agent for the next run.
       work.work(['restart', 'app', 'bench/a']);
       await sleep(500);
@@ -296,7 +417,15 @@ async function main(): Promise<void> {
     await work.dispose();
   }
   const out = arg('out', '');
-  if (out) fs.writeFileSync(out, JSON.stringify({ label: arg('label', ''), throttle: THROTTLE, runs: RUNS, results }, null, 2));
+  if (out)
+    fs.writeFileSync(
+      out,
+      JSON.stringify(
+        { label: arg('label', ''), engine: ENGINE, browser: browserName, throttle: THROTTLE, runs: RUNS, load: os.loadavg(), results },
+        null,
+        2,
+      ),
+    );
 }
 
 main().catch((err) => {
