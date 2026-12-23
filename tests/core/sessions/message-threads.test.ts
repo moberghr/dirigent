@@ -205,6 +205,14 @@ describe('release and drop', () => {
     expect(beginRelease('a', 'b', new Date(NOW.getTime() + RELEASING_MS + 1))).toHaveLength(1);
   });
 
+  it('a release with nothing held changes nothing: the count goes on', () => {
+    volley(LOOP_AFTER);
+    expect(beginRelease('a', 'b', NOW)).toEqual([]);
+    endRelease('a', 'b');
+    // The next is the one too many still.
+    expect(volley(1, LOOP_AFTER)).toEqual(['held']);
+  });
+
   it('a drop during a release is not undone: what it took is not sent and does not come back', () => {
     volley(LOOP_AFTER + 2);
     const waiting = beginRelease('a', 'b', NOW);

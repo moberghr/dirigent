@@ -722,6 +722,32 @@ describe('ScreenMirror.rebuild: after a parse that threw', () => {
     expect(m.snapshot()).toContain('bcd');
   });
 
+  it("the replaced terminal's late parse touches nothing either: no state, no status, no reply to the agent", async () => {
+    // As above. The hooks and listeners don't ask whose terminal they are on: xterm's dispose takes them off (6.0.0).
+    // This fails if an xterm to come no longer does.
+    const m = mirror(20, 5);
+    const sent: string[] = [];
+    m.answerQueries({ now: () => true, send: (r) => sent.push(r), colors: new TerminalColors() });
+    const old = m.terminal;
+    let oldParsed = false;
+    m.write(`${ESC}]2;stale\x07${CSI}?25l${CSI}?1006h${CSI}2;4r${ESC}7${CSI}>1u${ESC}(0${ESC}]9;4;1;50\x07`);
+    m.rebuild();
+    // Queries parsed on the old terminal while the new one answers for a piece of its own.
+    old.write(`${CSI}6n${CSI}c${ESC}]11;?\x07`, () => (oldParsed = true));
+    const before = m.state();
+    (m as unknown as { answering: boolean }).answering = true;
+    await new Promise((r) => setTimeout(r, 50));
+    await m.settled();
+    expect(oldParsed).toBe(true);
+    expect(sent).toEqual([]);
+    expect(m.state()).toEqual(before);
+    expect(m.streamSignal()).toBeNull();
+    // The terminal of now is followed as ever.
+    await write(m, `${ESC}]2;now\x07${CSI}?25l${CSI}6n`);
+    expect(m.state()).toMatchObject({ title: 'now', cursorHidden: true });
+    expect(sent).toHaveLength(1);
+  });
+
   it('retired, it parses nothing more and has no screen to give; what waited is answered, and nothing hangs', async () => {
     await catching(async (caught) => {
       const m = mirror(20, 5);

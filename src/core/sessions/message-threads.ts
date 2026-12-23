@@ -110,8 +110,6 @@ function read(d: Db, a: string, b: string): Thread {
   return (row ? asThread(json.parse(row.data)) : null) ?? { count: 0, held: [] };
 }
 
-const rowExists = (d: Db, a: string, b: string) => !!d.prepare('SELECT 1 FROM message_threads WHERE a = ? AND b = ?').get(a, b);
-
 function write(d: Db, a: string, b: string, t: Thread): void {
   d.prepare('INSERT OR REPLACE INTO message_threads (a, b, data) VALUES (?, ?, ?)').run(a, b, JSON.stringify(t));
 }
@@ -273,13 +271,15 @@ export function releasedOne(x: string, y: string, id: string): void {
 
 /**
  * The release is over. With none left the pair starts again — you looked, and said go on: the count is 0 and the
- * last message is forgotten (a message sent again right after is a new one, not a repeat of a held one).
+ * last message is forgotten (a message sent again right after is a new one, not a repeat of a held one). Nothing where
+ * no release was begun (`beginRelease` found nothing held): the pair's count goes on.
  */
 export function endRelease(x: string, y: string): void {
   const { a, b } = pairOf(x, y);
   tx((d) => {
     const t = read(d, a, b);
-    if (!rowExists(d, a, b)) return; // a session of the pair was removed meanwhile: nothing to bring back
+    // Not begun, ended already, or a session of the pair was removed meanwhile (nothing to bring back).
+    if (!t.releasing) return;
     const { releasing: _r, ...rest } = t;
     if (rest.held.length) return write(d, a, b, rest);
     const { last: _l, undo: _u, ...fresh } = rest;

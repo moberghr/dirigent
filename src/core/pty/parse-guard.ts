@@ -37,11 +37,12 @@ export function unguardMirror(mirror: GuardedMirror): void {
 
 /**
  * Thrown from inside xterm's parse: its frames are on the stack (a hook of ours that threw was called from them). By
- * the package's path, or with source maps on (`npm run dev`) by the path its map names: `webpack://xterm/…`.
+ * the package's path, or with source maps on (`npm run dev`) by the path its map names: `webpack://xterm/…`. An addon's
+ * frames alone are not a parse (`addon-serialize`: a snapshot); one a parse called has the terminal's under it.
  */
 function fromXterm(err: unknown): boolean {
   const stack = err instanceof Error ? err.stack : undefined;
-  return typeof stack === 'string' && /[\\/]@xterm[\\/]|xterm-headless|webpack:\/\/xterm\//.test(stack);
+  return typeof stack === 'string' && /[\\/]@xterm[\\/](?!addon-)|xterm-headless|webpack:\/\/xterm\//.test(stack);
 }
 
 /**

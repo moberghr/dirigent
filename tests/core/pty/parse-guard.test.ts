@@ -81,6 +81,19 @@ describe('surviveParseThrow', () => {
     unguardMirror(m);
   });
 
+  it("an addon's own error is not a parse that threw; one thrown in a parse that called an addon is", () => {
+    const m = fake();
+    const err = new Error('boom');
+    err.stack = 'Error: boom\n    at serialize (/app/node_modules/@xterm/addon-serialize/lib/addon-serialize.js:1:1)';
+    expect(surviveParseThrow(err, 1)).toBe(false);
+    err.stack = 'Error: boom\n    at wcwidth (C:\\app\\node_modules\\@xterm\\addon-unicode11\\lib\\x.js:1:1)';
+    expect(surviveParseThrow(err, 1)).toBe(false);
+    expect(m.rebuilds).toEqual([]);
+    err.stack += '\n    at parse (C:\\app\\node_modules\\@xterm\\headless\\lib-headless\\x.js:1:1)';
+    expect(surviveParseThrow(err, 1)).toBe(true);
+    unguardMirror(m);
+  });
+
   it('a mirror that left the guard is not asked', () => {
     const m = fake(true);
     unguardMirror(m);
