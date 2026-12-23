@@ -4,6 +4,7 @@ paths:
   - "src/core/agents/**"
   - "src/core/{comments,connections,plan,pr,pty,review,sessions,time}/**"
   - "src/core/diff/checkpoint-summary.ts"
+  - "src/core/jira/jira-worklog.ts"
   - "src/core/platform/{agent-shell,internal-run}.ts"
   - "src/server/routes/**"
   - "plugins/**"

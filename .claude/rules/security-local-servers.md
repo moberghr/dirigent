@@ -5,6 +5,7 @@ paths:
   - "src/core/pty/terminal-tickets.ts"
   - "src/core/worktree/terminal-path*.ts"
   - "src/core/sessions/shown-file.ts"
+  - "src/core/agents/claude/temp-folders.ts"
   - "src/core/platform/{network-mounts,page-errors,logger,launch}.ts"
   - "src/web/src/api/{panes,terminal-socket}.ts"
   - "src/web/src/state/{page-errors,terminal-links}.ts"

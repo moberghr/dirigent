@@ -5,6 +5,8 @@ paths:
   - "src/server/routes/session-plan-routes.ts"
   - "src/core/agents/claude/{hooks,session-settings}.ts"
   - "src/web/src/components/Plan/**"
+  - "src/web/src/components/Dashboard/tabs/SessionPlanTab.tsx"
+  - "src/web/src/state/plan/**"
   - "plugins/dirigent/skills/dirigent-plan/**"
   - "tests/core/plan/**"
 ---

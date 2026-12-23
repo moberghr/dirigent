@@ -44,7 +44,7 @@ mtk-version: 7.10.0
 - [EXTRACTED] Interactive terminal sessions are driven by `node-pty`, imported in exactly one place and wrapped by the session layer. Evidence: `grep -rln "from 'node-pty'" src` → only `src/core/pty/pty-session.ts`; `src/core/pty/pty-session.ts:1` `import pty, { type IPty } from 'node-pty'`.
 
 ## 4. API Design
-- [EXTRACTED] The API is local: `dirigent web` serves the browser SPA over HTTP, SSE and WebSocket on 127.0.0.1, built with Hono (`src/server/web-server.ts`, one file per area in `src/server/routes/`). There is no public network service. A server binds only through `launch()` in `src/server/local-server.ts`. The security rules are in `.claude/rules/security-local-servers.md`.
+- [EXTRACTED] The API is local: `dirigent web` serves the browser SPA over HTTP, SSE and WebSocket on 127.0.0.1, built with Hono (`src/server/web-server.ts`, one file per area in `src/server/routes/`). There is no public network service. The web, diff and demo servers bind through `launch()` in `src/server/local-server.ts`; the PTY host binds its own, also on 127.0.0.1 (`src/core/pty/pty-host.ts`). The security rules are in `.claude/rules/security-local-servers.md`.
 - [EXTRACTED] Wire types shared with the SPA are in `src/core/api-types.ts`; each dashboard route has a twin in the demo server (`src/server/demo/`), checked by `tests/architecture/demo-separation.test.ts`.
 
 ## 5. Data Layer
