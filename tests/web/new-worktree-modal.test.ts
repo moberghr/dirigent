@@ -6,19 +6,28 @@ import type { ProjectSummary } from '../../src/web/src/api/panes.js';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const api = vi.hoisted(() => ({ createWorktree: vi.fn(), checkBranch: vi.fn() }));
+const api = vi.hoisted(() => ({
+  createWorktree: vi.fn(),
+  checkBranch: vi.fn(),
+  upload: vi.fn(),
+  discard: vi.fn(),
+  projects: null as unknown,
+}));
 vi.mock('../../src/web/src/api/panes.js', () => ({
-  fetchProjects: async () => ({
-    groups: [{ name: 'acme', kind: 'group', members: ['acme-backend', 'acme-frontend'] }],
-    singles: [
-      { name: 'jobly', kind: 'single', path: 'C:/repos/jobly' },
-      { name: 'acme-backend', kind: 'single', path: 'C:/repos/acme-backend-ai' },
-      { name: 'work-tree', kind: 'single', path: 'C:/repos/work-tree' },
-    ],
-  }),
+  fetchProjects: async () =>
+    api.projects ?? {
+      groups: [{ name: 'acme', kind: 'group', members: ['acme-backend', 'acme-frontend'] }],
+      singles: [
+        { name: 'jobly', kind: 'single', path: 'C:/repos/jobly' },
+        { name: 'acme-backend', kind: 'single', path: 'C:/repos/acme-backend-ai' },
+        { name: 'work-tree', kind: 'single', path: 'C:/repos/work-tree' },
+      ],
+    },
   createWorktree: (req: unknown) => api.createWorktree(req),
   fetchBranchCheck: (t: string, b: string) => api.checkBranch(t, b),
   lookupPr: () => Promise.reject(new Error('not in tests: pass findPr')),
+  uploadPastedImage: (b: Blob) => api.upload(b),
+  discardPastedImage: (id: string) => api.discard(id),
 }));
 const { NewWorktreeModal, branchNote, moreLabel } = await import('../../src/web/src/components/Sidebar/NewWorktreeModal.js');
 const { matchProjects } = await import('../../src/web/src/components/Sidebar/ProjectPicker.js');
@@ -93,20 +102,35 @@ describe('the project field', () => {
     expect(matchProjects(all, '  ').length).toBe(3);
   });
 
-  it('opens with a project picked and the cursor in "What should Claude do?" — no list dropped open to click away', async () => {
+  it('opens on the project, nothing picked, its list open; a pick goes on to "What should Claude do?"', async () => {
     await open();
-    expect(picker().value).toBe('jobly'); // the first, by default
-    expect(container.querySelector('[role="listbox"]')).toBeNull();
-    expect(document.activeElement?.tagName).toBe('TEXTAREA');
-    // Focusing the field with a project in it doesn't open the list either; a click does.
-    await act(async () => picker().focus());
-    expect(container.querySelector('[role="listbox"]')).toBeNull();
-    await act(async () => void picker().dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+    expect(picker().value).toBe('');
+    expect(document.activeElement).toBe(picker());
     expect(options().length).toBeGreaterThan(0);
+    await act(async () => void key(picker(), 'Enter'));
+    expect(picker().value).toBe('acme (group)');
+    expect(document.activeElement?.tagName).toBe('TEXTAREA');
+  });
+
+  it('only one project: it is picked, and the cursor starts in "What should Claude do?" — no list dropped open', async () => {
+    api.projects = { groups: [], singles: [{ name: 'jobly', kind: 'single', path: 'C:/repos/jobly' }] };
+    try {
+      await open();
+      expect(picker().value).toBe('jobly');
+      expect(container.querySelector('[role="listbox"]')).toBeNull();
+      expect(document.activeElement?.tagName).toBe('TEXTAREA');
+      // Focusing the field with a project in it doesn't open the list either; a click does.
+      await act(async () => picker().focus());
+      expect(container.querySelector('[role="listbox"]')).toBeNull();
+      await act(async () => void picker().dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+      expect(options().length).toBeGreaterThan(0);
+    } finally {
+      api.projects = null;
+    }
   });
 
   it('a click that opens the list selects the name, so typing replaces it; a click in the open list keeps the caret', async () => {
-    await open();
+    await open({ initial: { target: 'jobly' } });
     await act(async () => picker().focus());
     picker().setSelectionRange(5, 5); // a caret left at the end
     const opening = await press(picker());
@@ -121,7 +145,7 @@ describe('the project field', () => {
   });
 
   it('a double-click on the name keeps it all selected; once you typed, a double-click is the browser’s', async () => {
-    await open();
+    await open({ initial: { target: 'jobly' } });
     await act(async () => picker().focus());
     await press(picker(), { detail: 1 });
     picker().setSelectionRange(2, 2); // as if the browser had moved the caret meanwhile
@@ -133,7 +157,7 @@ describe('the project field', () => {
   });
 
   it('a right- or middle-click is left to the browser and opens nothing', async () => {
-    await open();
+    await open({ initial: { target: 'jobly' } });
     await act(async () => picker().focus());
     picker().setSelectionRange(5, 5);
     for (const button of [1, 2]) {
@@ -287,6 +311,18 @@ describe('what Claude should do, and the branch it suggests', () => {
     expect(branchInput().value).toBe('feat/PAY-12');
   });
 
+  it('asked for: ticking Coordinate is the grant, sent with the create (off by default)', async () => {
+    await open({ initial: { target: 'jobly' } });
+    await act(async () => button(/More options/).click());
+    const tick = [...container.querySelectorAll<HTMLLabelElement>('.wd-modal-row')]
+      .find((l) => l.textContent?.startsWith('Coordinate'))!
+      .querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(tick.checked).toBe(false);
+    await act(async () => tick.click());
+    await submit();
+    expect(api.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ coordinate: true }));
+  });
+
   it('name and base wait under More options (open when a pick gave a base)', async () => {
     await open({ initial: { target: 'jobly' } });
     expect(container.textContent).not.toContain('Base branch');
@@ -415,6 +451,7 @@ describe('branchNote and moreLabel', () => {
   it('names what a folded More options holds', () => {
     expect(moreLabel('', '')).toBe('More options: name, base branch');
     expect(moreLabel('PDF speed', 'dev')).toBe('More options: name “PDF speed” · base dev');
+    expect(moreLabel('', '', '', true)).toBe('More options: coordinates');
   });
 });
 
@@ -532,5 +569,70 @@ describe('no branch name (reported: a session meant for main started on a featur
     expect(ownFolderNote({ name: 'inventhor', kind: 'single' }, '')).toBeNull();
     expect(ownFolderNote({ name: 'shop', kind: 'group' }, '')).toBeNull();
     expect(ownFolderNote(undefined, '')).toBeNull();
+  });
+});
+
+describe('images pasted into "What should Claude do?" (as Claude Code shows them)', () => {
+  /** A paste of `text` and/or image files; returns the event, to see whether the browser's own paste was prevented. */
+  const paste = async (el: Element, { text = '', images = 0 }: { text?: string; images?: number }) => {
+    const ev = new Event('paste', { bubbles: true, cancelable: true });
+    const file = new File([new Uint8Array([0x89, 0x50])], 'x.png', { type: 'image/png' });
+    const items = Array.from({ length: images }, () => ({ kind: 'file', type: 'image/png', getAsFile: () => file }));
+    Object.defineProperty(ev, 'clipboardData', { value: { getData: (t: string) => (t === 'text/plain' ? text : ''), items } });
+    await act(async () => void el.dispatchEvent(ev));
+    await flush();
+    return ev;
+  };
+  const textarea = () => container.querySelector('textarea')!;
+  let kept = 0;
+  beforeEach(() => {
+    kept = 0;
+    api.upload.mockReset().mockImplementation(async () => `id-${++kept}`);
+    api.discard.mockReset();
+    URL.createObjectURL = vi.fn(() => 'blob:x');
+    URL.revokeObjectURL = vi.fn();
+  });
+
+  it('each paste puts [Image #N] where it went and is kept at once; Create sends them, in order', async () => {
+    await open({ initial: { target: 'jobly' } });
+    const ev = await paste(textarea(), { images: 1 });
+    expect(ev.defaultPrevented).toBe(true);
+    act(() => type(textarea(), textarea().value + 'and '));
+    await paste(textarea(), { images: 1 });
+    expect(textarea().value).toBe('[Image #1] and [Image #2] ');
+    expect(api.upload).toHaveBeenCalledTimes(2);
+    expect(container.querySelectorAll('.wd-modal-image')).toHaveLength(2);
+    act(() => type(textarea(), textarea().value + 'fix these'));
+    await submit();
+    expect(api.createWorktree).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: '[Image #1] and [Image #2] fix these', images: ['id-1', 'id-2'] }),
+    );
+    expect(api.discard).not.toHaveBeenCalled(); // the session takes them
+  });
+
+  it('× takes an image and its marker out (and forgets it); the rest are renumbered as Claude will number them', async () => {
+    await open({ initial: { target: 'jobly' } });
+    await paste(textarea(), { images: 2 });
+    const remove = container.querySelector<HTMLButtonElement>('[aria-label="Remove image #1"]')!;
+    await act(async () => remove.click());
+    expect(api.discard).toHaveBeenCalledWith('id-1');
+    expect(textarea().value).toBe('[Image #2] ');
+    act(() => type(textarea(), textarea().value + 'go'));
+    await submit();
+    expect(api.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ prompt: '[Image #1] go', images: ['id-2'] }));
+  });
+
+  it('text wins over an image (the terminal rule)', async () => {
+    await open({ initial: { target: 'jobly' } });
+    expect((await paste(textarea(), { text: 'hello', images: 1 })).defaultPrevented).toBe(false);
+    expect(api.upload).not.toHaveBeenCalled();
+  });
+
+  it('closed without creating: the kept images are forgotten', async () => {
+    await open({ initial: { target: 'jobly' } });
+    await paste(textarea(), { images: 1 });
+    act(() => root.unmount());
+    expect(api.discard).toHaveBeenCalledWith('id-1');
+    root = createRoot(container); // afterEach unmounts again
   });
 });

@@ -427,6 +427,8 @@ export function notPreparedLine(r: Pick<PrReviewWire, 'status' | 'held' | 'why'>
     case 'failed':
       return `Preparing it failed${r.why ? ` (${r.why})` : ''}. Prepare it now tries again; you can still approve or comment below.`;
     case 'waiting':
+      if (r.held === 'listed')
+        return `Listed, not reviewed by itself${r.why ? ` (${r.why})` : ''}: Settings → Reviews says so. Prepare it now reads it; you can still comment below.`;
       return r.held === 'cap'
         ? 'Not prepared yet: the day’s automatic reviews are done. Prepare it now reads it anyway; you can still approve or comment below.'
         : 'Not prepared: it changes more lines to read than the size limit lets a sweep take by itself (Settings → Reviews). Prepare it now reads it anyway; you can still approve or comment below.';
@@ -635,4 +637,29 @@ export function reviewFreshness(r: FreshnessInput, now: number = Date.now()): Fr
 /** Whether a review page shows a review's content: ready, or a previous one kept while a new one is prepared or failed. Pure. */
 export function showsReview(r: FreshnessInput): boolean {
   return r.status === 'ready' || ((r.status === 'running' || r.status === 'failed') && !!r.preparedAt);
+}
+
+/**
+ * Where Alt+] / Alt+[ (`review.next` / `review.prev`) go from a review's stories or notes: the next or previous one,
+ * staying in that view. Null: nowhere here (the ends; the overview steps its own sections, `stepSection`).
+ */
+export function reviewStep(
+  mode: 'overview' | 'story' | 'comments' | 'files',
+  at: { story: number; comment: number },
+  counts: { stories: number; comments: number },
+  by: 1 | -1,
+): { mode: 'story' | 'comments'; at: number } | null {
+  const step = (i: number, n: number) => {
+    const next = Math.max(0, Math.min(i, n - 1)) + by;
+    return next >= 0 && next < n ? next : null;
+  };
+  if (mode === 'comments') {
+    const n = step(at.comment, counts.comments);
+    return n === null ? null : { mode, at: n };
+  }
+  if (mode === 'story') {
+    const n = step(at.story, counts.stories);
+    return n === null ? null : { mode, at: n };
+  }
+  return null;
 }

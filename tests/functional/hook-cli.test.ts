@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 /**
- * `work hook <event>` through the BUILT binary, as Claude Code runs it: a
+ * `dirigent hook <event>` through the BUILT binary, as Claude Code runs it: a
  * JSON payload on stdin, a 5 s timeout, several hooks per turn. Under a
  * throwaway HOME.
  */
@@ -42,7 +42,7 @@ function hook(event: string, payload: unknown): Promise<{ code: number | null; s
   });
 }
 
-describe.skipIf(!hasBuild)('work hook (built binary)', () => {
+describe.skipIf(!hasBuild)('dirigent hook (built binary)', () => {
   it('records a permission prompt as "needs input", fast', async () => {
     const { upsertSession } = await import('../../src/core/sessions/history.js');
     const { sessionIdFor } = await import('../../src/core/sessions/session-id.js');
@@ -87,7 +87,7 @@ describe.skipIf(!hasBuild)('work hook (built binary)', () => {
     writeAssistantContext('The user is looking at the cleanup tab.');
     const r = await hook('assistant-context', { prompt: 'clean these up' });
     expect(r.code).toBe(0);
-    expect(r.stdout.trim()).toBe('[work dashboard] The user is looking at the cleanup tab.');
+    expect(r.stdout.trim()).toBe('[dirigent dashboard] The user is looking at the cleanup tab.');
     writeAssistantContext('old', Date.now() - 2 * 3_600_000);
     expect((await hook('assistant-context', {})).stdout).toBe('');
   });

@@ -22,17 +22,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import spawn from 'cross-spawn';
 import { packCliArchive, smokeTest, stageCli } from './stage-cli.mjs';
+import { macInfoPlist, usageDescriptions } from './mac-plist.mjs';
 import { workVersion } from '../../scripts/version.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DESKTOP = path.join(ROOT, 'desktop');
-const REPO_URL = 'https://github.com/moberghr/cli-work-tree-manager';
+const REPO_URL = 'https://github.com/moberghr/dirigent';
 
 // The Velopack identity. Permanent: changing it orphans every installed copy.
 // Not "work": the Windows installer owns %LocalAppData%\<packId> and deletes
 // it on uninstall; the user's state lives in ~/.work, which it never touches.
 export const PACK_ID = 'WorkDesktop';
-const PACK_TITLE = 'work';
+// The name of what is installed: Dirigent.app, the Start menu shortcut, the Linux launcher entry — and the macOS
+// menu bar and About box (CFBundleName; Tauri's productName for the menu's own items). It was 'work' through 3.0.3:
+// an update keeps the bundle it finds, so an installed work.app renames itself on its next start (app_name.rs).
+const PACK_TITLE = 'Dirigent';
 const PACK_AUTHORS = 'Moberg';
 const BUNDLE_ID = 'hr.moberg.work-desktop'; // = tauri.conf.json identifier; permanent on macOS too
 
@@ -51,6 +55,18 @@ export function target(platform = process.platform, arch = process.arch) {
       pkgTag: '-linux',
     };
   throw new Error(`no desktop package for ${platform}-${arch} (win-x64, osx-arm64 and linux-x64 are built)`);
+}
+
+/** The shipped .app's Info.plist (vpk copies it as is): its keys, the icon vpk copies under its own name, why it asks. */
+export function osxInfoPlist(t, version) {
+  return macInfoPlist({
+    name: PACK_TITLE,
+    bundleId: BUNDLE_ID,
+    version,
+    exe: t.exe,
+    iconFile: path.basename(t.icon),
+    extra: usageDescriptions(),
+  });
 }
 
 /** The assets a published release must carry for this channel (vpk names the win package without a channel). */
@@ -85,7 +101,11 @@ function main() {
   if (!process.env.SKIP_BUILD) {
     run('npm', ['run', 'build'], { cwd: ROOT });
     run('npm', ['ci'], { cwd: DESKTOP });
-    run('npx', ['tauri', 'build', '--no-bundle'], { cwd: DESKTOP });
+    // The release's version in the binary (the About box says it); tauri.conf.json keeps a placeholder, like package.json.
+    fs.mkdirSync(work, { recursive: true });
+    const versionConf = path.join(work, 'tauri.version.json');
+    fs.writeFileSync(versionConf, JSON.stringify({ version }));
+    run('npx', ['tauri', 'build', '--no-bundle', '--config', versionConf], { cwd: DESKTOP });
   }
 
   // The app, and the CLI beside it as one cli.zip (+ cli.version): runtime.rs unpacks it next to ~/.work.
@@ -115,7 +135,11 @@ function main() {
   if (t.channel === 'win') extra.push('--shortcuts', 'StartMenuRoot');
   if (t.channel === 'linux') extra.push('--categories', 'Development');
   if (t.channel === 'osx') {
-    extra.push('--bundleId', BUNDLE_ID);
+    // Our Info.plist, not vpk's (it can't take the microphone's and speech recognition's usage keys, without which
+    // macOS kills the app when dictation starts): mac-plist.mjs. --plist and --bundleId are exclusive; the id is in it.
+    const plist = path.join(work, 'Info.plist');
+    fs.writeFileSync(plist, osxInfoPlist(t, version));
+    extra.push('--plist', plist);
     // Unsigned unless these are set (no Developer ID yet): one Gatekeeper step for the user.
     if (process.env.SIGN_APP_IDENTITY) extra.push('--signAppIdentity', process.env.SIGN_APP_IDENTITY);
     if (process.env.SIGN_INSTALL_IDENTITY) extra.push('--signInstallIdentity', process.env.SIGN_INSTALL_IDENTITY);
@@ -148,7 +172,7 @@ function main() {
   ]);
 
   if (process.env.PUBLISH !== '1') {
-    console.log(`\nPacked work ${version} (${t.rid}) in ${releases}. Not published (PUBLISH=1 uploads to ${tag}).`);
+    console.log(`\nPacked Dirigent ${version} (${t.rid}) in ${releases}. Not published (PUBLISH=1 uploads to ${tag}).`);
     return;
   }
   if (!token) throw new Error('PUBLISH=1 needs a GitHub token (GITHUB_TOKEN, or `gh auth login`)');
@@ -167,7 +191,7 @@ function main() {
     '--publish',
     '--merge',
     '--releaseName',
-    `work ${version}`,
+    `Dirigent ${version}`,
     '--tag',
     tag,
   ]);
@@ -186,7 +210,7 @@ function main() {
   ]).split(' ');
   const missing = requiredAssets(t, version).filter((a) => !assets.includes(a));
   if (missing.length) throw new Error(`the release ${tag} is missing ${missing.join(', ')}: re-run the upload before calling it released`);
-  console.log(`\nPublished work ${version} (${t.rid}) to ${tag}.`);
+  console.log(`\nPublished Dirigent ${version} (${t.rid}) to ${tag}.`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -6,6 +6,7 @@ import { loadConfig } from '../../core/platform/config.js';
 import { loadHistory } from '../../core/sessions/history.js';
 import { sessionIdFor } from '../../core/sessions/session-id.js';
 import { createInProcess, type CreateWorktree } from '../../core/worktree/setup-child.js';
+import { AcliDownError } from '../../core/jira/acli-state.js';
 import { fetchIssueDetail, fetchMyIssues, fetchMyIssuesOrThrow, type JiraIssue } from '../../core/jira/jira.js';
 import { jiraPrompt } from '../../core/jira/jira-prompt.js';
 import { runInternal } from '../../core/diff/checkpoint-summary.js';
@@ -91,7 +92,7 @@ export function mountJiraWatchRoutes(
   /** Create the issue's worktree and start its Claude with the issue's prompt; the session id. */
   const start = async (target: string, branch: string, issue: JiraIssue, automatic: boolean): Promise<string> => {
     const config = loadConfig();
-    if (!config) throw new Error('no work config');
+    if (!config) throw new Error('no dirigent config');
     const made = await (opts.create ?? createInProcess)(
       { target, branch, issueKey: issue.key, name: `${issue.key} ${issue.summary}`.slice(0, 120) },
       config,
@@ -182,8 +183,17 @@ export function mountJiraWatchRoutes(
       // list the sweeps read (all of them, not the 50 the Jira tab shows), and a failed read refuses.
       try {
         current = await fetchMyIssuesOrThrow();
-      } catch {
-        return c.json({ error: "Jira CLI (acli) isn't available or logged in: can't tell new issues from the ones you have" }, 409);
+      } catch (err) {
+        // Why, when acli said (acli-state.ts): the reason in the line, its fix beside it for the page to offer.
+        const why =
+          err instanceof AcliDownError ? err.message.replace(/^Jira: /, 'Jira is ') : "Jira CLI (acli) isn't available or logged in";
+        return c.json(
+          {
+            error: `${why}: can't tell new issues from the ones you have`,
+            ...(err instanceof AcliDownError ? { state: err.state, ...(err.fix ? { fix: err.fix } : {}) } : {}),
+          },
+          409,
+        );
       }
     }
     const settings = setEnabled(body.enabled, current);

@@ -27,7 +27,7 @@ const REPLY = '## Done\n\nThe build passes.';
 function app(over: Partial<ControlDeps> = {}) {
   const events: string[] = [];
   const deps: Partial<ControlDeps> = {
-    post: vi.fn(async () => null),
+    post: vi.fn(async () => ({ delivery: null })),
     hostRuns: () => false,
     runningOutside: () => false,
     start: vi.fn(async () => true),
@@ -36,7 +36,7 @@ function app(over: Partial<ControlDeps> = {}) {
     screen: vi.fn(async () => '❯ Done.'),
     lastReply: () => ({ text: REPLY }),
     state: () => 'idle',
-    archived: () => false,
+    archived: () => null,
     ...over,
   };
   const a = new Hono();
@@ -49,7 +49,7 @@ const post = (a: Hono, url: string, body: unknown = {}) =>
 describe('POST /api/sessions/:id/send', () => {
   it('queues the message, says how it went, and tells the dashboard', async () => {
     saveHistory([s]);
-    const { a, deps, events } = app({ hostRuns: () => true, post: vi.fn(async () => 'typed' as const) });
+    const { a, deps, events } = app({ hostRuns: () => true, post: vi.fn(async () => ({ delivery: 'typed' as const })) });
     const res = await post(a, `/api/sessions/${id}/send`, { text: 'Run the tests' });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ how: 'typed', sentAt: expect.any(String) });
@@ -99,7 +99,7 @@ describe('POST /api/sessions/:id/send', () => {
     saveHistory([s]);
     expect((await post(app().a, '/api/sessions/nope/send', { text: 'x' })).status).toBe(404);
     expect((await post(app().a, `/api/sessions/${id}/send`, {})).status).toBe(400);
-    // A `force` from an older `work send` is taken and changes nothing.
+    // A `force` from an older `dirigent send` is taken and changes nothing.
     expect((await post(app().a, `/api/sessions/${id}/send`, { text: 'x', force: true })).status).toBe(200);
     const broken = await post(
       app({
@@ -124,7 +124,9 @@ describe('POST /api/sessions/:id/agent/start | stop', () => {
     expect((await post(app({ resume: async () => false }).a, `/api/sessions/${id}/agent/start`)).status).toBe(502);
     expect((await post(a, '/api/sessions/nope/agent/start')).status).toBe(404);
     saveHistory([{ ...s, archivedAt: '2026-10-01T00:00:00Z' }]);
-    expect((await post(a, `/api/sessions/${id}/agent/start`)).status).toBe(409);
+    const refused = await post(a, `/api/sessions/${id}/agent/start`);
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { error: string }).error).toContain('`dirigent start api feat/x`');
   });
 
   it('start: never a second Claude on a conversation running outside work, unless forced', async () => {
@@ -170,5 +172,35 @@ describe('GET /api/sessions/:id/last-reply', () => {
     );
     expect(cant.status).toBe(409);
     expect((await app().a.request('/api/sessions/nope/last-reply')).status).toBe(404);
+  });
+});
+
+describe('POST /api/sessions/:id/background/stop', () => {
+  it('stops its agent’s background commands, says which, and tells the dashboard', async () => {
+    saveHistory([s]);
+    const stopBackground = vi.fn(async () => ({ stopped: [{ pid: 30, what: 'dotnet run' }] }));
+    const { a, events } = app({ stopBackground });
+    const res = await post(a, `/api/sessions/${id}/background/stop`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ stopped: [{ pid: 30, what: 'dotnet run' }] });
+    expect(stopBackground).toHaveBeenCalledWith(id);
+    expect(events).toContain('sessions-changed');
+  });
+
+  it('mid-turn: refused with why (409); an unknown session: 404', async () => {
+    saveHistory([s]);
+    const { a } = app({ stopBackground: vi.fn(async () => ({ error: 'its agent is in the middle of a turn' })) });
+    const res = await post(a, `/api/sessions/${id}/background/stop`);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'its agent is in the middle of a turn' });
+    expect((await post(a, '/api/sessions/nope/background/stop')).status).toBe(404);
+  });
+
+  it('is a POST: a GET from another page can’t stop anything', async () => {
+    saveHistory([s]);
+    const stopBackground = vi.fn();
+    const { a } = app({ stopBackground });
+    expect((await a.request(`/api/sessions/${id}/background/stop`)).status).toBe(404);
+    expect(stopBackground).not.toHaveBeenCalled();
   });
 });

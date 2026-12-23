@@ -213,6 +213,43 @@ describe('PtyRegistry', () => {
     expect(Object.keys(readSaved())).toEqual(['a']);
   });
 
+  it("a connection's login terminal (Jira's Sign in): the plain command, never written to the restore list, never restored", async () => {
+    const first = makeRegistry(() => true);
+    first.spawn('a', { cwd: '/x', tool });
+    const login = {
+      cmd: '/opt/bin/acli',
+      baseArgs: ['jira', 'auth', 'login', '--web'],
+      resumeFlag: '',
+      promptFileFlag: '',
+      promptFlag: '',
+    };
+    first.spawn('connection-login:jira', {
+      cwd: '/home/.work/connection-login',
+      tool: login as unknown as AiToolSpec,
+      fresh: true,
+      plain: true,
+    });
+    // As it is: the program and its arguments, nothing of an agent's (no settings, no resume), though a conversation "exists".
+    expect(spawned[1].spec).toMatchObject({ plain: true, resume: false });
+    expect(spawned[1].spec.tool).toEqual(login);
+    // Never restarted, whoever asks: the sign-in is not run a second time.
+    expect(await first.restart('connection-login:jira')).toBeNull();
+    expect(spawned).toHaveLength(2);
+    expect(spawned[1].pty.disposed).toBe(false);
+    await first.flush();
+    expect(Object.keys(readSaved())).toEqual(['a']); // not on the list even while it runs
+    first.disposeAllKeepingState();
+    await first.flush();
+    const second = makeRegistry(() => true);
+    expect(await second.restore()).toEqual(['a']);
+    expect(second.get('connection-login:jira')).toBeNull();
+    // One a host from before wrote there is dropped, not started: a sign-in never runs by itself.
+    fs.writeFileSync(sessionsPath, JSON.stringify({ 'connection-login:jira': { cwd: '/x', tool: login, startedAt: '' } }));
+    const third = makeRegistry(() => true);
+    expect(await third.restore()).toEqual([]);
+    expect(third.get('connection-login:jira')).toBeNull();
+  });
+
   it('does not restore sessions whose worktree is gone', async () => {
     fs.writeFileSync(sessionsPath, JSON.stringify({ a: { cwd: '/gone', tool, startedAt: '' } }));
     const reg = new PtyRegistry({ spawner, hasConversation: () => false, sessionsPath, cwdExists: () => false });
@@ -325,7 +362,13 @@ describe('PtyRegistry launch options', () => {
     expect(spawned).toHaveLength(1);
     const { args } = buildAiLaunchArgs(spawned[0].spec.tool, spawned[0].spec);
     // Started normally: work's own hooks file (`--settings`, given to every session's Claude) and its resume flag.
-    expect(args).toEqual(['--settings', path.join(os.homedir(), '.work', 'claude-settings.json'), '--continue']);
+    expect(args).toEqual([
+      '--plugin-dir',
+      path.join(os.homedir(), '.dirigent', 'claude-plugin', 'dirigent'),
+      '--settings',
+      path.join(os.homedir(), '.dirigent', 'claude-settings.json'),
+      '--continue',
+    ]);
     // The entry it rewrites says it starts normally: what lifts the one-release guards (legacy-unsafe.ts).
     expect(readSaved().a).not.toHaveProperty('unsafe');
     expect(readSaved().a.tool).not.toHaveProperty('unsafeFlag');
@@ -747,7 +790,7 @@ describe('halt / resume', () => {
     expect(spawned).toHaveLength(1);
   });
 
-  it('with no resume within the timeout it starts again on its OLD spec, so a work web that died leaves no dead session', async () => {
+  it('with no resume within the timeout it starts again on its OLD spec, so a dirigent web that died leaves no dead session', async () => {
     vi.useFakeTimers();
     const reg = makeRegistry(() => true);
     reg.spawn('s', spec());
@@ -1103,7 +1146,7 @@ describe('attaching at a size (terminal-rendering.md, "Resizing and attaching at
 });
 
 describe('the grid an agent starts at', () => {
-  it('a start that states one (the tab it is started for, `work attach`) starts at it', () => {
+  it('a start that states one (the tab it is started for, `dirigent attach`) starts at it', () => {
     const reg = makeRegistry();
     reg.spawn('a', { cwd: '/x', tool, cols: 140, rows: 40 });
     expect(spawned[0].spec).toMatchObject({ cols: 140, rows: 40 });
@@ -1774,7 +1817,7 @@ describe('reattaching where it left off (terminal-rendering.md, "Reattach where 
       expect(f.replays[1].data).toBe(f.pty.screen);
     });
 
-    it('`work attach` (screen-only catch-ups) is sent a screen', async () => {
+    it('`dirigent attach` (screen-only catch-ups) is sent a screen', async () => {
       const f = await fallenBehind({ screenOnlyCatchUp: true });
       f.pty.emit('missed');
       await f.catchUp();
@@ -1880,7 +1923,7 @@ describe('a screen that cannot be taken (the screen copy failed: null, logged)',
     });
   });
 
-  it('`work attach` (screen-only catch-ups, never resumes) is sent no replay at all: its screen is kept', async () => {
+  it('`dirigent attach` (screen-only catch-ups, never resumes) is sent no replay at all: its screen is kept', async () => {
     await reporting(async () => {
       const { replays } = await caughtUpWithNoScreen({ screenOnlyCatchUp: true });
       expect(replays).toEqual([]);
@@ -1911,5 +1954,119 @@ describe('a screen that cannot be taken (the screen copy failed: null, logged)',
       expect(got.join('')).not.toContain('missed');
       expect(got.join('')).toContain('live');
     });
+  });
+});
+
+describe('what an agent started ends with it (reported: `dotnet run` a Claude started ran on for days)', () => {
+  const left = (pid: number) => ({ pid, ppid: 1, command: `p${pid}`, startedAt: pid });
+  const leftoversFake = (found: number[]) => {
+    const under = vi.fn(async (_pid: number) => found.map(left));
+    const stop = vi.fn(async (rows: readonly { pid: number }[]) => rows as ReturnType<typeof left>[]);
+    return { under, stop };
+  };
+
+  it('a stop lists what runs under its agent before it goes, and stops those after', async () => {
+    const leftovers = leftoversFake([501, 502]);
+    const reg = new PtyRegistry({ spawner, hasConversation: () => false, sessionsPath, cwdExists: () => true, leftovers });
+    reg.spawn('a', { cwd: '/x', tool });
+    const done = reg.kill('a');
+    await vi.waitFor(() => expect(spawned[0].pty.disposed).toBe(true));
+    expect(leftovers.under).toHaveBeenCalledWith(spawned[0].pty.pty.pid);
+    expect(leftovers.stop).not.toHaveBeenCalled(); // not while it may still be going
+    spawned[0].pty.exit(0);
+    await done;
+    expect(leftovers.stop.mock.calls[0][0].map((p) => p.pid)).toEqual([501, 502]);
+  });
+
+  it('a restart (an account switch too) stops them once the old agent is gone, and starts the new one', async () => {
+    const leftovers = leftoversFake([601]);
+    const reg = new PtyRegistry({ spawner, hasConversation: () => false, sessionsPath, cwdExists: () => true, leftovers });
+    reg.spawn('a', { cwd: '/x', tool });
+    const done = reg.restart('a');
+    await vi.waitFor(() => expect(spawned[0].pty.disposed).toBe(true));
+    spawned[0].pty.exit(0);
+    await done;
+    expect(leftovers.stop.mock.calls[0][0].map((p) => p.pid)).toEqual([601]);
+    expect(spawned).toHaveLength(2);
+  });
+
+  it('an agent that exits while they are listed is still seen to go (no wait for the timeout)', async () => {
+    let release!: () => void;
+    const listed = new Promise<void>((r) => (release = r));
+    const leftovers = {
+      under: vi.fn(async () => {
+        await listed;
+        return [left(701)];
+      }),
+      stop: vi.fn(async (rows: readonly { pid: number }[]) => rows as ReturnType<typeof left>[]),
+    };
+    const reg = new PtyRegistry({ spawner, hasConversation: () => false, sessionsPath, cwdExists: () => true, leftovers });
+    reg.spawn('a', { cwd: '/x', tool });
+    const done = reg.restart('a', 60_000);
+    spawned[0].pty.exit(0);
+    release();
+    await done;
+    expect(spawned).toHaveLength(2);
+    expect(leftovers.stop).toHaveBeenCalled();
+  });
+
+  it('with a fake spawner nothing real is looked at by default: a fake pid may be a real process of yours', async () => {
+    const reg = makeRegistry();
+    reg.spawn('a', { cwd: '/x', tool });
+    const done = reg.kill('a');
+    spawned[0].pty.exit(0);
+    await done; // no listing, no wait
+    expect(spawned[0].pty.disposed).toBe(true);
+  });
+});
+
+/**
+ * Reported: an agent typed `work review session prepare` and ran Homebrew's older `work`, first on its PATH, which
+ * knew no such command. Every agent the host starts gets THIS work's folder first (platform/own-work-path.ts).
+ */
+describe("this work's own folder first on an agent's PATH", () => {
+  const sep = path.delimiter;
+  const own = (d: string | null) =>
+    new PtyRegistry({
+      spawner,
+      hasConversation: () => false,
+      sessionsPath,
+      cwdExists: () => true,
+      keepEnvNames: () => [],
+      ownWorkDir: () => d,
+    });
+  const pathOf = (env?: Record<string, string>) => env?.PATH ?? env?.Path;
+
+  it("a spawn from a shell: the folder first, the shell's PATH after it in order", () => {
+    own('/own/bin').spawn('a', { cwd: '/x', tool, env: { PATH: ['/opt/homebrew/bin', '/usr/bin'].join(sep), JAVA_HOME: '/jdk' } });
+    expect(spawned[0].spec.env).toMatchObject({ PATH: ['/own/bin', '/opt/homebrew/bin', '/usr/bin'].join(sep), JAVA_HOME: '/jdk' });
+  });
+
+  it("a spawn with no shell (a restore, the Terminal tab): the host's own environment, the folder first", async () => {
+    const first = own('/own/bin');
+    first.spawn('a', { cwd: '/x', tool });
+    expect(pathOf(spawned[0].spec.env)?.split(sep)[0]).toBe('/own/bin');
+    await first.flush();
+    first.disposeAllKeepingState();
+    const second = own('/own/bin');
+    await second.restore();
+    expect(pathOf(spawned[1].spec.env)?.split(sep)[0]).toBe('/own/bin');
+    expect(
+      pathOf(spawned[1].spec.env)
+        ?.split(sep)
+        .filter((d) => d === '/own/bin'),
+    ).toHaveLength(1);
+  });
+
+  it('already first: kept as it is', () => {
+    const reg = own('/own/bin');
+    const PATH = ['/own/bin', '/usr/bin'].join(sep);
+    reg.spawn('a', { cwd: '/x', tool, env: { PATH } });
+    expect(spawned[0].spec.env?.PATH).toBe(PATH);
+  });
+
+  it('no folder (run from TypeScript): the env as it was', () => {
+    own(null).spawn('a', { cwd: '/x', tool, env: { PATH: '/usr/bin' } });
+    expect(spawned[0].spec.env).toEqual({ PATH: '/usr/bin' });
   });
 });

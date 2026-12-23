@@ -1,16 +1,19 @@
 import path from 'node:path';
+import { configDirShown } from '../platform/config-dir.js';
+import { isAnswerRefusal, type AnswerOutcome, type AnswerSpec } from './answer-keys.js';
 import { spawnDetachedWork } from '../platform/process.js';
 import { getConfigDir } from '../platform/config.js';
 import { isPidAlive } from '../platform/process.js';
 import { ensureFile, withFileLock } from '../platform/fs-safe.js';
 import type { EnvDelta } from '../platform/env-delta.js';
+import type { TypeRefusal } from './prompt-gate.js';
 import { PROTOCOL_VERSION, readHostInfo, type HostInfo, type PtyInfo, type SpawnSpec } from './pty-host-protocol.js';
 
 export class PtyHostVersionError extends Error {
   constructor(readonly hostVersion: number) {
     super(
       `A PTY host from an older build (protocol v${hostVersion}, need v${PROTOCOL_VERSION}) ` +
-        'is running. Restart it with `work pty-host --restart` — sessions come back via --continue.',
+        'is running. Restart it with `dirigent pty-host --restart` — sessions come back via --continue.',
     );
   }
 }
@@ -119,7 +122,7 @@ async function findHostOrBusy(): Promise<HostInfo | 'busy' | null> {
   }
 }
 
-/** Serializes host spawning across `work` processes (see ensureHost). */
+/** Serializes host spawning across `dirigent` processes (see ensureHost). */
 export function hostSpawnLockPath(): string {
   return path.join(getConfigDir(), 'pty-host.spawn.lock');
 }
@@ -128,7 +131,7 @@ let inFlight: Promise<HostInfo> | null = null;
 
 /**
  * Return the running host, spawning a detached one if none is. `workBin` is
- * the path to the `work` binary (dist/bin.js) — passed in rather than
+ * the path to the `dirigent` binary (dist/bin.js) — passed in rather than
  * derived because core can't reach the commands layer's resolver (§2.1).
  *
  * Exactly one host may start: two hosts would each restore every saved
@@ -137,7 +140,7 @@ let inFlight: Promise<HostInfo> | null = null;
  * across processes by a file lock held from "is one running?" until the new
  * host answers; a caller that waited on the lock re-checks and finds it.
  */
-// A cold host start loads the whole `work` bundle; on a busy machine (right
+// A cold host start loads the whole `dirigent` bundle; on a busy machine (right
 // after login with autostart, or a loaded test run) that can pass 8 s.
 export function ensureHost(workBin: string, timeoutMs = 20_000): Promise<HostInfo> {
   if (!inFlight) {
@@ -182,7 +185,7 @@ async function waitForHost(timeoutMs: number): Promise<HostInfo> {
     if (found) return found;
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error('PTY host did not start (see ~/.work/pty-host.log)');
+  throw new Error(`PTY host did not start (see ${configDirShown()}/pty-host.log)`);
 }
 
 export class PtyHostClient {
@@ -190,7 +193,7 @@ export class PtyHostClient {
 
   /** What the host said it supports (`/health`'s `features`), asked once per host (a client is one host). */
   private featureList: readonly string[] | null = null;
-  /** The work release it runs (`/health`'s `work`); '' for a host from before it said. */
+  /** The work release it runs (`/health`'s `dirigent`); '' for a host from before it said. */
   private hostWork: string | null = null;
 
   /**
@@ -266,6 +269,32 @@ export class PtyHostClient {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Dirigent's own typing (`POST /ptys/:id/type`, prompt-gate.ts): typed, or why not. `unsupported`: a host from before
+   * it (no `type` feature): nothing was typed. A call that failed (no answer in time): `gone` — never tried again here,
+   * since the host may have typed it.
+   */
+  async typeIn(id: string, text: string): Promise<{ typed: true } | { typed: false; why: TypeRefusal | 'unsupported' }> {
+    if (!(await this.features())?.includes('type')) return { typed: false, why: 'unsupported' };
+    const r = await this.call<{ typed?: unknown; why?: unknown }>('POST', `/ptys/${encodeURIComponent(id)}/type`, { text }).catch(
+      () => null,
+    );
+    if (r?.typed === true) return { typed: true };
+    const why = r?.why;
+    return { typed: false, why: why === 'typing' || why === 'draft' || why === 'unreadable' || why === 'dirigent' ? why : 'gone' };
+  }
+
+  /** Answer its permission prompt / question menu behind its prompt gate (answer-keys.ts); `unsupported`: a host from before. */
+  async answer(id: string, spec: AnswerSpec): Promise<AnswerOutcome | { answered: false; why: 'unsupported' }> {
+    if (!(await this.features())?.includes('answer')) return { answered: false, why: 'unsupported' };
+    const r = await this.call<{ answered?: unknown; why?: unknown }>('POST', `/ptys/${encodeURIComponent(id)}/answer`, spec).catch(
+      () => null,
+    );
+    if (r?.answered === true) return { answered: true };
+    // A failed call may have typed: never tried again.
+    return { answered: false, why: isAnswerRefusal(r?.why) ? r.why : 'gone' };
   }
 
   /**

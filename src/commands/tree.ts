@@ -1,20 +1,24 @@
 import fs from 'node:fs';
-import { agentFor, sessionToolFor } from '../core/agents/index.js';
+import { agentFor, sessionToolFor, trustAgentFolder } from '../core/agents/index.js';
 import chalk from 'chalk';
 import type { CommandModule } from 'yargs';
-import { ensureConfig } from '../core/platform/config.js';
+import { ensureConfig, type WorkConfig } from '../core/platform/config.js';
 import { resolveProjectTarget, getAllTargetNames, resolveFromCwd } from '../core/worktree/resolve.js';
 import { openBaseCheckout, setupWorktree } from '../core/worktree/worktree.js';
 import { ownsBranch } from '../core/worktree/own-checkout.js';
 import { findSession, loadHistory } from '../core/sessions/history.js';
 import { clearLaunchedUnsafeWhenIdle } from '../core/sessions/legacy-unsafe-io.js';
+import { sessionIdFor } from '../core/sessions/session-id.js';
+import type { WorktreeSession } from '../core/sessions/session-types.js';
 import { retiredUnsafeOption, warnRetiredUnsafe } from './shared/retired-unsafe.js';
 import { keepingWarnings } from '../core/platform/report.js';
-import { SETUP_WARNINGS } from '../core/worktree/setup-child.js';
+import { SETUP_CREATED, SETUP_WARNINGS } from '../core/worktree/setup-child.js';
+import { runSetup, scriptsFor, setupFailureNote, stopSetup, type ScriptRun } from '../core/worktree/repo-scripts.js';
 import { leftoversOf, openInLeftovers } from '../core/archive/restore-leftovers.js';
 import { attachSession } from './shared/attach-session.js';
+import { noClaudeBecause } from '../core/archive/archiving.js';
 import { openVSCode, launchAi } from '../core/platform/launch.js';
-import { envArgs } from '../core/platform/env-delta.js';
+import { applyEnvDelta, envArgs } from '../core/platform/env-delta.js';
 import { parseBaseSpec, isEmptyBaseSpec, BaseSpecError } from '../core/git/base-spec.js';
 import { resolvePrToStart } from '../core/pr/pr-start.js';
 import { workOnPrPrompt } from '../core/pr/pr-ref.js';
@@ -51,7 +55,7 @@ export const treeCommand: CommandModule = {
       })
       .option('host', {
         describe:
-          'Run the AI session in the PTY host and attach this terminal to it (the default): it survives closing the tab, shows in `work web` — the same screen there and here — and restores after a reboot. Ctrl+] detaches. --no-host (or config `launchViaHost: false`) launches directly in this terminal instead.',
+          'Run the AI session in the PTY host and attach this terminal to it (the default): it survives closing the tab, shows in `dirigent web` — the same screen there and here — and restores after a reboot. Ctrl+] detaches. --no-host (or config `launchViaHost: false`) launches directly in this terminal instead.',
         type: 'boolean',
       })
       .option('fresh', {
@@ -83,7 +87,7 @@ export const treeCommand: CommandModule = {
       })
       .option('account', {
         describe:
-          'The Claude account a new session runs on (a name from `work account list`; default: the configured default). An existing session keeps its own.',
+          'The Claude account a new session runs on (a name from `dirigent account list`; default: the configured default). An existing session keeps its own.',
         type: 'string',
       })
       .option('issue-key', {
@@ -139,7 +143,7 @@ export const treeCommand: CommandModule = {
 
     const config = ensureConfig();
     // Via the host unless told otherwise: one Claude that the terminal and
-    // the dashboard both show. A direct launch is invisible to work web.
+    // the dashboard both show. A direct launch is invisible to dirigent web.
     const viaHost = (argv.host as boolean | undefined) ?? config.launchViaHost ?? true;
 
     /**
@@ -165,6 +169,13 @@ export const treeCommand: CommandModule = {
       }
       // The session's agent: what to run, and whether it can resume here.
       const own = findSession(loadHistory(), sessionKey.target, sessionKey.branch);
+      // The same refusal as the host start (attach-session.ts): its setup script runs (dirigent web's, say), or it is archived.
+      const refused = own ? noClaudeBecause(own, sessionIdFor(own)) : null;
+      if (refused) {
+        console.error(chalk.red(refused));
+        process.exitCode = 1;
+        return;
+      }
       const agent = agentFor(config, own);
       const tool = agent.launch.tool(config);
       // The session's account: its conversations are in that account's folder, and the agent starts on it.
@@ -175,9 +186,17 @@ export const treeCommand: CommandModule = {
       // Started normally now: a launchedUnsafe from before the retirement no longer describes it — unless that agent
       // still runs in another terminal, which keeps the flag and its guards (legacy-unsafe.ts; remove next release).
       clearLaunchedUnsafeWhenIdle(sessionKey.target, sessionKey.branch);
+      trustAgentFolder(agent, own ?? null, dir);
       console.log(`Starting ${tool.cmd}...`);
       // With work's hooks for this process (--settings), never the user's settings' (agents/session-hooks.ts).
-      launchAi(dir, sessionToolFor(tool), { initialPrompt, resume }, port, ...envArgs(agent.launch.env?.(own ?? null)));
+      const agentEnv = agent.launch.env?.(own ?? null);
+      launchAi(
+        dir,
+        sessionToolFor(tool, { env: applyEnvDelta(process.env, agentEnv) }),
+        { initialPrompt, resume },
+        port,
+        ...envArgs(agentEnv),
+      );
     };
 
     // --pr: the PR's repo and branch, and a first prompt saying whose branch it is.
@@ -229,7 +248,7 @@ export const treeCommand: CommandModule = {
     // --base requires a branch name
     if (!isEmptyBaseSpec(baseSpec) && !branchName) {
       console.error('--base requires a branch name');
-      console.log(chalk.yellow(`Usage: work tree ${targetName} <branch> --base <base>`));
+      console.log(chalk.yellow(`Usage: dirigent tree ${targetName} <branch> --base <base>`));
       process.exitCode = 1;
       return;
     }
@@ -240,7 +259,7 @@ export const treeCommand: CommandModule = {
       const allNames = getAllTargetNames(config);
       console.error(`Project or group not found: ${targetName}`);
       console.log(chalk.yellow(`Available: ${allNames.join(', ')}`));
-      console.log(chalk.yellow('Add a new project with: work config add <alias> <path>'));
+      console.log(chalk.yellow('Add a new project with: dirigent config add <alias> <path>'));
       process.exitCode = 1;
       return;
     }
@@ -255,7 +274,7 @@ export const treeCommand: CommandModule = {
     if (!branchName) {
       if (target.isGroup) {
         console.error('Branch is required for group targets.');
-        console.log(chalk.yellow(`Usage: work tree ${targetName} <branch>`));
+        console.log(chalk.yellow(`Usage: dirigent tree ${targetName} <branch>`));
         process.exitCode = 1;
         return;
       }
@@ -298,7 +317,7 @@ export const treeCommand: CommandModule = {
       }),
     );
     if (!result) {
-      // Run by you (not work web's child, whose route says it): what keeps the old folder in use, by name.
+      // Run by you (not dirigent web's child, whose route says it): what keeps the old folder in use, by name.
       const left = setupOnly ? [] : leftoversOf(findSession(loadHistory(), targetName, branchName)?.paths ?? []);
       const open = await openInLeftovers(left);
       if (open.length) console.error(chalk.yellow(`Still open in its old folder: ${open.join(', ')}. Stop it and try again.`));
@@ -313,10 +332,47 @@ export const treeCommand: CommandModule = {
     }
 
     console.log(`Worktree path: ${result.launchDir}`);
-    // work web's child: what it warned about, for the dashboard (it reads only this line).
-    if (setupOnly) console.log(`${SETUP_WARNINGS}${JSON.stringify(warnings)}`);
-    if (!setupOnly) {
-      await launchTool(result.launchDir, result.port, { target: targetName, branch: branchName });
+    // dirigent web's child: what it warned about, for the dashboard, and the worktrees it made, whose setup scripts work
+    // web runs itself (it reads only these lines). The child runs none: it is killed after 5 minutes.
+    if (setupOnly) {
+      console.log(`${SETUP_WARNINGS}${JSON.stringify(warnings)}`);
+      console.log(`${SETUP_CREATED}${JSON.stringify(result.created)}`);
+      return;
     }
+    // The setup scripts of the worktrees this call made, here in the foreground; the agent starts when they stop.
+    // A failure is a warning, and the first prompt says what failed (the note itself when none was given).
+    const session = result.created.length ? findSession(loadHistory(), targetName, branchName) : undefined;
+    if (session && scriptsFor('setup', session, config, result.created).length) {
+      const run = await foregroundSetup(session, config, result.created);
+      const note = run ? setupFailureNote(run) : null;
+      if (note) initialPrompt = initialPrompt?.trim() ? `${initialPrompt}\n\n${note}` : note;
+    }
+    await launchTool(result.launchDir, result.port, { target: targetName, branch: branchName });
   },
 };
+
+/**
+ * Run the setup scripts of the repos just made, showing their output. Ctrl+C stops them (they run in their own
+ * process group, which the terminal's Ctrl+C doesn't reach) and the agent then starts. Null when they couldn't run.
+ */
+async function foregroundSetup(session: WorktreeSession, config: WorkConfig, only: string[]): Promise<ScriptRun | null> {
+  console.log(chalk.cyan(`Running the setup script (${only.join(', ')})…`));
+  const id = sessionIdFor(session);
+  const onInterrupt = () => {
+    console.error(chalk.yellow('Stopping the setup script…'));
+    stopSetup(id);
+  };
+  process.on('SIGINT', onInterrupt);
+  try {
+    const run = await runSetup(session, config, { only, onOutput: (text) => void process.stdout.write(text) });
+    if (run.state === 'failed') console.error(chalk.yellow(`The setup script failed: starting the agent anyway. Its log: ${run.log}`));
+    else if (run.state === 'running') console.error(chalk.yellow('Its setup script is running in another Dirigent process.'));
+    else console.log(chalk.green('Setup done.'));
+    return run;
+  } catch (err) {
+    console.error(chalk.yellow(`The setup script could not run: ${(err as Error).message}`));
+    return null;
+  } finally {
+    process.off('SIGINT', onInterrupt);
+  }
+}

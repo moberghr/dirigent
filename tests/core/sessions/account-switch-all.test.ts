@@ -31,13 +31,13 @@ describe('switchAllSessions', () => {
     const order: string[] = [];
     const switchAccount = vi.fn(async (id: string, to: string): Promise<SwitchResult> => {
       order.push(`${id}→${to}`);
-      return id === 'api:feat/a' ? { ok: true, outcome: 'switched', moved: 3 } : { ok: true, outcome: 'queued' };
+      return id === 'api:feat/a' ? { ok: true, outcome: 'switched', moved: 3 } : { ok: true, outcome: 'switched', interrupted: true };
     });
     const rows = await switchAllSessions({ sessions: () => sessions, accountOf, idOf, switchAccount }, 'admin');
     expect(order).toEqual(['api:feat/a→admin', 'web:feat/c→admin']);
     expect(rows).toEqual([
       { id: 'api:feat/a', label: 'api · feat/a', outcome: 'switched' },
-      { id: 'web:feat/c', label: 'web · feat/c', outcome: 'queued' },
+      { id: 'web:feat/c', label: 'web · feat/c', outcome: 'switched', interrupted: true },
     ]);
   });
 
@@ -56,6 +56,32 @@ describe('switchAllSessions', () => {
   });
 });
 
+describe('switchAllSessions: the debug log', () => {
+  it('says which sessions it moves (each with its account), one that throws, and the summary', async () => {
+    const lines: string[] = [];
+    const switchAccount = vi.fn(async (id: string): Promise<SwitchResult> => {
+      if (id === 'web:feat/c') throw new Error('host gone');
+      return { ok: true, outcome: 'switched' };
+    });
+    await switchAllSessions({ sessions: () => sessions, accountOf, idOf, switchAccount, log: (l) => lines.push(l) }, 'admin');
+    expect(lines).toEqual([
+      'account switch (move all to admin): starting: 2 sessions, one after another: api · feat/a (on default), web · feat/c (on second)',
+      'account switch (move all to admin): web · feat/c: failed: host gone',
+      'account switch (move all to admin): done: 1 session moved to admin: 1 restarted on it; 1 refused',
+    ]);
+  });
+
+  it('with a "from", and with nothing to move', async () => {
+    const lines: string[] = [];
+    await switchAllSessions(
+      { sessions: () => sessions, accountOf, idOf, switchAccount: vi.fn(), log: (l) => lines.push(l) },
+      'admin',
+      'nobody',
+    );
+    expect(lines).toEqual(['account switch (move all to admin, from nobody): nothing to move']);
+  });
+});
+
 describe('switchAllSummary', () => {
   it('counts what moved by how, and what was refused; none to move says so', () => {
     expect(
@@ -63,14 +89,48 @@ describe('switchAllSummary', () => {
         [
           { id: '1', label: 'a', outcome: 'switched' },
           { id: '2', label: 'b', outcome: 'switched' },
-          { id: '3', label: 'c', outcome: 'queued' },
+          { id: '3', label: 'c', outcome: 'switched', interrupted: true },
           { id: '4', label: 'd', outcome: 'recorded' },
           { id: '5', label: 'e', error: 'no' },
         ],
         'admin',
       ),
-    ).toBe('4 sessions moved to admin: 2 restarted on it, 1 when its turn ends, 1 on its next start; 1 refused');
+    ).toBe('4 sessions moved to admin: 3 restarted on it, 1 on its next start; 1 refused. 1 was mid-turn: tell it to continue');
+    expect(
+      switchAllSummary(
+        [
+          { id: '1', label: 'a', outcome: 'switched', interrupted: true },
+          { id: '2', label: 'b', outcome: 'switched', interrupted: true },
+        ],
+        'admin',
+      ),
+    ).toBe('2 sessions moved to admin: 2 restarted on it. 2 were mid-turn: tell them to continue');
+    // Continued by work: said so, and not counted as yours to tell.
+    expect(
+      switchAllSummary(
+        [
+          { id: '1', label: 'a', outcome: 'switched', interrupted: true, continued: true },
+          { id: '2', label: 'b', outcome: 'switched', interrupted: true },
+        ],
+        'admin',
+      ),
+    ).toBe('2 sessions moved to admin: 2 restarted on it. 1 was mid-turn: tell it to continue. 1 was mid-turn: told to continue');
     expect(switchAllSummary([{ id: '1', label: 'a', outcome: 'recorded' }], 'admin')).toBe('1 session moved to admin: 1 on its next start');
+    // Stopped on the usage limit before the switch (the reported case): told now, at their next start, or yours to tell.
+    expect(
+      switchAllSummary(
+        [
+          { id: '1', label: 'a', outcome: 'switched', continued: true, stoppedOn: 'the usage limit' },
+          { id: '2', label: 'b', outcome: 'switched', continued: true, stoppedOn: 'the usage limit' },
+          { id: '3', label: 'c', outcome: 'recorded', continued: true, stoppedOn: 'the usage limit' },
+          { id: '4', label: 'd', outcome: 'recorded', stoppedOn: 'a login error' },
+        ],
+        'admin',
+      ),
+    ).toBe(
+      '4 sessions moved to admin: 2 restarted on it, 2 on its next start. 2 had stopped on an API error: told to continue. ' +
+        '1 had stopped on an API error: told to continue at the next start. 1 had stopped on an API error: tell it to continue',
+    );
     expect(switchAllSummary([], 'admin')).toBe('No session to move: every one is on admin already.');
   });
 });

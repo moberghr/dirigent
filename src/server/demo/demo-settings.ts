@@ -9,10 +9,11 @@ import {
   type RepoSettingsValues,
 } from '../../core/settings/settings-schema.js';
 import type { SettingsSource } from '../../core/settings/settings-source.js';
+import { checkKeys, keysToWrite } from '../../core/settings/keymap.js';
 
 /**
  * The demo's settings: a pretend config.json in memory, changed by the real rules (settings-schema.ts), so the
- * Settings page and a repo's settings work there as in work web, and nothing is written.
+ * Settings page and a repo's settings work there as in dirigent web, and nothing is written.
  */
 export function createDemoSettings(repoPathOf: (alias: string) => string | null): SettingsSource {
   const values: Record<string, unknown> = {
@@ -30,13 +31,22 @@ export function createDemoSettings(repoPathOf: (alias: string) => string | null)
       {
         requiredChecks: ['build', 'test'],
         devCommand: 'npm run dev',
+        setupScript: 'npm install',
+        archiveScript: null,
         reviews: 'all',
         reviewFocus: ['A refund never exceeds what was paid'],
+        planMode: null,
+        planPaths: null,
         color: 'blue',
       },
     ],
   ]);
-  const read = (): SettingsWire => ({ values: { ...values }, configPath: '~/.work/config.json (demo: kept in memory)' });
+  let keys: Record<string, unknown> | null = null;
+  const read = (): SettingsWire => ({
+    values: { ...values },
+    ...(keys ? { keys: checkKeys(keys).config } : {}),
+    configPath: '~/.dirigent/config.json (demo: kept in memory)',
+  });
   const readRepo = (alias: string): RepoSettingsWire => {
     const p = repoPathOf(alias);
     if (!p) throw new SettingsError(`${alias} isn't one of your repos`, 404);
@@ -45,7 +55,17 @@ export function createDemoSettings(repoPathOf: (alias: string) => string | null)
       path: p,
       origin: `https://github.com/acme/${alias}`,
       host: alias === 'payments' ? 'Azure DevOps' : 'GitHub',
-      ...(repos.get(alias) ?? { requiredChecks: null, devCommand: null, reviews: null, reviewFocus: null, color: null }),
+      ...(repos.get(alias) ?? {
+        requiredChecks: null,
+        devCommand: null,
+        setupScript: null,
+        archiveScript: null,
+        reviews: null,
+        reviewFocus: null,
+        planMode: null,
+        planPaths: null,
+        color: null,
+      }),
     };
   };
   return {
@@ -59,21 +79,49 @@ export function createDemoSettings(repoPathOf: (alias: string) => string | null)
       else values[path] = r.value;
       return read();
     },
+    async writeKeys(value) {
+      const r = keysToWrite(value);
+      if (!r.ok) throw new SettingsError(`Keys: ${r.error}`);
+      keys = r.value;
+      return read();
+    },
     readRepo,
     async writeRepo(alias, key, value) {
       readRepo(alias); // 404 for one that isn't a repo
-      if (!['requiredChecks', 'devCommand', 'reviews', 'reviewFocus', 'color'].includes(key))
+      if (
+        ![
+          'requiredChecks',
+          'devCommand',
+          'setupScript',
+          'archiveScript',
+          'reviews',
+          'reviewFocus',
+          'planMode',
+          'planPaths',
+          'color',
+        ].includes(key)
+      )
         throw new SettingsError(`no repo setting ${key}`, 404);
       const r = checkRepoSetting(key as RepoSettingKey, value);
       if (!r.ok) throw new SettingsError(r.error);
-      const now = repos.get(alias) ?? { requiredChecks: null, devCommand: null, reviews: null, reviewFocus: null, color: null };
+      const now = repos.get(alias) ?? {
+        requiredChecks: null,
+        devCommand: null,
+        setupScript: null,
+        archiveScript: null,
+        reviews: null,
+        reviewFocus: null,
+        planMode: null,
+        planPaths: null,
+        color: null,
+      };
       repos.set(alias, { ...now, [key]: r.value });
       return readRepo(alias);
     },
   };
 }
 
-/** The settings routes, as work web's (routes/settings-routes.ts), over the demo's settings. */
+/** The settings routes, as dirigent web's (routes/settings-routes.ts), over the demo's settings. */
 export function mountDemoSettings(app: Hono, broadcast: (event: string, data: unknown) => void, src: SettingsSource): void {
   const refused = (c: Context, err: unknown) => {
     if (err instanceof SettingsError) return c.json({ error: err.message }, err.status);
@@ -86,6 +134,17 @@ export function mountDemoSettings(app: Hono, broadcast: (event: string, data: un
     if (typeof b.path !== 'string' || !('value' in b)) return c.json({ error: 'path and value are required' }, 400);
     try {
       const out = await src.write(b.path, b.value);
+      broadcast('settings-changed', { ts: Date.now() });
+      return c.json(out);
+    } catch (err) {
+      return refused(c, err);
+    }
+  });
+  app.put('/api/settings/keys', async (c) => {
+    const b = await body(c);
+    if (!('keys' in b)) return c.json({ error: 'keys is required' }, 400);
+    try {
+      const out = await src.writeKeys(b.keys);
       broadcast('settings-changed', { ts: Date.now() });
       return c.json(out);
     } catch (err) {

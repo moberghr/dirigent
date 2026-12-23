@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { withKeyDispatcher } from './keyboard-dispatcher.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -8,6 +9,7 @@ import type { PrReviewWire } from '../../src/core/api-types.js';
 import type { ReviewRoute } from '../../src/web/src/state/dashboard-route.js';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+withKeyDispatcher();
 
 const api = vi.hoisted(() => ({
   fetchReviews: vi.fn(),
@@ -19,6 +21,7 @@ const api = vi.hoisted(() => ({
   discardReviewDraft: vi.fn(),
   fetchReviewSettings: vi.fn(),
   saveReviewMode: vi.fn(),
+  saveReviewShown: vi.fn(),
   settleReviewInDoubt: vi.fn(),
   clearReviewDropped: vi.fn(),
   fixReviewMyself: vi.fn(),
@@ -44,7 +47,29 @@ const text = (sel: string) => container.querySelector(sel)?.textContent ?? '';
 /** A button of the submit bar by its whole label ("Comment" isn't the "Comments (2)" tab). */
 const verdict = (label: string) =>
   [...container.querySelectorAll<HTMLButtonElement>('.wd-review-submit button')].find((b) => b.textContent === label)!;
-const key = (k: string) => act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })));
+/** The review's keys by what they were before the keymap: ] [ o s m f are now Alt+] Alt+[ Alt+Shift+O Alt+Shift+S Alt+Shift+M Alt+Shift+F. */
+const KEYS: Record<string, { code: string; shift?: boolean }> = {
+  ']': { code: 'BracketRight' },
+  '[': { code: 'BracketLeft' },
+  o: { code: 'KeyO', shift: true },
+  s: { code: 'KeyS', shift: true },
+  m: { code: 'KeyM', shift: true },
+  f: { code: 'KeyF', shift: true },
+};
+const key = (k: string) =>
+  act(
+    () =>
+      void window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: k,
+          code: KEYS[k].code,
+          altKey: true,
+          shiftKey: !!KEYS[k].shift,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+  );
 const OVERVIEW: ReviewRoute = { repo: 'api', number: 231, mode: 'overview', at: 0 };
 
 /** The tab as the dashboard has it: the route in the URL (here, state), every move reported. */
@@ -101,6 +126,32 @@ describe('the list of reviews', () => {
     act(() => button('None').click());
     expect(container.querySelectorAll('.wd-reviews-group-head')).toHaveLength(0);
     expect(text('.wd-reviews-list')).toContain('payments #57');
+  });
+
+  it('arriving, the keyboard is on the first PR; ↓/↑ and j/k move through them, Enter opens one', async () => {
+    await render({ start: null });
+    const rows = () => [...container.querySelectorAll<HTMLElement>('.wd-reviews-row')];
+    expect(document.activeElement).toBe(rows()[0]);
+    const press = (k: string) =>
+      act(() => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })));
+    press('ArrowDown');
+    expect(document.activeElement).toBe(rows()[1]);
+    press('k');
+    expect(document.activeElement).toBe(rows()[0]);
+    press('j');
+    expect(document.activeElement).toBe(rows()[1]);
+    await act(async () => (document.activeElement as HTMLElement).click()); // Enter on a button is its click
+    await flush();
+    expect(routes.at(-1)).toMatchObject({ number: 57, mode: 'overview' });
+    // Esc in the review: the list again, on its row.
+    vi.useFakeTimers();
+    // Opened, the keyboard is in the review (so the keys scroll it); Esc works from there or with nothing focused.
+    expect(document.activeElement?.classList.contains('wd-review')).toBe(true);
+    (document.activeElement as HTMLElement).blur();
+    act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    act(() => void vi.runAllTimers());
+    vi.useRealTimers();
+    expect(document.activeElement?.getAttribute('aria-current')).toBe('true');
   });
 
   it('a row opens its review on the overview; the list folds away, and Reviews ▾ brings it back beside it', async () => {
@@ -435,9 +486,16 @@ describe('the comments walk', () => {
 });
 
 describe('the keys and the URL', () => {
-  it('] [ walk the stories and the comments; o the overview, s the stories, m the comments; not while typing', async () => {
+  it('Alt+] Alt+[ walk the stories and the comments; Alt+Shift+O the overview, Alt+Shift+S the stories, Alt+Shift+M the comments; not while typing', async () => {
     await render();
+    // On the overview they step its sections, never into the stories.
+    const n0 = routes.length;
     await key(']');
+    expect(routes.length).toBe(n0);
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Recommendation');
+    await key('[');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('In short');
+    await key('s');
     expect(routes.at(-1)).toEqual({ ...OVERVIEW, mode: 'story', at: 0 });
     await key(']');
     expect(routes.at(-1)).toEqual({ ...OVERVIEW, mode: 'story', at: 1 });
@@ -547,8 +605,10 @@ describe('submitting, in every mode', () => {
       ],
       maxPerDay: null,
       maxLines: 3000,
+      shown: { own: 'hide', drafts: 'hide', notAsked: 'hide' },
     });
     api.saveReviewMode.mockImplementation(async () => api.fetchReviewSettings());
+    api.saveReviewShown.mockImplementation(async () => api.fetchReviewSettings());
     await render({ start: null });
     act(() => button('Which PRs').click());
     await flush();
@@ -560,6 +620,14 @@ describe('submitting, in every mode', () => {
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(api.saveReviewMode).toHaveBeenCalledWith('api', 'off');
+    // Your own PRs: hidden, listed or reviewed — showing apart from reviewing.
+    const own = container.querySelector<HTMLSelectElement>('select[aria-label="My own PRs"]')!;
+    expect(own.value).toBe('hide');
+    await act(async () => {
+      own.value = 'list';
+      own.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(api.saveReviewShown).toHaveBeenCalledWith('own', 'list');
   });
 
   it('a submit that stopped part way: the error is said and the review shows what went out (partly submitted)', async () => {
@@ -597,7 +665,7 @@ describe('submitting, in every mode', () => {
     expect(container.querySelector('.wd-review-in-doubt')).toBeNull();
   });
 
-  it('a submit a stopped work web left (shown stale): in doubt, never "Submitting…" for good — you say whether it went (#64 F001)', async () => {
+  it('a submit a stopped dirigent web left (shown stale): in doubt, never "Submitting…" for good — you say whether it went (#64 F001)', async () => {
     const left: PrReviewWire = {
       ...review,
       submitting: { at: '2026-11-02T10:00:00Z', pid: 9, event: 'approve', drafts: [{ id: 'd1', body: 'x' }], summary: null, stale: true },
@@ -605,7 +673,7 @@ describe('submitting, in every mode', () => {
     api.fetchReview.mockResolvedValue(left);
     api.settleReviewInDoubt.mockResolvedValue(review);
     await render();
-    expect(text('.wd-review-in-doubt')).toContain('work stopped while submitting it');
+    expect(text('.wd-review-in-doubt')).toContain('Dirigent stopped while submitting it');
     expect(container.textContent).not.toContain('Submitting…');
     for (const v of ['Comment', 'Request changes', 'Approve']) expect(verdict(v).disabled).toBe(true);
     await act(async () => button("It didn't").click());
@@ -614,7 +682,7 @@ describe('submitting, in every mode', () => {
     expect(container.querySelector('.wd-review-in-doubt')).toBeNull();
   });
 
-  it('a review left preparing by a work web that stopped: its button works again', async () => {
+  it('a review left preparing by a dirigent web that stopped: its button works again', async () => {
     const left: PrReviewWire = { ...review, status: 'running', at: '2020-01-01T00:00:00Z' };
     api.fetchReview.mockResolvedValue(left);
     await render();
@@ -780,7 +848,7 @@ describe('the Files view (GitHub’s Files changed)', () => {
     expect(generated.textContent).toContain('Refunded');
   });
 
-  it('the same Viewed ticks as the stories; a folder folds; a file picked goes in the URL; f opens the view', async () => {
+  it('the same Viewed ticks as the stories; a folder folds; a file picked goes in the URL; Alt+Shift+F opens the view', async () => {
     await render({ start: { ...OVERVIEW, mode: 'files' } });
     const handler = container.querySelector('.wd-file[data-path="src/Shop.Orders/Refunds/RefundHandler.cs"]')!;
     // Its open thread on the host on its line, here too; the outdated one listed on top.

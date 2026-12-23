@@ -6,23 +6,35 @@ import { findSession, loadHistory } from '../sessions/history.js';
 import { openBaseCheckout, setupWorktree } from './worktree.js';
 import { ownsBranch } from './own-checkout.js';
 import { isEmptyBaseSpec } from '../git/base-spec.js';
-import { collectingReporter, withReporter } from '../platform/report.js';
+import { collectingReporter, report, withReporter } from '../platform/report.js';
 import { resolveProjectTarget } from './resolve.js';
 import { defaultRunner } from '../pr/ship.js';
 import { sessionAliases } from '../sessions/session-repos.js';
+import { runSetup, scriptsFor, type ScriptRun } from './repo-scripts.js';
 
 /**
  * Creating a worktree runs git synchronously (fetch, pull, worktree add):
- * done inside work web, that held up every request — the dashboard, the
+ * done inside dirigent web, that held up every request — the dashboard, the
  * terminals' relays, the status hooks — for as long as the network took.
- * So work web runs it as `work tree … --setup-only` in a child process and
+ * So dirigent web runs it as `dirigent tree … --setup-only` in a child process and
  * reads the result back from the history it wrote. The CLI and tests use
  * the in-process `createInProcess`; both answer the same way.
+ *
+ * Both then start the setup scripts of the worktrees the call made (`created`)
+ * in the calling process — never in the child, which is killed after 5 minutes
+ * while a setup script may take 15 (repo-scripts.ts).
  */
+
+/**
+ * How the setup scripts of the worktrees a call makes run, in the calling process: `background` (the default: started,
+ * not waited on — dirigent web, whose agent start waits on the run), `await` (waited on: a CLI whose process ends, `work
+ * fork`), `none` (not run: `dirigent move import`, many sessions at once).
+ */
+export type SetupMode = 'background' | 'await' | 'none';
 
 export interface CreateRequest {
   target: string;
-  /** Empty: the repo's own checkout, on the branch it has (`work tree <repo>`). */
+  /** Empty: the repo's own checkout, on the branch it has (`dirigent tree <repo>`). */
   branch?: string;
   base?: BaseSpec;
   issueKey?: string;
@@ -31,28 +43,65 @@ export interface CreateRequest {
   repos?: string[];
   /** The Claude account a new session runs on; unset: the configured default. */
   account?: string;
+  /** How the setup scripts of the worktrees this call makes run (default `background`); never passed to the child. */
+  setup?: SetupMode;
 }
 
 export type CreateResult =
-  { ok: true; branch: string; launchDir: string; paths: string[]; warnings?: string[] } | { ok: false; error: string };
+  | {
+      ok: true;
+      branch: string;
+      launchDir: string;
+      paths: string[];
+      warnings?: string[];
+      /** The repos whose worktree this call made (none: it opened what was there). */
+      created?: string[];
+      /** With `setup: 'await'`: the setup run it waited on, when one ran. */
+      setupRun?: ScriptRun;
+    }
+  | { ok: false; error: string };
 
-/** The line `work tree --setup-only` ends with on success: what it warned about (the parent reads only this). */
+/** The line `dirigent tree --setup-only` ends with on success: what it warned about (the parent reads only this). */
 export const SETUP_WARNINGS = 'work-setup-warnings ';
+/** Its sibling line: the repos whose worktree the child made (their setup scripts run in the parent). */
+export const SETUP_CREATED = 'work-setup-created ';
 
-/** The warnings a `--setup-only` child printed (its last such line); none when there is none. Pure. */
-export function setupWarningsOf(stdout: string): string[] {
+/** The strings of the last line starting with `prefix` (a JSON array); null without one, or with a broken one. Pure. */
+function stringsAfterOrNull(stdout: string, prefix: string): string[] | null {
   const line = stdout
     .split(/\r?\n/)
     .reverse()
-    .find((l) => l.startsWith(SETUP_WARNINGS));
-  if (!line) return [];
+    .find((l) => l.startsWith(prefix));
+  if (!line) return null;
   try {
-    const v: unknown = JSON.parse(line.slice(SETUP_WARNINGS.length));
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+    const v: unknown = JSON.parse(line.slice(prefix.length));
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : null;
   } catch {
-    return [];
+    return null;
   }
 }
+
+/** The same, none without one, or with a broken one. Pure. */
+const stringsAfter = (stdout: string, prefix: string): string[] => stringsAfterOrNull(stdout, prefix) ?? [];
+
+/** The warnings a `--setup-only` child printed (its last such line); none when there is none. Pure. */
+export function setupWarningsOf(stdout: string): string[] {
+  return stringsAfter(stdout, SETUP_WARNINGS);
+}
+
+/** The repos whose worktree a `--setup-only` child made (its last such line); a child that printed none made none. Pure. */
+export function setupCreatedOf(stdout: string): string[] {
+  return stringsAfter(stdout, SETUP_CREATED);
+}
+
+/** The same, but null when the child printed no such line (or a broken one): it can't be told what it made. Pure. */
+export function setupCreatedKnown(stdout: string): string[] | null {
+  return stringsAfterOrNull(stdout, SETUP_CREATED);
+}
+
+/** The create result's warning when it can't be told whether a worktree was made: no setup script runs then. */
+export const SETUP_UNKNOWN_WARNING =
+  'Could not tell whether a worktree was made: the setup script was not run. Run it from the session (Run again) or `dirigent script --run`.';
 export type CreateWorktree = (req: CreateRequest, config: WorkConfig) => Promise<CreateResult>;
 
 /**
@@ -81,7 +130,7 @@ export function baseArgs(spec: BaseSpec | undefined): string[] {
 }
 
 /**
- * The argv of the child `work tree` run (after node and the bin). Values go
+ * The argv of the child `dirigent tree` run (after node and the bin). Values go
  * as `--flag=value`: a name like `--fresh` given as `--name --fresh` would
  * be read as a flag of its own (and the name lost). Pure.
  */
@@ -138,7 +187,7 @@ export function keyedQueue(): KeyedQueue {
   };
 }
 
-/** What a child `work` run gave back. */
+/** What a child `dirigent` run gave back. */
 export interface ChildRun {
   stdout: string;
   stderr: string;
@@ -222,7 +271,7 @@ function resultFromHistory(req: CreateRequest, config: WorkConfig): CreateResult
   return { ok: true, branch: s.branch, launchDir: repo, paths: [repo] };
 }
 
-/** Out of process (work web): `node <work> tree … --setup-only`, then the history. */
+/** Out of process (dirigent web): `node <work> tree … --setup-only`, then the history. */
 export function createInChild(workBin: string, opts: { node?: string; execArgv?: string[]; timeoutMs?: number } = {}): CreateWorktree {
   return async (req, config) => {
     const invalid = invalidRequest(req);
@@ -233,16 +282,27 @@ export function createInChild(workBin: string, opts: { node?: string; execArgv?:
       // Killed from outside, its own rollback never ran: drop what a
       // half-made `git worktree add` registered, so a retry can make it.
       await pruneWorktrees(req.target, req.branch, config, req.repos);
-      return { ok: false, error: 'setting it up took too long (stopped; run it again, or `work tree` it from a terminal to see why)' };
+      return { ok: false, error: 'setting it up took too long (stopped; run it again, or `dirigent tree` it from a terminal to see why)' };
     }
     if (r.code === 0) {
       const made = resultFromHistory(req, config);
+      if (!made.ok) return made;
       const warnings = setupWarningsOf(r.stdout);
-      return made.ok && warnings.length ? { ...made, warnings } : made;
+      // null: it printed no `work-setup-created` line, so what it made is unknown (startSetup warns, runs nothing).
+      const created = setupCreatedKnown(r.stdout);
+      // Here, in this process: the child is gone (and was on a 5-minute clock).
+      const setup = await startSetup(req, config, created);
+      if (setup.warning) warnings.push(setup.warning);
+      return {
+        ...made,
+        ...(warnings.length ? { warnings } : {}),
+        ...(created ? { created } : {}),
+        ...(setup.run ? { setupRun: setup.run } : {}),
+      };
     }
     // Its errors, as the CLI printed them (the reporter sends errors to stderr).
     const why = childText(r.stderr || r.stdout);
-    return { ok: false, error: why || (r.code === null ? 'setting it up took too long' : `work tree exited ${r.code}`) };
+    return { ok: false, error: why || (r.code === null ? 'setting it up took too long' : `dirigent tree exited ${r.code}`) };
   };
 }
 
@@ -266,7 +326,7 @@ export async function pruneWorktrees(
   }
 }
 
-/** In process (the CLI, tests): the same core calls `work tree` makes. */
+/** In process (the CLI, tests): the same core calls `dirigent tree` makes. */
 export const createInProcess: CreateWorktree = async (req, config) => {
   const invalid = invalidRequest(req);
   if (invalid) return { ok: false, error: invalid };
@@ -274,12 +334,12 @@ export const createInProcess: CreateWorktree = async (req, config) => {
   if (!req.branch || ((!req.base || isEmptyBaseSpec(req.base)) && ownsBranch(req.target, req.branch, config))) {
     const opened = await openBaseCheckout(req.target, config, { issueKey: req.issueKey, name: req.name, account: req.account });
     return opened.ok
-      ? { ok: true, branch: opened.branch, launchDir: opened.repoPath, paths: [opened.repoPath] }
+      ? { ok: true, branch: opened.branch, launchDir: opened.repoPath, paths: [opened.repoPath], created: [] }
       : { ok: false, error: opened.error };
   }
   // Keep what core reports, so a failure says why.
   const reports = collectingReporter();
-  const created = await withReporter(reports, () =>
+  const made = await withReporter(reports, () =>
     setupWorktree(req.target, req.branch!, config, req.base, req.issueKey, {
       name: req.name,
       ...(req.account ? { account: req.account } : {}),
@@ -287,7 +347,7 @@ export const createInProcess: CreateWorktree = async (req, config) => {
     }),
   );
   const warnings = reports.entries.filter((e) => e.level === 'warn' && e.text.trim()).map((e) => e.text.trim());
-  if (!created)
+  if (!made)
     return {
       ok: false,
       error:
@@ -296,5 +356,62 @@ export const createInProcess: CreateWorktree = async (req, config) => {
           .map((e) => e.trim())
           .join(' ') || 'setup failed (target not found?)',
     };
-  return { ok: true, branch: req.branch, launchDir: created.launchDir, paths: created.paths, ...(warnings.length ? { warnings } : {}) };
+  const setup = await startSetup(req, config, made.created);
+  if (setup.warning) warnings.push(setup.warning);
+  return {
+    ok: true,
+    branch: req.branch,
+    launchDir: made.launchDir,
+    paths: made.paths,
+    ...(warnings.length ? { warnings } : {}),
+    created: made.created,
+    ...(setup.run ? { setupRun: setup.run } : {}),
+  };
 };
+
+/** Some repo this request may have made a worktree of has a setup script (`created`, else the session's or project's repos). */
+function mayHaveSetup(req: CreateRequest, config: WorkConfig, created: string[] | null): boolean {
+  const aliases = created ?? (req.repos?.length ? req.repos : (resolveProjectTarget(req.target, config)?.repoAliases ?? []));
+  return aliases.some((a) => !!config.setupScripts?.[a]?.trim());
+}
+
+/**
+ * Start the setup scripts of the worktrees this call made (`created`), in this process, as `req.setup` says
+ * (SetupMode). Nothing starts when it made none, none of their repos has a setup script, or the mode is `none`. The
+ * run is claimed (recorded `running`) before this returns, so an agent start asked for right after waits on it.
+ * `background` never leaves its rejection unhandled: it is reported. Returns the run only when it waited on it.
+ * When it can't be told what to run — `created` unknown (null: the child said nothing of it), or the session not
+ * found — nothing runs and, if a setup script could apply, it says so (`warning`, for the create result's warnings).
+ */
+async function startSetup(
+  req: CreateRequest,
+  config: WorkConfig,
+  created: string[] | null,
+): Promise<{ run?: ScriptRun; warning?: string }> {
+  const mode = req.setup ?? 'background';
+  if (mode === 'none' || !req.branch || (created !== null && !created.length)) return {};
+  const session = findSession(loadHistory(), req.target, req.branch);
+  if (!session) return mayHaveSetup(req, config, created) ? { warning: SETUP_UNKNOWN_WARNING } : {};
+  // A repo's own checkout (the branch it is on) has no script (scriptsFor), so no warning either.
+  if (created === null) return scriptsFor('setup', session, config).length ? { warning: SETUP_UNKNOWN_WARNING } : {};
+  if (!scriptsFor('setup', session, config, created).length) return {};
+  const failed = (err: unknown) =>
+    report('warn', `The setup script of ${req.target} · ${req.branch} could not run: ${err instanceof Error ? err.message : String(err)}`);
+  let run: Promise<ScriptRun>;
+  try {
+    run = runSetup(session, config, { only: created });
+  } catch (err) {
+    failed(err);
+    return {};
+  }
+  if (mode === 'background') {
+    void run.catch(failed);
+    return {};
+  }
+  try {
+    return { run: await run };
+  } catch (err) {
+    failed(err);
+    return {};
+  }
+}

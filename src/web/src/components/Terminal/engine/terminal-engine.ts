@@ -1,5 +1,8 @@
 import { fetchSettings } from '../../../api/panes.js';
 import type { WindowsPty } from '../../../../../core/pty/terminal-size.js';
+import type { TerminalStyle } from '../../../../../core/settings/terminal-style.js';
+import type { TerminalPathWire } from '../../../../../core/api-types.js';
+import type { PickedLink } from '../../../state/terminal-links.js';
 
 /**
  * What PtyView needs from the terminal that draws a session (terminal-rendering.md, "The Terminal tab's engines"):
@@ -8,10 +11,6 @@ import type { WindowsPty } from '../../../../../core/pty/terminal-size.js';
  * when to fit; an engine parses, draws, measures, and turns the keyboard into what the PTY is sent.
  */
 
-/** The Terminal tab's font: Cascadia is Windows Terminal's default — same glyphs, same widths. Both engines draw with it. */
-export const TERMINAL_FONT = '"Cascadia Code", "Cascadia Mono", SFMono-Regular, Consolas, "Liberation Mono", monospace';
-export const TERMINAL_FONT_SIZE = 13;
-
 export interface Disposable {
   dispose(): void;
 }
@@ -19,15 +18,44 @@ export interface Disposable {
 /** Which renderer draws (the corner badge): xterm.js's WebGL or DOM one, or libghostty-vt's canvas. */
 export type RendererLabel = 'webgl' | 'retrying' | 'dom' | 'ghostty';
 
+/** The links an engine shows besides web addresses: what PtyView does with them. */
+export interface EngineLinks {
+  /** What each path-looking text of the screen is (terminal-links.ts): only those that exist are links. */
+  lookup(raws: string[]): Promise<Map<string, TerminalPathWire>>;
+  /** A plain left click on a path. */
+  activate(link: PickedLink): void;
+  /** The path under the pointer now, null once it leaves. */
+  hover(link: PickedLink | null): void;
+  /** A left click on a terminal hyperlink (OSC 8) whose target is a `file://` address. */
+  openFile(uri: string): void;
+}
+
+/** Cmd+ these keys, as macOS terminals send them (iTerm2's natural text editing, Ghostty): delete the line you are typing
+ *  (^U), go to its start (^A) or end (^E). On a Mac only: elsewhere `metaKey` is the Windows / Super key, which means
+ *  nothing of the kind there. */
+const LINE_KEYS: ReadonlyMap<string, string> = new Map([
+  ['Backspace', '\x15'],
+  ['ArrowLeft', '\x01'],
+  ['ArrowRight', '\x05'],
+]);
+export function lineKey(e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>, mac: boolean): string | undefined {
+  return mac && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey ? LINE_KEYS.get(e.key) : undefined;
+}
+
 export interface EngineOptions {
   /** The element it draws in. */
   host: HTMLElement;
   /** Shown when made (kept in the deck hidden, it holds back what it can). */
   active: boolean;
+  /** Its colours, font, size and line height (Settings → Theme: core/settings/terminal-style.ts). */
+  style: TerminalStyle;
   /** Which renderer draws, now and whenever it changes. */
   label(renderer: RendererLabel): void;
   /** What a cell measures changed (a font arrived, the renderer changed): fit again. */
   refit(): void;
+  /** A WebGL context lost (and what happens next), or got back: for the debug log. */
+  event(what: 'webgl-lost' | 'webgl-restored', detail: string): void;
+  links: EngineLinks;
 }
 
 export interface TerminalEngine {
@@ -45,6 +73,14 @@ export interface TerminalEngine {
   resizeKeepingView(cols: number, rows: number): void;
   /** The grid its element holds at its font (FitAddon's measure), or undefined when it can't be told. */
   proposeDimensions(): { cols: number; rows: number } | undefined;
+  /** Another style, on the terminal as it is: the grid is fitted by the caller. */
+  restyle(style: TerminalStyle): void;
+  /** `data` as if typed (the dictation box's text): it comes out of `onData`. */
+  input(data: string): void;
+  /** The program asked for pastes to be marked (mode 2004). */
+  readonly bracketedPaste: boolean;
+  /** The host is about to send a screen: each one after the first (a reconnect) may find what the renderer keeps gone stale. */
+  screenSent(): void;
   focus(): void;
   scrollToBottom(): void;
   /** The PTY host's terminals are ConPTY's (a host on Windows says so). */

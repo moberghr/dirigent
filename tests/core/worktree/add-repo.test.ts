@@ -84,8 +84,8 @@ beforeEach(() => {
   fs.cpSync(fixture, path.join(tmp, 'src'), { recursive: true });
   config = configWith(true);
   saveConfig(config);
-  fs.mkdirSync(path.join(tmp, '.work'), { recursive: true });
-  fs.writeFileSync(path.join(tmp, '.work', 'shop.claude.md'), 'GROUP SUMMARY\n');
+  fs.mkdirSync(path.join(tmp, '.dirigent'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, '.dirigent', 'shop.claude.md'), 'GROUP SUMMARY\n');
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -211,7 +211,7 @@ describe('addRepoToSession', () => {
     expect(row('api', 'feat/x')!.instructions).toBe('imports');
   }, 90_000);
 
-  it("what the checkout warned about is in the result (work web's child answers with it alone)", async () => {
+  it("what the checkout warned about is in the result (dirigent web's child answers with it alone)", async () => {
     // The repo's own checkout is on a branch with no upstream: its pull fails, and that's said.
     git(['checkout', '-q', '-b', 'side'], config.repos.web);
     const { id } = await folderSession();
@@ -368,7 +368,7 @@ describe('refusals change nothing', () => {
     const repos = Object.values(config.repos)
       .filter((r) => fs.existsSync(r))
       .map((r) => [git(['worktree', 'list', '--porcelain'], r).stdout, git(['branch', '--list'], r).stdout]);
-    const diffs = path.join(tmp, '.work', 'diffs');
+    const diffs = path.join(tmp, '.dirigent', 'diffs');
     const manifests = fs.existsSync(diffs) ? fs.readdirSync(diffs).sort() : [];
     return { history: loadHistory(), files, texts, repos, manifests };
   };

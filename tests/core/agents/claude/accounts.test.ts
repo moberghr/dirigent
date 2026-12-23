@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  accountForbiddenRoots,
   claudeAccounts,
   accountDir,
   configDirEnv,
@@ -127,14 +128,17 @@ describe('account admin', () => {
     await expect(addAccount('a', path.join(wt, 'x'))).rejects.toThrow(/inside/);
     await expect(addAccount('b', wt)).rejects.toThrow(/inside/);
     await expect(addAccount('c', path.join(repo, '.claude'))).rejects.toThrow(/inside/);
+    await expect(addAccount('d', path.join(home, '.dirigent', 'acc'))).rejects.toThrow(/inside/);
+    // Both names, whichever is in use: making the other folder would switch Dirigent to it.
     await expect(addAccount('d', path.join(home, '.work', 'acc'))).rejects.toThrow(/inside/);
+    expect(accountForbiddenRoots(null)).toEqual([path.join(home, '.dirigent'), path.join(home, '.work')]);
     expect(raw().claudeAccounts).toBeUndefined();
     expect(fs.existsSync(path.join(wt, 'x'))).toBe(false);
     expect(await addAccount('e', path.join(home, 'src', 'api2'))).toBe(path.join(home, 'src', 'api2'));
   });
 
   it('needs a config', async () => {
-    await expect(addAccount('work')).rejects.toThrow(/work init/);
+    await expect(addAccount('work')).rejects.toThrow(/dirigent init/);
   });
 
   it('sets the default to `default` or an account, refusing an unknown one', async () => {
@@ -283,7 +287,7 @@ describe('the account rules, applied where config is read (A3)', () => {
         root: wt,
         inwt: path.join(wt, 'feat-x', '.claude'),
         inrepo: path.join(repo, '.claude-r'),
-        work: path.join(home, '.work', 'claude'),
+        work: path.join(home, '.dirigent', 'claude'),
         beside: dir('repos/api-other'),
       },
     });

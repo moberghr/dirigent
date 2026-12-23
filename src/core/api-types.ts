@@ -1,5 +1,8 @@
+import type { AccountIdentity } from './sessions/account-identity.js';
 import type { AttentionLike } from './status/attention.js';
+import type { SessionPlanWire } from './plan/plan-types.js';
 import type { AgentUsage, UsageAccount } from './usage/usage.js';
+import type { KeysConfig } from './settings/keymap.js';
 
 /**
  * Wire types shared by the server (core) and the browser SPA — ONE
@@ -14,7 +17,7 @@ import type { AgentUsage, UsageAccount } from './usage/usage.js';
 /** Derived from Claude's last transcript write: ≤30 s active, ≤5 min open. */
 export type ActivityState = 'active' | 'open' | 'stale';
 
-/** Whether work web's pool knows of a live PTY for the session. */
+/** Whether dirigent web's pool knows of a live PTY for the session. */
 export type PtyStatus = 'running' | 'idle';
 
 /** `+N −M` for a session's working tree vs HEAD, across its repos. */
@@ -33,12 +36,32 @@ export interface PermissionRequest {
   detail: string;
 }
 
-/** POST /api/sessions/:id/answer — answer the permission prompt shown. */
-export interface AnswerRequest {
-  answer: 'allow' | 'deny';
-  /** The request the user was shown; refused if the prompt moved on. */
-  request: PermissionRequest;
+/** One question of an agent's question menu (Claude Code's AskUserQuestion), as the session shows it. */
+export interface SessionQuestion {
+  question: string;
+  /** Its short tab label. */
+  header?: string;
+  /** More than one option may be picked (work can't answer those: they're answered in the terminal). */
+  multiSelect: boolean;
+  options: Array<{ label: string; description?: string }>;
 }
+
+/** One question's answer: an option (1-based) or your own words (the menu's "Type something"). */
+export type QuestionAnswer = { option: number } | { text: string };
+
+/** POST /api/sessions/:id/answer — answer the permission prompt shown. */
+export type AnswerRequest =
+  | {
+      answer: 'allow' | 'deny';
+      /** The request the user was shown; refused if the prompt moved on. */
+      request: PermissionRequest;
+    }
+  | {
+      /** Its question menu: one answer per question, in order. */
+      answers: QuestionAnswer[];
+      /** The questions the user was shown; refused if the menu moved on. */
+      questions: SessionQuestion[];
+    };
 
 /** A session's agent on the wire: who, and which of its adapter's capabilities exist (agents/types.ts). */
 export interface SessionAgentWire {
@@ -47,7 +70,7 @@ export interface SessionAgentWire {
   /** How to name it to you ("Claude Code"). */
   name: string;
   can: {
-    /** Its conversation can be read (context %, digest, search, `work read`…). */
+    /** Its conversation can be read (context %, digest, search, `dirigent read`…). */
     read: boolean;
     /** Its turns are heard through hooks (working / done / needs input). */
     hooks: boolean;
@@ -118,6 +141,13 @@ export interface SessionClaudes {
   stateAt?: number;
   /** While waiting: what for. */
   waitingFor?: string;
+  /** At its prompt with background commands running for 30 min or more (`LONG_BACKGROUND_MS`): flagged, with a way to stop them. */
+  backgroundLong?: true;
+}
+
+/** `POST /api/sessions/:id/background/stop`: the background commands stopped (`what`: the command, in a line). */
+export interface BackgroundStopWire {
+  stopped: { pid: number; what: string }[];
 }
 
 // ---- merged local branches (Clean up) ---------------------------------------
@@ -153,7 +183,7 @@ export interface BuildFolderCandidate {
   sessionId: string;
   target: string;
   branch: string;
-  /** A repo's own checkout (not a worktree `work` made). */
+  /** A repo's own checkout (not a worktree `dirigent` made). */
   baseCheckout?: boolean;
   lastActive: string;
   folders: BuildFolder[];
@@ -239,6 +269,23 @@ export interface UpdateWire {
   available: import('./updates/updates.js').AvailableUpdate | null;
   /** The version whose notes to open by themselves (once after an upgrade), or null. */
   whatsNew: string | null;
+}
+
+// ---- The guided tour (core/setup/tour.ts, guided-tour.md) ------------------
+
+/** What was said to the tour: Not now, started it, went through or left it. */
+export type TourAnswer = 'later' | 'taken' | 'done';
+
+/** GET /api/tour, POST /api/tour {answer}: offer it (nothing said yet), else what was said and when. */
+export interface TourWire {
+  offer: boolean;
+  answer?: TourAnswer;
+  at?: string;
+}
+
+/** POST /api/tour/start: the demo world's page to show, the tour starting on it. */
+export interface TourStartWire {
+  url: string;
 }
 
 // ---- First run (first-run.ts, the Welcome page) -----------------------------
@@ -336,7 +383,7 @@ export interface SessionBranchSpan {
 /**
  * One branch a session's repo has been on (session-branches.ts), with what the background look found
  * (branch-facts.ts) and its PR (the PR watch's last check). The session header's Branches line, the Diff
- * picker's groups, `work sessions --json`.
+ * picker's groups, `dirigent sessions --json`.
  */
 export interface SessionBranchWire {
   /** The repo as the session names it (a group's folder, a single repo's target). */
@@ -402,7 +449,7 @@ export interface AssistantView {
 
 // ---- cleanup --------------------------------------------------------------
 
-/** What cleanup found: `merged` — safe to delete; `work`/`dirty` — has
+/** What cleanup found: `merged` — safe to delete; `dirigent`/`dirty` — has
  *  something of its own (offered for archiving once a week quiet); `gone` —
  *  folder missing; `keep` — not a candidate. */
 export type CleanupVerdict = 'merged' | 'work' | 'dirty' | 'gone' | 'keep';
@@ -463,7 +510,7 @@ export interface CleanupApplyRequest {
  *  spawn anyway. */
 /**
  * `POST /api/terminals/:id/ticket`: where the Terminal tab connects. `url`: straight to the PTY host, with a one-time
- * ticket (terminal-tickets.ts); `fallback`: through work web's relay (`/ws/sessions/:id/terminal`) as before — a host
+ * ticket (terminal-tickets.ts); `fallback`: through dirigent web's relay (`/ws/sessions/:id/terminal`) as before — a host
  * from before tickets, the demo; `elsewhere`: its Claude runs in another terminal, nothing was started; `error`: it
  * couldn't be started (archived, the host won't start), said over the pane.
  */
@@ -479,7 +526,23 @@ export interface TerminalPerfWire {
   stalls: { at: number; ms: number; blocking: number | null; what: string }[];
 }
 
-export type TerminalTicketWire = { url: string } | { fallback: true } | { elsewhere: TerminalElsewhere } | { error: string };
+/** What went wrong in the page, as `POST /api/page-errors` takes it (core/platform/page-errors.ts). */
+export type PageErrorKind = 'render' | 'error' | 'rejection' | 'webgl-lost' | 'webgl-restored';
+export interface PageErrorWire {
+  kind: PageErrorKind;
+  message: string;
+  /** The error's stack; for a render error, React's component stack after it. */
+  stack?: string;
+  /** The page's route (`location.hash`). */
+  route: string;
+  /** The SPA's build version. */
+  version: string;
+  /** The terminal it is about (WebGL lost / restored). */
+  sessionId?: string;
+}
+
+/** `final` on an error: a start that can't succeed until something outside work changes (core/pty/start-refused.ts). */
+export type TerminalTicketWire = { url: string } | { fallback: true } | { elsewhere: TerminalElsewhere } | { error: string; final?: true };
 
 export interface TerminalElsewhere {
   type: 'elsewhere';
@@ -563,14 +626,19 @@ export interface SessionOverlap {
 }
 
 /** One row of GET /api/sessions — what every dashboard server (the real
- *  work web and the demo) sends. */
+ *  dirigent web and the demo) sends. */
 export interface SessionWire {
   id: string;
+  /** A repo's own checkout, not a worktree work made (session-wire.ts `isBaseCheckout`): first in its Project card. */
+  baseCheckout?: true;
   /** Being archived right now (archiving.ts: the button, Ship, the PR watch, cleanup): shown as Archiving until it's gone. */
   archiving?: true;
-  /** Its Claude was stopped by work while idle (idle sleep, `work stop`) and hasn't run since: Asleep —
+  /** Its Claude was stopped by work while idle (idle sleep, `dirigent stop`) and hasn't run since: Asleep —
    *  opening the session starts it again, conversation and all (session-wire.ts `isAsleep`). */
   asleep?: true;
+  /** Its folder isn't on disk (removed outside work, a drive not mounted), so its agent can't start: shown as
+   *  "Folder gone", and its Terminal tab offers to forget it (session-folder.ts). Never on an archived one. */
+  folderGone?: true;
   /** Being restored right now (archiving.ts): listed with the live sessions meanwhile, still `archivedAt` until it's done. */
   restoring?: true;
   /** Snoozed out of the Inbox right now (snooze.ts): until when, or null for "until it changes". */
@@ -578,6 +646,8 @@ export interface SessionWire {
   /** Behind its main branch (behind-main.ts, as of the last fetch) — or, when stacked, behind the
    *  session it is stacked on (`stacked`, its local branch): absent when level or unknown. */
   behind?: { base: string; commits: number; conflicts: boolean; stacked?: true };
+  /** The session that started this one (`dirigent child spawn` / adopt, session-children.ts): the rail nests it under it. */
+  startedBy?: string;
   /** The live session it is stacked on (stack.ts): made from that session's branch. */
   stackedOn?: { id: string; branch: string; title?: string };
   /** How many live sessions are stacked on this one. */
@@ -597,7 +667,7 @@ export interface SessionWire {
    *  has been on more than one (merged ones deleted a while ago left out). Absent from a server before this. */
   branches?: SessionBranchWire[];
   /** Repos whose checkout is on another branch now (Claude switched, or you did); null = detached HEAD. */
-  /** `noGit`: its folder has no git left in it (a removal that stopped halfway): `work tree` makes it again. */
+  /** `noGit`: its folder has no git left in it (a removal that stopped halfway): `dirigent tree` makes it again. */
   onOtherBranch?: Array<{ repo: string; branch: string | null; noGit?: true }>;
   isGroup: boolean;
   paths: string[];
@@ -629,14 +699,12 @@ export interface SessionWire {
   /** Its agent processes running right now (agents/: `live`, grouped by core/live-claudes.ts);
    *  absent when none. */
   agents?: SessionClaudes;
-  /** @deprecated The same as `agents` (its old name; kept for `work sessions --json` readers for one version). */
+  /** @deprecated The same as `agents` (its old name; kept for `dirigent sessions --json` readers for one version). */
   claudes?: SessionClaudes;
   /** The agent it runs, and what work can do with it (a feature it can't is hidden, not shown broken). */
   agent?: SessionAgentWire;
   /** The account (login) its agent runs on, by its config name; absent = the default account. */
   account?: string;
-  /** The account a switch waiting for its turn to end will move it to (kept in work web's memory). */
-  accountPending?: string;
   /** What its archive kept (archived sessions; session-archive.ts). */
   archive?: SessionArchiveInfo;
   /** Its name: the one you gave it, else its first prompt, else its Jira key. */
@@ -655,6 +723,9 @@ export interface SessionWire {
   replyDrafts?: number;
   /** Its own review (its Review tab, local-review.ts): being prepared, ready or failed; `seen` once you looked. Absent: none. */
   localReview?: SessionLocalReviewWire;
+  /** Its plan (its Plan tab, plan-wire.ts `sessionPlanWire`): to review, changes asked or approved; `seen` once you
+   *  looked. Absent: none, or archived. */
+  plan?: SessionPlanWire;
   /** Where its pull request stands (pr-stage.ts, the PR watch's last check); `seen` once you
    *  opened the session at this stage. Absent with no PR or before the first check. */
   prStage?: PrStageWire;
@@ -782,7 +853,7 @@ export interface TimeDayWire {
   /** Rows whose ticket is a placeholder (`time.hints`): create it in Jira before posting. */
   placeholders: string[];
   /** Whether it can post (a Tempo token and your account id), or why not. Set by the server. */
-  posting?: { ready: boolean; why: string | null };
+  posting?: { ready: boolean; why: string | null; fromApp?: true };
 }
 
 /** GET /api/time/graph: Outlook and Teams for the Time tab (Microsoft Graph). */
@@ -798,6 +869,17 @@ export interface TimeGraphWire {
   login: { userCode: string; verificationUri: string; expiresAt: string } | null;
   /** How the last sign-in went wrong. */
   error: string | null;
+}
+
+/** GET /api/time/tempo: can dirigent web post to Tempo, as whom; never the token. */
+export interface TimeTempoWire {
+  ready: boolean;
+  /** Why not, when not. */
+  why: string | null;
+  /** The Jira account it posts as. */
+  accountId: string | null;
+  /** The token is the one set up from the app (else an environment variable's). */
+  fromApp: boolean;
 }
 
 /** POST /api/time/:day/post */
@@ -882,7 +964,7 @@ export interface TimeMonthWire {
   gathering?: boolean;
   gatherError?: string | null;
   /** Set by the server: whether it can post (a Tempo token and your account id), or why not. */
-  posting?: { ready: boolean; why: string | null };
+  posting?: { ready: boolean; why: string | null; fromApp?: true };
 }
 
 // ---- start on a PR ---------------------------------------------------------
@@ -967,7 +1049,7 @@ export interface RepoShipState {
   /** git couldn't read the working tree (a timeout under load): its facts are unknown, so it's never done. */
   gitError?: string;
   /** The branch exists on origin (`origin/<branch>`), whatever the local
-   *  tracking config says — `work tree` often leaves it tracking the base. */
+   *  tracking config says — `dirigent tree` often leaves it tracking the base. */
   hasUpstream: boolean;
   /** Local tracking is set to `origin/<branch>` (a plain `git push` works). */
   tracksRemote: boolean;
@@ -1054,6 +1136,8 @@ export interface ShipResponse {
   results: ShipResult[];
   archived?: boolean;
   allDone?: boolean;
+  /** What the archive that followed a merge warned about (an archive script that failed or timed out). */
+  warnings?: string[];
 }
 
 /** POST /api/sessions/:id/revert — undo an uncommitted file, or the lines
@@ -1087,7 +1171,7 @@ export interface PresenceReport {
 /** SSE `notify` — a session wants the user and nobody is looking at it. */
 export interface NotifyEvent {
   sessionId: string;
-  kind: 'idle' | 'needs_input' | 'unblocked' | 'pr' | 'review';
+  kind: 'idle' | 'needs_input' | 'unblocked' | 'pr' | 'review' | 'plan';
   title: string;
   body?: string;
 }
@@ -1111,6 +1195,24 @@ export interface DevServerState {
   repo: string | null;
   /** Started from the dashboard and still alive. */
   running: { pid: number; startedAt: string } | null;
+}
+
+/** GET /api/sessions/:id/setup — the session's setup script run (core/worktree/repo-scripts.ts). */
+export interface SetupStateWire {
+  /** Some repo of the session has a setup script. */
+  configured: boolean;
+  /** The run as recorded (a `running` one whose process went away reads `failed`, interrupted), or null. */
+  run: {
+    state: 'running' | 'done' | 'failed';
+    pid?: number;
+    startedAt: string;
+    endedAt?: string;
+    interrupted?: boolean;
+    stopped?: boolean;
+    repos: Array<{ alias: string; command: string; exitCode: number | null; timedOut?: boolean; seconds?: number }>;
+    /** An agent start waits on this run (its text is not sent). */
+    waiting: boolean;
+  } | null;
 }
 
 /** GET /api/sessions/:id/ci — what GitHub says about the session's PRs. */
@@ -1277,6 +1379,29 @@ export interface CodeFileWire {
   reason?: 'binary' | 'too-large';
 }
 
+// ---- paths in a session's terminal (terminal-paths.ts) -----------------------------
+
+/** What a path from the terminal is on disk: `ambiguous` is a bare file name several listed files have. */
+export type TerminalPathKind = 'file' | 'dir' | 'ambiguous' | 'missing';
+/** How a plain click opens it: the system's default app (viewer types only), the editor, the file manager, the code search. */
+export type TerminalPathOpens = 'app' | 'editor' | 'reveal' | 'search';
+
+/** One path from a terminal's text, as the server found it. `path` is the real path on disk (null when missing or ambiguous). */
+export interface TerminalPathWire {
+  /** The text as the terminal showed it, `:line` included. */
+  raw: string;
+  path: string | null;
+  kind: TerminalPathKind;
+  opens: TerminalPathOpens | null;
+  /** A file's line from `:line` / `:line:col`. */
+  line?: number;
+}
+
+/** POST /api/sessions/:id/terminal-paths/resolve — one result per path asked, in the same order. */
+export interface TerminalPathsWire {
+  results: TerminalPathWire[];
+}
+
 // ---- agent usage (core/usage/) -----------------------------------------------------
 
 /** Tokens, with what was read from the prompt cache apart: `input` is the rest of the prompt. */
@@ -1424,7 +1549,11 @@ export type ActivityKind =
   | 'time'
   | 'agents'
   | 'accounts'
-  | 'processes';
+  | 'processes'
+  /** A note for a session's agent that waits (its prompt not free, or not found on screen). */
+  | 'notes'
+  /** A coordinator's sessions: one moved to the top level (child-detach.ts). */
+  | 'children';
 
 /** One thing a run decided or noticed ("archived …", "kept … because …"). */
 export interface ActivityNote {
@@ -1489,7 +1618,7 @@ export interface PrReply {
   body?: string;
   /** The code the thread is on. */
   code?: ThreadCode;
-  /** sent: Claude has it; draft: Claude wrote a reply; posted: on GitHub (your click, or `work pr post` on your yes). */
+  /** sent: Claude has it; draft: Claude wrote a reply; posted: on GitHub (your click, or `dirigent pr post` on your yes). */
   status: 'sent' | 'draft' | 'posted';
   draft: string | null;
   sentAt: string;
@@ -1515,12 +1644,33 @@ export interface ConversationHit {
 
 // ---- driving a session from outside (session-control.ts) ----------------------------
 
-/** How a message reaches a session: typed in now (idle in the PTY host), on its next turn (busy, or a terminal outside work), or by starting its Claude. */
-export type SendHow = 'typed' | 'next-turn' | 'outside' | 'started';
+/**
+ * How a message reaches a session: typed in now (idle in the PTY host), on its next turn (busy, or a terminal outside work),
+ * held (idle, but its prompt isn't free: `HeldWhy`; typed in once it is, or handed over with the message you send), or by
+ * starting its Claude.
+ */
+export type SendHow = 'typed' | 'next-turn' | 'held' | 'outside' | 'started';
+
+/**
+ * Why a note to an idle agent waits instead of being typed in (core/pty/prompt-gate.ts): you are typing in its terminal;
+ * unsent text is in its prompt; its prompt isn't on screen (a dialog, a menu); its PTY host is from before this check
+ * and can't rule out your typing (`dirigent pty-host --restart`).
+ */
+export type HeldWhy = 'typing' | 'draft' | 'unreadable' | 'old-host';
 
 /** POST /api/sessions/:id/send. */
+/** `POST /api/sessions/:id/detach`: it is at the top level now; whose agent was handed a note about it. */
+export interface DetachWire {
+  ok: true;
+  /** The session that coordinated it. */
+  parentId: string;
+  told: { child: boolean; coordinator: boolean };
+}
+
 export interface SendWire {
   how: SendHow;
+  /** With `how: 'held'`: why. */
+  held?: HeldWhy;
   sentAt: string;
 }
 
@@ -1538,6 +1688,8 @@ export interface AccountWire {
   isDefault: boolean;
   /** Logged in; null: unknown (the keychain on macOS). */
   loggedIn: boolean | null;
+  /** Who it is logged in as (email, organisation), when the agent's files say; absent: not known, or an older server. */
+  identity?: AccountIdentity;
   /** The live sessions on it ("target · branch"); absent from an older server. */
   liveSessions?: string[];
   /** The archived sessions on it (their Restore would need it); absent from an older server. */
@@ -1551,7 +1703,7 @@ export interface AccountsWire {
   accounts: AccountWire[];
   /** The name new sessions use. */
   default: string;
-  /** Accounts can be added, removed and logged in to from the dashboard (the agent's accounts are managed by work, and
+  /** Accounts can be added, removed and logged in to from the dashboard (the agent's accounts are managed by Dirigent, and
    *  this server acts: not the dev server). Absent from an older server: the page then only lists them. */
   canManage?: boolean;
   /** Why they can't (the dev server's, or the agent's), when `canManage` is false. */
@@ -1579,12 +1731,19 @@ export interface AccountRefusalWire {
   kind?: 'live' | 'archived';
 }
 
-/** POST /api/sessions/:id/account {to}: `switched` (its Claude restarted on it), `queued` (when its turn ends), `recorded` (not running: its next start). */
+/** POST /api/sessions/:id/account {to}: `switched` (its Claude restarted on it, at once — even mid-turn), `recorded` (not running: its next start). */
 export interface AccountSwitchWire {
   ok: true;
-  outcome: 'switched' | 'queued' | 'recorded';
+  outcome: 'switched' | 'recorded';
   /** How many conversation entries went across to the new account's folders. */
   moved?: number;
+  /** Its Claude was working or waiting on you: that turn was stopped (a switch doesn't wait), so tell it to continue. */
+  interrupted?: boolean;
+  /** The turn it interrupted is continued: Dirigent tells it to continue once it is up — or, `recorded` with `stoppedOn`,
+   *  at its next start. */
+  continued?: boolean;
+  /** Its turn had stopped on an API error, in words ("the usage limit"): that turn is the one continued. */
+  stoppedOn?: string;
 }
 
 /**
@@ -1698,7 +1857,7 @@ export interface ReviewInDoubtWire {
 
 /**
  * A submit under way (the durable claim in the `pr_reviews` row): a second submit — another window, the dev server on
- * the same state.db — is refused while it stands. One left by a work web that stopped is taken as in doubt.
+ * the same state.db — is refused while it stands. One left by a dirigent web that stopped is taken as in doubt.
  */
 export interface ReviewSubmittingWire {
   at: string;
@@ -1710,7 +1869,7 @@ export interface ReviewSubmittingWire {
   /** The summary it sends; null when none. */
   summary: string | null;
   /**
-   * Left over by a work web that stopped while submitting (said on read, never stored): it may have gone out — shown
+   * Left over by a dirigent web that stopped while submitting (said on read, never stored): it may have gone out — shown
    * as in doubt, and saying whether it went settles it (`POST …/in-doubt`).
    */
   stale?: true;
@@ -1777,7 +1936,7 @@ export interface PrDiscussionReviewWire extends PrDiscussionCommentWire {
 /**
  * The PR's discussion as its host has it (#64): the review threads on its lines, the submitted reviews, the
  * conversation comments. Read when the review is prepared, refreshed when the PR moves (`updatedAt`) or on open;
- * shown read only, given to the AI step as data. work never answers or resolves anything here.
+ * shown read only, given to the AI step as data. Dirigent never answers or resolves anything here.
  */
 export interface PrDiscussionWire {
   /** When it was read (ISO). */
@@ -1819,8 +1978,11 @@ export interface PrReviewWire {
   /** The host it's on (absent: GitHub). */
   host?: string;
   status: ReviewStatus;
-  /** Why it waits: today's cap (picked up when the day allows), or its size (only your click). */
-  held?: 'cap' | 'size';
+  /**
+   * Why it waits: today's cap (picked up when the day allows), its size (only your click), or `listed` — a kind of PR
+   * config shows without reviewing it by itself (your own, a draft, one not asking you: `reviews.own` …; your click).
+   */
+  held?: 'cap' | 'size' | 'listed';
   /** Why it waits, failed, or was prepared without the AI step. */
   why: string | null;
   /** When the status last changed (ISO). */
@@ -1876,6 +2038,8 @@ export interface PrReviewWire {
   lastDraft?: number;
   /** The PR comes from a fork: its branch isn't on origin, so Fix it myself can't open a session on it. */
   fork?: true;
+  /** Your own PR (config `reviews.own`): its host may not let you approve it or ask for changes, only comment. */
+  mine?: true;
   /** Drafts you took off the review to fix yourself (Fix it myself), each batch with the session it went to. */
   fixingMyself?: ReviewFixWire[];
   /** Fix it myself making its session: a submit, and a second Fix it myself, wait (stale after `FIX_CLAIM_STALE_MS`). */
@@ -1951,6 +2115,8 @@ export interface ReviewSettingsWire {
   /** null: no daily cap. */
   maxPerDay: number | null;
   maxLines: number;
+  /** Your own PRs, drafts, and those not asking you: hidden, listed, or reviewed by themselves (`reviews.own` …). */
+  shown: { own: 'hide' | 'list' | 'review'; drafts: 'hide' | 'list' | 'review'; notAsked: 'hide' | 'list' | 'review' };
 }
 
 // ---- settings (core/settings) ---------------------------------------------
@@ -1961,6 +2127,13 @@ export interface SettingsWire {
   values: Record<string, unknown>;
   /** The user has a status line of their own (an agent's settings): the dashboard doesn't ask about work's (`StatusLineAsk`). */
   ownStatusLine?: boolean;
+  /** config.json's `terminal.colors`, written by hand: the terminal's own colours over its theme — only the ones that fit. */
+  terminalColors?: Record<string, string>;
+  /** config.json's `keys`, as checked (keymap.ts `checkKeys`): the leader, key labels, the bindings that differ from
+   *  the defaults. Absent: nothing written. */
+  keys?: KeysConfig;
+  /** What of the written `keys` was dropped, and why (Settings → Keyboard shows it). */
+  keysDropped?: string[];
   /** Where config.json is, for what isn't on the page. */
   configPath: string;
 }
@@ -1974,9 +2147,17 @@ export interface RepoSettingsWire {
   host: string | null;
   requiredChecks: string[] | null;
   devCommand: string | null;
+  /** Run in each worktree newly made for it, after copyFiles (`setupScripts[alias]`); null: none. */
+  setupScript: string | null;
+  /** Run in a worktree of it before it is removed (`archiveScripts[alias]`); null: none. */
+  archiveScript: string | null;
   reviews: 'all' | 'asked' | 'off' | null;
   /** What reviews of this repo pay attention to, besides what every review does (`reviews.focusFor[alias]`); null: nothing more. */
   reviewFocus: string[] | null;
+  /** Whether its sessions must plan before they edit (`plan.modes[alias]`); null: the global setting (`plan.mode`). */
+  planMode: import('./plan/plan-types.js').PlanMode | null;
+  /** Extra data-model path patterns besides the built-in ones (`plan.paths[alias]`); null: none. */
+  planPaths: string[] | null;
   /** Its sessions' colour unless one has its own (`colors[alias]`); null: none. */
   color: import('./rail/rail-layout.js').RailColor | null;
 }
@@ -2018,9 +2199,24 @@ export interface SessionLocalReviewWire {
   line: string;
 }
 
+/** A session's plan (core/plan/plan-types.ts, type-only): its row's line, and what GET /api/sessions/:id/plan gives. */
+export type {
+  SessionPlanWire,
+  PlanWire,
+  PlanThreadWire,
+  PlanMessageWire,
+  PlanElementWire,
+  PlanSize,
+  PlanResult,
+  PlanResultFile,
+} from './plan/plan-types.js';
+
 /** GET /api/sessions/:id/show: the file a session shows beside its terminal (core/sessions/shown-file.ts), or none. */
 export interface SessionShownWire {
-  shown: (import('./sessions/shown-file.js').ShownFile & { kind: import('./sessions/shown-file.js').ShownKind }) | null;
+  /** `abs`: where it is on disk (the pane's Open in app / Show in Finder); absent from an older server. */
+  shown: (import('./sessions/shown-file.js').ShownFile & { kind: import('./sessions/shown-file.js').ShownKind; abs?: string }) | null;
+  /** The pane beside the terminal: which view is on (null: closed). Absent from an older server: open on the file when one is shown. */
+  pane?: import('./sessions/shown-file.js').PaneView | null;
 }
 
 /** GET /api/sessions/:id/review/current: whether the kept review is of the changes as they are now. */
@@ -2030,7 +2226,7 @@ export interface SessionReviewCurrentWire {
 }
 
 export interface SessionReviewWire {
-  /** none: never prepared (or work web restarted since: they are kept in memory). */
+  /** none: never prepared (or dirigent web restarted since: they are kept in memory). */
   status: 'none' | 'running' | 'ready' | 'failed';
   /** The one repo it is of; null: all the session's repos with changes, in one review (paths start with the repo's name). */
   repo: string | null;

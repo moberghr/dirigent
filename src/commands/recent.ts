@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { agentFor, sessionToolFor } from '../core/agents/index.js';
+import { agentFor, sessionToolFor, trustAgentFolder } from '../core/agents/index.js';
 import chalk from 'chalk';
 import type { CommandModule } from 'yargs';
 import { select } from '@inquirer/prompts';
@@ -9,7 +9,7 @@ import { loadHistory, getRecentSessions, touchSession } from '../core/sessions/h
 import { retiredUnsafeOption, warnRetiredUnsafe } from './shared/retired-unsafe.js';
 import { effectiveLastAccessedAt } from '../core/sessions/session-activity.js';
 import { launchAi } from '../core/platform/launch.js';
-import { envArgs } from '../core/platform/env-delta.js';
+import { applyEnvDelta, envArgs } from '../core/platform/env-delta.js';
 import { timeAgo } from '../core/platform/format.js';
 
 export const recentCommand: CommandModule = {
@@ -76,7 +76,7 @@ export const recentCommand: CommandModule = {
 
       // Resume where Claude actually has a transcript (group root or the
       // sub-repo the user worked in); start fresh when none exists so
-      // `--continue` doesn't error out. Mirrors `work resume`.
+      // `--continue` doesn't error out. Mirrors `dirigent resume`.
       const { launchPath, hasConversation } = agentFor(config, choice).launch.resumeLaunch(choice);
 
       // Only its last access: the list was read before the picker waited on you, and a repo may have been added since.
@@ -88,10 +88,11 @@ export const recentCommand: CommandModule = {
       if (!hasConversation) {
         console.log(chalk.yellow(`No prior ${tool.cmd} conversation found for this worktree — starting a fresh session.`));
       }
+      trustAgentFolder(agentFor(config, choice), choice, launchPath);
       console.log(`Starting ${tool.cmd}...`);
       launchAi(
         launchPath,
-        sessionToolFor(tool),
+        sessionToolFor(tool, { env: applyEnvDelta(process.env, agentFor(config, choice).launch.env?.(choice)) }),
         { resume: hasConversation },
         choice.port,
         ...envArgs(agentFor(config, choice).launch.env?.(choice)),
@@ -115,6 +116,6 @@ export const recentCommand: CommandModule = {
     }
 
     console.log('');
-    console.log(chalk.gray('Use work resume to interactively resume a session.'));
+    console.log(chalk.gray('Use dirigent resume to interactively resume a session.'));
   },
 };

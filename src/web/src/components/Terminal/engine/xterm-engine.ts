@@ -1,35 +1,67 @@
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ILink, type ILinkProvider } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { VIEW_SCROLLBACK } from '../../../../../core/pty/scrollback.js';
-import { TERMINAL_THEME } from '../../../../../core/pty/terminal-colors.js';
 import type { WindowsPty } from '../../../../../core/pty/terminal-size.js';
-import { WebglRenderer } from '../../../state/webgl-renderer.js';
+import { WEBGL_RELEASE_MS, WebglRenderer } from '../../../state/webgl-renderer.js';
+import { createAtlasHeal, pageAtlas } from '../../../state/atlas-heal.js';
 import { pageWebglRefusal } from '../../../state/webgl-gate.js';
 import { onFontsSettled } from '../../../state/font-settle.js';
 import { selectionText, terminalCopy } from '../../../state/terminal-copy.js';
-import { writeRich } from '../../../state/rich-copy.js';
+import { clipboardHtml, writeRich } from '../../../state/rich-copy.js';
+import { osc52Text } from '../../../state/agent-copy.js';
+import { pickLinks, platformOf, readRow, rowLinkCandidates, toXtermRange } from '../../../state/terminal-links.js';
 import { RepaintScroll } from '../../../state/repaint-scroll.js';
-import {
-  openLink,
-  TERMINAL_FONT,
-  TERMINAL_FONT_SIZE,
-  type Disposable,
-  type EngineOptions,
-  type TerminalEngine,
-} from './terminal-engine.js';
+import { followAgentCopy } from './agent-copy-events.js';
+import { lineKey, openLink, type Disposable, type EngineLinks, type EngineOptions, type TerminalEngine } from './terminal-engine.js';
 import '@xterm/xterm/css/xterm.css';
 
+/** xterm's links for the paths on a row (terminal-links.ts): only those the server says exist. A plain left click opens. */
+function pathLinkProvider(term: Terminal, links: EngineLinks): ILinkProvider {
+  const row = (y: number) => readRow(term.buffer.active.getLine(y));
+  return {
+    provideLinks(lineNumber, callback) {
+      // xterm waits for the callback before it asks about another row: every way out of here calls it.
+      try {
+        // xterm numbers buffer lines from 1, getLine from 0.
+        const candidates = rowLinkCandidates(row, lineNumber - 1, term.cols);
+        if (candidates.length === 0) {
+          callback(undefined);
+          return;
+        }
+        void links.lookup(candidates.map((c) => c.raw)).then(
+          (results) => {
+            const found = pickLinks(candidates, results).map((link): ILink => ({
+              range: toXtermRange(link.range),
+              text: link.raw,
+              activate: (e) => {
+                if (e.button === 0) links.activate(link);
+              },
+              hover: () => links.hover(link),
+              leave: () => links.hover(null),
+            }));
+            callback(found.length > 0 ? found : undefined);
+          },
+          () => callback(undefined),
+        );
+      } catch {
+        callback(undefined);
+      }
+    },
+  };
+}
+
 /** xterm.js: the Terminal tab's default engine, with its WebGL renderer, its fonts, copy and links. */
-export function createXtermEngine({ host, active, label, refit }: EngineOptions): TerminalEngine {
+export function createXtermEngine({ host, active, style, label, refit, event, links }: EngineOptions): TerminalEngine {
   const term = new Terminal({
     cursorBlink: true,
-    fontSize: TERMINAL_FONT_SIZE,
-    fontFamily: TERMINAL_FONT,
-    // The PTY host answers an agent's colour query with these when no tab is open to (core/pty/terminal-colors.ts).
-    theme: TERMINAL_THEME,
+    fontSize: style.fontSize,
+    fontFamily: style.fontFamily,
+    lineHeight: style.lineHeight,
+    // A copy: xterm keeps the object it is given.
+    theme: { ...style.theme },
     convertEol: false,
     // Kept while connected; a reattach brings back the PTY host's REPLAY_SCROLLBACK (core/pty/scrollback.ts).
     scrollback: VIEW_SCROLLBACK,
@@ -46,8 +78,13 @@ export function createXtermEngine({ host, active, label, refit }: EngineOptions)
     // afterwards — the desktop app only sees about:blank and opens nothing.
     // Open the real address instead, web links only; hovering shows where
     // it goes (the text of such a link can differ from its target).
+    // A `file://` target goes as a path printed in the terminal does, on a left click only: xterm activates a link on
+    // any button's release, a right-click's too.
     linkHandler: {
-      activate: (_e, uri) => openLink(uri),
+      activate: (e, uri) => {
+        if (!/^file:\/\//i.test(uri)) openLink(uri);
+        else if (e.button === 0) links.openFile(uri);
+      },
       hover: (_e, uri) => {
         host.title = uri;
       },
@@ -70,6 +107,7 @@ export function createXtermEngine({ host, active, label, refit }: EngineOptions)
   term.element?.classList.add('wd-terminal');
   // A view scrolled up stays on what you were reading when the agent reprints its transcript (repaint-scroll.ts).
   const repaint = new RepaintScroll(term);
+  const pathLinks = term.registerLinkProvider(pathLinkProvider(term, links));
   // GPU renderer: the DOM renderer is what makes a busy Claude feel sluggish (every spinner frame re-lays out spans).
   // Loaded after open(), unless this is a software rasterizer (webgl-gate.ts). A lost context is tried again after a
   // pause; hidden in the deck the terminal lets its context go and gets a new one when shown (webgl-renderer.ts).
@@ -81,10 +119,29 @@ export function createXtermEngine({ host, active, label, refit }: EngineOptions)
       label,
       // The two renderers measure a cell differently: refit after a swap, or the grid is a column off until the next resize.
       refit,
+      event,
     },
     active,
     pageWebglRefusal(),
   );
+  // The glyph atlas drawn again where it goes stale (atlas-heal.ts): back from hidden or asleep, after a reconnect.
+  // The atlas is the page's: this terminal's clear is every terminal's (pageAtlas), or the others keep glyph places
+  // that now hold other glyphs (reported after a PTY host restart: the shown terminal in pieces of wrong glyphs).
+  const leaveAtlas = pageAtlas.join(() => {
+    term.clearTextureAtlas();
+    term.refresh(0, term.rows - 1);
+  });
+  const heal = createAtlasHeal({ clear: () => pageAtlas.clearAll() });
+  // A GPU reset while the page stays visible (Chromium blanks the atlas's canvases, then restores the context).
+  // Captured here: the event, fired on xterm's canvas, doesn't bubble. The clear waits for xterm to rebuild.
+  const onGpuRestored = () => pageAtlas.clearAll();
+  term.element?.addEventListener('webglcontextrestored', onGpuRestored, true);
+  const onVisibility = () => (document.visibilityState === 'hidden' ? heal.pageHidden() : heal.pageVisible());
+  document.addEventListener('visibilitychange', onVisibility);
+  // When this terminal was last hidden in the deck (null: shown).
+  let deckHiddenAt: number | null = null;
+  // Its first screen is drawn on a fresh atlas; each one after (a reconnect) asks for the atlas drawn again.
+  let screens = 0;
   // A web font of the stack that arrives after open(): the cell measured again (xterm does only when the option
   // changes, so through a generic family and back), the atlas redrawn, the grid fitted — shown only (font-settle.ts).
   const stopFonts = onFontsSettled(
@@ -94,7 +151,8 @@ export function createXtermEngine({ host, active, label, refit }: EngineOptions)
       const family = term.options.fontFamily;
       term.options.fontFamily = 'monospace';
       term.options.fontFamily = family;
-      term.clearTextureAtlas();
+      // The page's atlas, every terminal's (pageAtlas): one terminal's own clear leaves the others' glyphs wrong.
+      pageAtlas.clearAll();
       refit();
     },
   );
@@ -110,15 +168,23 @@ export function createXtermEngine({ host, active, label, refit }: EngineOptions)
   //    Code's /terminal-setup binds) instead of submitting.
   //  - Ctrl+C with a selection → copy, like Windows Terminal; without a
   //    selection it stays an interrupt.
+  //  - Cmd+Backspace / Cmd+← / Cmd+→ → delete the line you are typing, go to its start / end (`lineKey`).
   // Every copy is put back together first (terminal-copy.ts): Claude Code's
   // wrapping, indent and padding taken out.
   // A table, bold or italic in it goes as HTML too, so Teams or Outlook paste it formatted (rich-copy.ts).
   const selected = () => terminalCopy(selectionText(term), term.cols, term.getSelectionPosition()?.start.x ?? 0);
+  const onMac = platformOf(navigator.userAgent) === 'mac';
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true;
     if (e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();
       send('\x1b\r');
+      return false;
+    }
+    const line = lineKey(e, onMac);
+    if (line) {
+      e.preventDefault();
+      send(line);
       return false;
     }
     if (e.key === 'c' && e.ctrlKey && !e.shiftKey && term.hasSelection()) {
@@ -132,14 +198,24 @@ export function createXtermEngine({ host, active, label, refit }: EngineOptions)
     if ((e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'v') || (e.shiftKey && e.key === 'Insert')) return false;
     return true;
   });
-  // The browser's own copy (Ctrl+Shift+C, the menu's Copy, the desktop app's): the same text.
+  // What the agent copied when you dragged over it: kept right after your mouse-up, for your Cmd+C to copy again with its
+  // HTML (agent-copy.ts).
+  const agents = term.element && term.textarea ? followAgentCopy(term.element, term.textarea) : null;
+  const osc52 = term.parser.registerOscHandler(52, (data) => {
+    const text = osc52Text(data);
+    if (text) agents?.copy.received(text, Date.now());
+    return true;
+  });
+  // The browser's own copy (Cmd+C, Ctrl+Shift+C, the menu's Copy, the desktop app's): the same text.
   const onCopy = (ev: ClipboardEvent) => {
-    if (!term.hasSelection() || !ev.clipboardData) return;
+    if (!ev.clipboardData) return;
+    const kept = term.hasSelection() ? null : (agents?.copy.current(Date.now()) ?? null);
+    if (!term.hasSelection() && kept === null) return;
     ev.preventDefault();
     ev.stopImmediatePropagation();
-    const { text, html } = selected();
+    const { text, html } = kept === null ? selected() : terminalCopy(kept, term.cols);
     ev.clipboardData.setData('text/plain', text);
-    if (html) ev.clipboardData.setData('text/html', html);
+    if (html) ev.clipboardData.setData('text/html', clipboardHtml(html));
   };
   const element = term.element;
   element?.addEventListener('copy', onCopy, true);
@@ -174,6 +250,20 @@ export function createXtermEngine({ host, active, label, refit }: EngineOptions)
       marker?.dispose();
     },
     proposeDimensions: () => fit.proposeDimensions(),
+    restyle(s) {
+      term.options.theme = { ...s.theme };
+      term.options.fontFamily = s.fontFamily;
+      term.options.fontSize = s.fontSize;
+      term.options.lineHeight = s.lineHeight;
+    },
+    // Through xterm's own input, as a paste goes: it scrolls to the bottom and comes out of its onData.
+    input: (data) => term.input(data),
+    get bracketedPaste() {
+      return term.modes.bracketedPasteMode;
+    },
+    screenSent() {
+      if (screens++ > 0) heal.redrawn();
+    },
     focus: () => term.focus(),
     scrollToBottom: () => term.scrollToBottom(),
     // ConPTY reflows lines itself on a resize: xterm.js must not reflow them again (VS Code sets the same; terminal-size.ts).
@@ -192,14 +282,30 @@ export function createXtermEngine({ host, active, label, refit }: EngineOptions)
     },
     onRender: (listener) => term.onRender(() => listener()),
     // WebGL back before the fit, so the grid is measured with the renderer that draws it.
-    shown: () => webgl.shown(),
-    hidden: () => webgl.hidden(),
+    shown() {
+      webgl.shown();
+      // Hidden long enough to have let its context go: its new one reads the shared atlas — drawn again (atlas-heal.ts).
+      // A quick flip between sessions clears nothing.
+      if (deckHiddenAt !== null && Date.now() - deckHiddenAt >= WEBGL_RELEASE_MS) heal.redrawn();
+      deckHiddenAt = null;
+    },
+    hidden() {
+      deckHiddenAt ??= Date.now();
+      webgl.hidden();
+    },
     dispose() {
       element?.removeEventListener('copy', onCopy, true);
+      agents?.dispose();
+      osc52.dispose();
+      pathLinks.dispose();
       stopFonts();
       repaint.dispose();
       // Before the terminal goes: its context lost, not left to the garbage collector (webgl-renderer.ts).
       webgl.dispose();
+      heal.dispose();
+      leaveAtlas();
+      element?.removeEventListener('webglcontextrestored', onGpuRestored, true);
+      document.removeEventListener('visibilitychange', onVisibility);
       term.dispose();
     },
   };

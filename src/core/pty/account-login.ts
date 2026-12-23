@@ -7,7 +7,7 @@ import type { SpawnSpec } from './pty-host-protocol.js';
 
 /**
  * The dashboard's login terminal for an account (the Accounts page's Add / Log in): the agent's own CLI on that account
- * (`admin.loginLaunch`, what `work account add` runs in your terminal), started in the PTY host under
+ * (`admin.loginLaunch`, what `dirigent account add` runs in your terminal), started in the PTY host under
  * `accountLoginId(name)` (account-login-id.ts) so the page can show it. A new conversation every time (`fresh`): there is
  * nothing to resume, and it runs in a folder of its own, never a worktree. Never restored by a host restart
  * (pty-registry.ts), and stopped when its panel closes. The agent starts in its own permission mode, as every start.
@@ -22,7 +22,7 @@ export function accountLoginSpec(
   accounts: Pick<AgentAccounts, 'has' | 'admin'> | undefined,
   dir: string = accountLoginDir(),
 ): SpawnSpec {
-  if (!accounts?.admin) throw new AccountAdminError('its accounts are not managed by work');
+  if (!accounts?.admin) throw new AccountAdminError('its accounts are not managed by Dirigent');
   if (!accounts.has(name)) throw new AccountAdminError(`no account “${name}”`);
   const { tool, agentEnv } = accounts.admin.loginLaunch(name);
   fs.mkdirSync(dir, { recursive: true });

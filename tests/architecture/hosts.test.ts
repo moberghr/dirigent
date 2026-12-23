@@ -30,7 +30,7 @@ const hostDirs = () =>
 const REGISTRY = ['src/core/hosts/index.ts', 'src/core/hosts/commands.ts', 'src/core/hosts/links.ts'];
 /**
  * The exceptions, each with its reason:
- * - work's own updates: work itself is published on GitHub, whatever host a project is on;
+ * - Dirigent's own updates: work itself is published on GitHub, whatever host a project is on;
  * - the demo: a made-up world whose repos are on GitHub and Azure DevOps (its data, not a dependency on them).
  */
 const EXCEPT = ['src/core/updates/', 'src/server/demo/'];
@@ -117,7 +117,7 @@ describe('git hosts', () => {
   });
 
   it('what every session is told by default names no host: the assistant, the saved prompts, the skills', () => {
-    const skillsDir = path.join(ROOT, 'plugins/work-tree/skills');
+    const skillsDir = path.join(ROOT, 'plugins/dirigent/skills');
     const skills = fs.readdirSync(skillsDir).map((d) => fs.readFileSync(path.join(skillsDir, d, 'SKILL.md'), 'utf8'));
     expect(skills.length).toBeGreaterThan(0);
     for (const text of [ASSISTANT_INSTRUCTIONS, ...DEFAULT_PROMPTS.map((p) => p.prompt), ...skills]) {

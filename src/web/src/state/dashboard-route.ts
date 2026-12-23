@@ -9,7 +9,7 @@
  *   `#/start`                         → Start: new worktree and PRs to start from
  *   `#/issues`                       → Issues: what is assigned to you (Jira today), to start from
  *   `#/accounts`                      → Claude accounts: add, log in, the default, remove
- *   `#/settings`                      → Settings: work's settings (config.json), by section
+ *   `#/settings`                      → Settings: Dirigent's settings (config.json), by section
  *   `#/repos/<alias>`                 → Repos, with that repo's settings open
  *   `#/prs`                           → (old) Start, which has them now
  *   `#/jira`                          → (old) Issues
@@ -20,6 +20,7 @@
  *   `#/s/<sessionId>/pr`             → Session detail · its pull requests (stage, checks, review threads)
  *   `#/s/<sessionId>/code`           → Session detail · code (its files, read only)
  *   `#/s/<sessionId>/timeline`       → Session detail · timeline (from its ⋯ menu; no tab of its own)
+ *   `#/s/<sessionId>/plan`           → Session detail · its plan (to review, approve, request changes)
  *   `#/reviews/<repo>/<n>`           → Reviews · a PR's review, its overview
  *   `#/reviews/<repo>/<n>/story/<k>` → Reviews · its k-th story (1-based; the kinds of change after the stories)
  *   `#/reviews/<repo>/<n>/comments/<k>` → Reviews · its draft comments, the k-th on screen
@@ -39,7 +40,7 @@ export type DashboardTab =
 
 /** Pages that no longer exist, and where their links land now. */
 const OLD_TAB: Record<string, DashboardTab> = { tasks: 'sessions', prs: 'start', jira: 'issues' };
-export type SessionSubTab = 'diff' | 'term' | 'pr' | 'code' | 'branches' | 'review' | 'timeline';
+export type SessionSubTab = 'diff' | 'term' | 'pr' | 'code' | 'branches' | 'review' | 'timeline' | 'plan';
 
 /** Sub-tabs that no longer exist, and where their links land now. */
 const OLD_SUB_TAB: Record<string, SessionSubTab> = { comments: 'diff', chat: 'term' };
@@ -79,7 +80,7 @@ export const DEFAULT_ROUTE: DashboardRoute = {
 
 const TAB_RE = /^#\/(inbox|today|sessions|cleanup|start|repos|accounts|settings|welcome|prs|jira|issues|reviews|time|tasks)\/?$/;
 const REPO_SETTINGS_RE = /^#\/repos\/([^/]+)\/?$/;
-const SESSION_RE = /^#\/s\/([^/]+)(?:\/(chat|diff|term|comments|pr|code|branches|review|timeline))?\/?$/;
+const SESSION_RE = /^#\/s\/([^/]+)(?:\/(chat|diff|term|comments|pr|code|branches|review|timeline|plan))?\/?$/;
 const REVIEW_RE = /^#\/reviews\/([^/]+)\/(\d+)(?:\/(story|comments)\/(\d+))?\/?$/;
 const REVIEW_FILES_RE = /^#\/reviews\/([^/]+)\/(\d+)\/files(?:\/([^/]+))?\/?$/;
 
@@ -173,7 +174,7 @@ export type RouteStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
 /**
  * The hash the dashboard should open on. An explicit hash always wins; a
- * bare URL (work web reopened the browser, a PC restart) resumes the last
+ * bare URL (dirigent web reopened the browser, a PC restart) resumes the last
  * route this browser saved, if it still parses to something. Storage that
  * throws (private window, blocked site data) just means "no resume".
  */

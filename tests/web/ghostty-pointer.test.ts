@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  covers,
   gridCell,
   heldButton,
   isUrl,
+  linkRow,
   linkRun,
   mouseButton,
+  pathSpan,
   urlAt,
   wheelButton,
 } from '../../src/web/src/components/Terminal/engine/ghostty-pointer.js';
+import { rowLinkCandidates } from '../../src/web/src/state/terminal-links.js';
 
 /** Rows as the render state gives them: `|` ends a row the terminal wrapped, a wide character takes a tail cell. */
 function rows(cols: number, ...lines: string[]) {
@@ -100,5 +104,29 @@ describe('linkRun', () => {
     expect(linkRun({ cols: 6, link }, 2)).toEqual({ x0: 1, x1: 3 });
     expect(linkRun({ cols: 6, link }, 5)).toEqual({ x0: 5, x1: 5 });
     expect(linkRun({ cols: 6, link }, 0)).toBeNull();
+  });
+});
+
+describe('paths on the rows, as terminal-links.ts reads them', () => {
+  it('a wide character before a path moves its cells, not its text', () => {
+    const view = rows(20, '漢 src/a.ts');
+    const [c] = rowLinkCandidates((y) => linkRow(view, y), 0, 20);
+    expect(c!.raw).toBe('src/a.ts');
+    const span = pathSpan(c!, 20);
+    expect(span.cells).toEqual([{ y: 0, x0: 3, x1: 10 }]);
+    expect(covers(span, { x: 3, y: 0 })).toBe(true);
+    expect(covers(span, { x: 2, y: 0 })).toBe(false);
+  });
+
+  it('a path the terminal wrapped is one link over both rows', () => {
+    const view = rows(10, 'in src/lon|', 'g/name.ts');
+    expect(linkRow(view, 0)!.wrapped).toBe(false);
+    expect(linkRow(view, 1)!.wrapped).toBe(true);
+    const c = rowLinkCandidates((y) => linkRow(view, y), 1, 10).find((l) => l.joined)!;
+    expect(c.raw).toBe('src/long/name.ts');
+    expect(pathSpan(c, 10).cells).toEqual([
+      { y: 0, x0: 3, x1: 9 },
+      { y: 1, x0: 0, x1: 8 },
+    ]);
   });
 });

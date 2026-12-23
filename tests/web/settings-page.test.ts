@@ -14,7 +14,7 @@ const { RepoSettings } = await import('../../src/web/src/components/Dashboard/Re
 const { defaultText, parseList, settingSections, shownValue } = await import('../../src/web/src/state/settings-view.js');
 const { settingAt } = await import('../../src/core/settings/settings-schema.js');
 const { parseHash, toHash } = await import('../../src/web/src/state/dashboard-route.js');
-const { shortcutGroups } = await import('../../src/web/src/state/shortcuts.js');
+const { commandById } = await import('../../src/core/settings/keymap.js');
 
 /** The Settings page (#/settings) and a repo's settings (#/repos/<alias>). */
 
@@ -27,6 +27,10 @@ describe('reading settings for the screen (pure)', () => {
     expect(defaultText(settingAt('copyFiles')!)).toBe('none');
     expect(defaultText(settingAt('archive.dropTranscriptsAfterDays')!)).toBe('0 (off)');
     expect(defaultText(settingAt('time.gapTicket')!)).toBeNull();
+    // A choice: its option's label, not the value config.json holds.
+    expect(defaultText(settingAt('theme')!)).toBe('System');
+    expect(defaultText(settingAt('terminal.theme')!)).toBe('Match the app');
+    expect(defaultText(settingAt('claudeStatusLine')!)).toBe('Yours (from your Claude settings)');
   });
 
   it('a list is one entry a line (a glob keeps its commas)', () => {
@@ -37,7 +41,7 @@ describe('reading settings for the screen (pure)', () => {
     expect(settingSections('idle').map((s) => [s.section, s.fields.map((f) => f.path)])).toEqual([
       ['Agents & terminals', ['sleepIdleAfterMinutes']],
     ]);
-    expect(settingSections('').length).toBe(7);
+    expect(settingSections('').length).toBe(9);
   });
 
   it('#/settings and #/repos/<alias> are pages of their own; g , opens Settings', () => {
@@ -46,11 +50,7 @@ describe('reading settings for the screen (pure)', () => {
     expect(parseHash('#/repos')).toMatchObject({ tab: 'repos' });
     expect(parseHash('#/repos').repo).toBeUndefined();
     expect(toHash(parseHash('#/repos/a.b'))).toBe('#/repos/a.b');
-    expect(
-      shortcutGroups()
-        .flatMap((g) => g.rows)
-        .some((r) => r.keys === 'g ,' && r.label === 'Settings'),
-    ).toBe(true);
+    expect(commandById('go.settings')).toMatchObject({ title: 'Go to Settings', leader: ['KeyG Comma'] });
   });
 });
 
@@ -85,16 +85,27 @@ describe('the Settings page', () => {
       else values[path] = value;
       return wire(values);
     });
-    await act(async () => root.render(createElement(SettingsTab, { api: { fetchSettings: async () => wire(values), saveSetting } })));
+    const fetchConnections = async () => ({
+      connections: [
+        { id: 'jira', name: 'Jira', usedFor: 'Your issues.', state: 'connected' as const, checkedAt: new Date().toISOString() },
+      ],
+    });
+    await act(async () =>
+      root.render(createElement(SettingsTab, { api: { fetchSettings: async () => wire(values), saveSetting, fetchConnections } })),
+    );
     await flush();
     expect([...host.querySelectorAll('h2')].map((h) => h.textContent)).toEqual([
+      'Connections', // what Dirigent is connected to, before config.json's settings
       'General',
       'Agents & terminals',
+      'Theme',
       'Pull requests',
       'Reviews',
+      'Plans',
       'Issues',
       'Time',
       'Archive & usage',
+      'Keyboard',
     ]);
     expect(host.textContent).toContain('/home/me/.work/config.json');
     const fixCi = host.querySelector<HTMLInputElement>('#setting-prWatch\\.fixCi')!;
@@ -146,8 +157,12 @@ describe("a repo's settings", () => {
     host: 'GitHub',
     requiredChecks: null,
     devCommand: null,
+    setupScript: null,
+    archiveScript: null,
     reviews: null,
     reviewFocus: null,
+    planMode: null,
+    planPaths: null,
     color: null,
     ...over,
   });

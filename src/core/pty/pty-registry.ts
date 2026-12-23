@@ -1,30 +1,35 @@
 import fs from 'node:fs';
+import { checkAnswerScreen, type AnswerOutcome, type AnswerSpec } from './answer-keys.js';
 import { randomBytes } from 'node:crypto';
 import { agentById, sessionToolFor } from '../agents/index.js';
 import type { AiToolSpec } from '../platform/ai-launcher.js';
 import { ASSISTANT_ID } from '../agents/assistant.js';
-import { isAccountLoginId } from './account-login-id.js';
+import { isLoginId } from './account-login-id.js';
 import { loadConfig } from '../platform/config.js';
 import { PtySession } from './pty-session.js';
 import { atomicWriteFile, ensureFile, withFileLockSync } from '../platform/fs-safe.js';
 import { dbPtySessions, type PtySessionsStore } from './pty-sessions-file.js';
 import { applyEnvDelta, hasEnvDelta, type EnvDelta } from '../platform/env-delta.js';
+import { ownWorkDirOnce, withOwnWorkFirst } from '../platform/own-work-path.js';
 import { isPersistedPty, keepEnv, type PersistedPty, type PersistedPtys, type PtyInfo, type SpawnSpec } from './pty-host-protocol.js';
 import { logSwallowed, swallow } from '../platform/best-effort.js';
 import { report } from '../platform/report.js';
 import { TerminalColors } from './terminal-colors.js';
 import type { ReplyPart } from './terminal-replies.js';
+import type { TypeOutcome } from './prompt-gate.js';
 import { OutputPacer, realTimers, type PacerTimers, type PtyFlow } from './output-pacer.js';
 import type { SnapshotOptions } from './screen-mirror.js';
 import type { StreamSignal } from './stream-status.js';
 import { MIN_ROWS, validGrid, type Grid, type WindowsPty } from './terminal-size.js';
 import { continueFrom, resumeFrom, type ResumeRefusal } from './output-tail.js';
 import type { ResumePoint } from './resume.js';
+import { startedUnder, stopLeftovers, type ProcessRow } from '../platform/process-tree.js';
+import { listProcessUsage } from '../platform/process-usage.js';
 
 const REPLAY_MAX = 256 * 1024;
 
 /**
- * A halted agent that no `resume` reaches in this long is started again on its old spec (work web died between the two).
+ * A halted agent that no `resume` reaches in this long is started again on its old spec (dirigent web died between the two).
  * Minutes, not seconds: a switch of account moves its conversation folders in between, and a big one across volumes takes
  * a while; the switch then restarts it in place on the new account (`not-halted` → restart, pty-pool.ts).
  */
@@ -59,6 +64,13 @@ export interface PtyLike {
   onExit?: (code: number) => void;
   setOutputHandler(h?: (data: string) => void): void;
   write(data: string): void;
+  /** Someone's input from an attached terminal (PtySession.input: counted as typing, held while Dirigent types). Optional: a fake writes it. */
+  input?(data: string): void;
+  /** Type into its prompt and submit, unless you are typing or a draft is there (PtySession.typeIn, prompt-gate.ts). Optional: a fake's
+   *  text goes through its agent's submit unchecked. */
+  typeIn?(text: string): Promise<TypeOutcome>;
+  /** Answer its permission prompt / question menu behind the gate (PtySession.answer). Optional: a fake's is checked, unguarded. */
+  answer?(spec: AnswerSpec): Promise<AnswerOutcome>;
   resize(cols: number, rows: number): void;
   dispose(): void;
   /** Serialized screen state (see PtySession.serialize); null when it couldn't be taken. Optional so test
@@ -91,13 +103,13 @@ export interface AttachOptions {
    */
   onReplay?: (replay: ReplaySnapshot) => void;
   /**
-   * Its catch-up screens are the screen only, without the scrollback (`?catchup=screen`: `work attach`, whose native
+   * Its catch-up screens are the screen only, without the scrollback (`?catchup=screen`: `dirigent attach`, whose native
    * terminal keeps its own history). Its first screen still has the scrollback.
    */
   screenOnlyCatchUp?: boolean;
   /**
    * Its grid, stated as it attaches (`?cols=…&rows=…`, terminal-size.ts): it takes the PTY's size, as its first resize
-   * would have — the terminal shown or `work attach`, never a hidden one. The PTY and its screen are resized to it
+   * would have — the terminal shown or `dirigent attach`, never a hidden one. The PTY and its screen are resized to it
    * BEFORE the snapshot is taken, so the snapshot is drawn for its grid and it needs no second reflow; the agent's
    * repaint for it follows as live output.
    */
@@ -137,13 +149,20 @@ const definedEnv = (env: Record<string, string | undefined>): Record<string, str
 export type PtySpawner = (spec: SpawnSpec & { resume: boolean }) => PtyLike;
 
 export const defaultSpawner: PtySpawner = (spec) =>
-  new PtySession(spec.cwd, spec.cols ?? DEFAULT_GRID.cols, spec.rows ?? DEFAULT_GRID.rows, undefined, {
-    tool: spec.tool,
-    resume: spec.resume,
-    port: spec.port,
-    initialPrompt: spec.initialPrompt,
-    env: spec.env,
-  });
+  spec.plain
+    ? // A plain command (a connection's login terminal): yours to type in, no agent's launch or prompt.
+      new PtySession(spec.cwd, spec.cols ?? DEFAULT_GRID.cols, spec.rows ?? DEFAULT_GRID.rows, {
+        cmd: spec.tool.cmd,
+        args: spec.tool.baseArgs,
+      })
+    : new PtySession(spec.cwd, spec.cols ?? DEFAULT_GRID.cols, spec.rows ?? DEFAULT_GRID.rows, undefined, {
+        tool: spec.tool,
+        resume: spec.resume,
+        port: spec.port,
+        initialPrompt: spec.initialPrompt,
+        pasteImages: spec.pasteImages,
+        env: spec.env,
+      });
 
 /** The grid most of `grids` are (the first of those tied), or null when none is a grid. */
 function mostCommonGrid(grids: Array<Grid | null>): Grid | null {
@@ -219,13 +238,38 @@ export interface RegistryDeps {
   sessionsPath?: string;
   cwdExists?: (cwd: string) => boolean;
   /** The tool as it is started (default: its agent's `sessionTool`, which gives a Claude work's hooks). */
-  sessionTool?: (tool: AiToolSpec) => AiToolSpec;
+  sessionTool?: (tool: AiToolSpec, o?: { env?: Record<string, string | undefined> }) => AiToolSpec;
+  /** The folder whose `dirigent` / `wd` are this work, first on every agent's PATH (default: platform/own-work-path.ts). */
+  ownWorkDir?: () => string | null;
   /** The output pacer's clock (tests). */
   timers?: PacerTimers;
   /** The `windowsPty` its clients are told with each screen (terminal-size.ts). None by default: the PTY host sets it
    *  from its platform and Windows build (pty-host.ts), so a registry in a test says the same on every platform. */
   windowsPty?: WindowsPty | null;
+  /**
+   * What an agent started, found before it is stopped and stopped after it (`LeftoverWork`). Default: the real process
+   * tree, only with the real spawner — a test's fake pid may be a real process of yours.
+   */
+  leftovers?: LeftoverWork | null;
 }
+
+/**
+ * The processes an agent started (its background commands, a dev server, what those started), found before work stops
+ * it and stopped once it is gone (reported: `dotnet run` a Claude had started kept running for days after it — stopping
+ * a process on macOS and Linux leaves its children running, handed to launchd / init). Only ones still the same process
+ * (same command line) are stopped.
+ */
+export interface LeftoverWork {
+  /** Everything under this pid now. */
+  under(pid: number): Promise<ProcessRow[]>;
+  /** Those still running: stopped. Returns the ones it stopped. */
+  stop(found: readonly ProcessRow[]): Promise<ProcessRow[]>;
+}
+
+export const realLeftoverWork: LeftoverWork = {
+  under: async (pid) => startedUnder(pid, await listProcessUsage(), process.pid),
+  stop: (found) => stopLeftovers(found),
+};
 
 /** A restore list in a plain JSON file, written under the file lock. */
 export function fileSessionsStore(file: string): PtySessionsStore {
@@ -263,8 +307,9 @@ export class PtyRegistry {
   private readonly store: PtySessionsStore;
   private readonly cwdExists: (cwd: string) => boolean;
   private readonly keepEnvNames: () => string[];
-  private readonly sessionTool: (tool: AiToolSpec) => AiToolSpec;
+  private readonly sessionTool: (tool: AiToolSpec, o?: { env?: Record<string, string | undefined> }) => AiToolSpec;
   private readonly timers?: PacerTimers;
+  private readonly ownWorkDir: () => string | null;
   private readonly windowsPty?: WindowsPty;
   /**
    * The last grid a client set (a resize, an attach or a start that stated one): what a PTY started with no grid of its
@@ -274,6 +319,7 @@ export class PtyRegistry {
   private lastGrid: Grid | null = null;
   /** The restore-list write a grid change is waiting for (GRID_PERSIST_MS). */
   private gridPersist: unknown = null;
+  private readonly leftovers: LeftoverWork | null;
   /** Serializes persistence writes inside this process. */
   private writeChain: Promise<void> = Promise.resolve();
   /** The colours the host answers a colour query with itself: the last a terminal attached to any PTY answered with. */
@@ -286,8 +332,37 @@ export class PtyRegistry {
     this.cwdExists = deps.cwdExists ?? ((p) => fs.existsSync(p));
     this.keepEnvNames = deps.keepEnvNames ?? (() => loadConfig()?.hostEnv ?? []);
     this.sessionTool = deps.sessionTool ?? sessionToolFor;
+    // A test's fake spawner starts nothing: its PATH stays as given unless the test names a folder.
+    this.ownWorkDir = deps.ownWorkDir ?? (deps.spawner ? () => null : ownWorkDirOnce);
     this.timers = deps.timers;
     if (deps.windowsPty) this.windowsPty = deps.windowsPty;
+    this.leftovers = deps.leftovers !== undefined ? deps.leftovers : deps.spawner ? null : realLeftoverWork;
+  }
+
+  /** What runs under the entry's agent now (nothing known: none). */
+  private async startedBy(e: Entry): Promise<ProcessRow[]> {
+    if (!this.leftovers || e.pty.exited) return [];
+    try {
+      return await this.leftovers.under(e.pty.pty.pid);
+    } catch (err) {
+      logSwallowed(`list what ${e.id}'s agent started`, err);
+      return [];
+    }
+  }
+
+  /** Once its agent is gone: what it started and left running, stopped (said in the host's log). */
+  private stopLeftBehind(id: string, found: readonly ProcessRow[]): Promise<void> {
+    if (!this.leftovers || !found.length) return Promise.resolve();
+    return this.leftovers.stop(found).then(
+      (stopped) => {
+        if (stopped.length)
+          report(
+            'info',
+            `${id}: stopped ${stopped.length} process(es) its agent had left running: ${stopped.map((p) => p.pid).join(', ')}`,
+          );
+      },
+      (err) => logSwallowed(`stop what ${id}'s agent left running`, err),
+    );
   }
 
   list(): PtyInfo[] {
@@ -307,9 +382,6 @@ export class PtyRegistry {
     // `unsafeFlag`: neither is started with, nor written back — the entry this host records says it starts normally,
     // which is what lifts the one-release guards (sessions/legacy-unsafe.ts). REMOVE the strip with them next release.
     const { unsafeFlag: _retired, ...tool } = spec.tool as typeof spec.tool & { unsafeFlag?: unknown };
-    // Started — and recorded for a restore — with work's hooks for this process (`--settings`, a restore entry from
-    // before gets it too), never the user's settings' (agents/session-hooks.ts).
-    spec = { ...spec, tool: this.sessionTool(tool) };
 
     // A spawn from a shell keeps the variables config `hostEnv` names; a
     // restore — or a respawn without a shell (the Terminal tab) — runs with
@@ -321,9 +393,14 @@ export class PtyRegistry {
       ? keepEnv(definedEnv(applyEnvDelta(spec.env, agentEnv)), this.keepEnvNames())
       : (spec.keptEnv ?? existing?.spec.keptEnv);
     const env = this.launchEnv({ env: spec.env, keptEnv: kept, agentEnv });
+    // Started — and recorded for a restore — with work's hooks for this process (`--settings`, a restore entry from
+    // before gets it too), never the user's settings' (agents/session-hooks.ts). Told the environment it will run with:
+    // what an agent gets beside its hooks may depend on its config folder (Claude's plugin, claude/session-plugin.ts).
+    // A plain command is no agent: its command line is its own (nothing of an agent's on a service's login command).
+    spec = { ...spec, tool: spec.plain ? tool : this.sessionTool(tool, { env: env ?? process.env }) };
     if (env) spec = { ...spec, env };
 
-    // The grid it starts at: the one stated (a tab's, `work attach`'s terminal's, a restore's own), else the last one a
+    // The grid it starts at: the one stated (a tab's, `dirigent attach`'s terminal's, a restore's own), else the last one a
     // client set, else the default. Started at one and resized a moment later, an agent paints twice.
     const stated = validGrid(spec.cols, spec.rows);
     const { cols, rows } = stated ?? this.lastGrid ?? DEFAULT_GRID;
@@ -334,7 +411,7 @@ export class PtyRegistry {
       rows,
       // `--continue` hard-errors in a directory Claude never ran in;
       // `--fresh` opts out even when one exists.
-      resume: !spec.fresh && this.hasConversation(spec.cwd, spec.tool.cmd, spec.env ?? process.env),
+      resume: !spec.plain && !spec.fresh && this.hasConversation(spec.cwd, spec.tool.cmd, spec.env ?? process.env),
     });
     // The one that holds the PTY (may pause it) is the one that answers the agent: the client used last, else the first attached.
     const pacer = new OutputPacer<Client>({ flow: null, holder: () => this.pick(entry), timers: this.timers });
@@ -350,6 +427,7 @@ export class PtyRegistry {
         port: spec.port,
         ...(kept ? { keptEnv: kept } : {}),
         ...(agentEnv ? { agentEnv } : {}),
+        ...(spec.plain ? { plain: true as const } : {}),
       },
       env: spec.env as Record<string, string> | undefined,
       pty,
@@ -377,7 +455,8 @@ export class PtyRegistry {
   /**
    * The env a spawn runs with: the shell's when it came from one; else the host's plus what its session kept; then the
    * session's account change (`agentEnv`) over it — on the host's own environment when there is nothing else, so a
-   * default session never inherits a CLAUDE_CONFIG_DIR the host was started with. Undefined: no change, the host's own env.
+   * default session never inherits a CLAUDE_CONFIG_DIR the host was started with; then this work's own folder first on
+   * PATH (`ownWorkDir`). Undefined: no change, the host's own env.
    */
   private launchEnv(spec: {
     env?: Record<string, string>;
@@ -385,7 +464,10 @@ export class PtyRegistry {
     agentEnv?: EnvDelta;
   }): Record<string, string> | undefined {
     const base = spec.env ?? (spec.keptEnv ? { ...(process.env as Record<string, string>), ...spec.keptEnv } : undefined);
-    return hasEnvDelta(spec.agentEnv) ? definedEnv(applyEnvDelta(base ?? process.env, spec.agentEnv)) : base;
+    const env = hasEnvDelta(spec.agentEnv) ? definedEnv(applyEnvDelta(base ?? process.env, spec.agentEnv)) : base;
+    // This work's own `dirigent` first on PATH, so the plain `work …` an agent types is this work (own-work-path.ts).
+    const dir = this.ownWorkDir();
+    return dir ? withOwnWorkFirst(env ?? definedEnv(process.env), dir) : env;
   }
 
   /** `pty` becomes the entry's process: its output to the entry's clients, its exit told to them (then forgotten). */
@@ -467,6 +549,41 @@ export class PtyRegistry {
     if (!e || e.pty.exited) return false;
     e.pty.write(data);
     return true;
+  }
+
+  /** Someone typed in an attached terminal: to the PTY, counted as typing and held while Dirigent types (prompt-gate.ts). */
+  input(id: string, data: string): boolean {
+    const e = this.entries.get(id);
+    if (!e || e.pty.exited) return false;
+    if (e.pty.input) e.pty.input(data);
+    else e.pty.write(data);
+    return true;
+  }
+
+  /**
+   * Dirigent types `text` into its agent's prompt and submits it — only when nobody is typing there and the prompt is
+   * empty, the check and the typing one step (prompt-gate.ts). `gone`: no live terminal (halted, restarting, ended).
+   */
+  async typeIn(id: string, text: string): Promise<TypeOutcome> {
+    const e = this.entries.get(id);
+    if (!e || e.pty.exited || e.restarting || e.halted) return { typed: false, why: 'gone' };
+    if (e.pty.typeIn) return e.pty.typeIn(text);
+    const pty = e.pty;
+    const done = agentById(e.spec.tool.cmd).input.submit((d) => Promise.resolve(!pty.exited && (pty.write(d), true)), text);
+    return { typed: true, done };
+  }
+
+  /** Answer its permission prompt or question menu behind its prompt gate (answer-keys.ts). */
+  async answer(id: string, spec: AnswerSpec): Promise<AnswerOutcome> {
+    const e = this.entries.get(id);
+    if (!e || e.pty.exited || e.restarting || e.halted) return { answered: false, why: 'gone' };
+    if (e.pty.answer) return e.pty.answer(spec);
+    // A test's fake: checked on its screen, unguarded.
+    const pty = e.pty;
+    const check = checkAnswerScreen(agentById(e.spec.tool.cmd).input, pty.screenText?.() ?? '', spec);
+    if (!check.answered) return check;
+    for (const k of spec.keys) pty.write(k);
+    return { answered: true };
   }
 
   /** Last writer wins — with several clients attached (browser + a real
@@ -596,7 +713,7 @@ export class PtyRegistry {
     // A catch-up's screen, sent. One that couldn't be taken (null) is not sent as an empty screen, which the client would
     // draw over the one it has, blank: it keeps its screen, said in the debug log. It missed what came meanwhile, so a
     // client that resumes (a tab) is told it no longer knows where it stands — no stream (it never resumes from here),
-    // nothing to draw, drawn as missed output is (`resumed`: never over a reset terminal); `work attach`, which draws
+    // nothing to draw, drawn as missed output is (`resumed`: never over a reset terminal); `dirigent attach`, which draws
     // every screen over a cleared one and never resumes, is sent nothing.
     const sendCatchUp = (data: string | null, at: number) => {
       if (data !== null) return opts.onReplay?.(snapshot(data, at));
@@ -609,7 +726,7 @@ export class PtyRegistry {
     // stand there: what it missed since, from the tail, when that is provably all it needs (`continueFrom`, the checks a
     // reconnect's resume makes but the grid: it draws it where it would have drawn it live) — a `replay` marked resumed,
     // drawn on the screen it has (its scrollback kept), not counted or acked, as a screen isn't. Else (`from` null: the
-    // pacer wants a screen; `work attach`, which draws every screen over a cleared one; output held for it) the screen as
+    // pacer wants a screen; `dirigent attach`, which draws every screen over a cleared one; output held for it) the screen as
     // it stands now, the output from now on held until it is sent.
     const resync = (from: number | null): boolean => {
       // Before its first screen nothing could have been acked; after it left, nobody to send it to.
@@ -791,6 +908,9 @@ export class PtyRegistry {
   async kill(id: string, timeoutMs = 3000): Promise<void> {
     const e = this.entries.get(id);
     if (!e) return;
+    // What its agent started, while they are still its: once it's gone they belong to launchd / init.
+    const started = this.leftovers ? await this.startedBy(e) : [];
+    if (this.entries.get(id) !== e) return; // killed meanwhile
     this.entries.delete(id);
     if (e.halted) clearTimeout(e.halted.timer);
     // The terminals attached to it are told it ended (and so offer Enter to start it again):
@@ -810,6 +930,7 @@ export class PtyRegistry {
         });
     e.pty.dispose();
     const [code] = await Promise.all([exited, this.persist()]);
+    await this.stopLeftBehind(id, started);
     for (const cb of attached) {
       try {
         cb(code);
@@ -836,6 +957,9 @@ export class PtyRegistry {
    * session is now, not on what it was.
    */
   restart(id: string, timeoutMs = 3000, agentEnv?: EnvDelta): Promise<PtyInfo | null> {
+    // A login terminal (an account's, a connection's) is never restarted, whoever asks (`dirigent restart --all`
+    // names every terminal): it would run the sign-in again without your click. As if nothing ran.
+    if (isLoginId(id)) return Promise.resolve(null);
     const e = this.entries.get(id);
     if (!e) return Promise.resolve(null);
     // Asked twice (two windows, the CLI): both get the one restart's outcome, failure included.
@@ -855,7 +979,7 @@ export class PtyRegistry {
    * Its agent stopped, and kept stopped until `resume` (a switch of account moves its conversation files in between,
    * which a running — or just exiting — agent would write into again). The entry, its restore-list record and the
    * attached clients stay, and none is told it ended. Refused while it is being restarted or already halted; an agent that
-   * doesn't stop within `timeoutMs` ends the session as `restart` does. A `resume` that never comes (work web died)
+   * doesn't stop within `timeoutMs` ends the session as `restart` does. A `resume` that never comes (dirigent web died)
    * can't leave the session dead: after `resumeAfterMs` it is started again on its old spec. Null: nothing runs.
    */
   halt(id: string, timeoutMs = 3000, resumeAfterMs = HALT_RESUME_MS): Promise<PtyInfo | null> {
@@ -904,14 +1028,23 @@ export class PtyRegistry {
     // Its last output to the clients, and no pause left on a process that is going.
     e.pacer.flush();
     e.pacer.setFlow(null);
-    const stopped = await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => resolve(false), timeoutMs);
-      old.onExit = () => {
-        clearTimeout(timer);
-        resolve(true);
-      };
-      old.dispose();
-    });
+    let exited!: () => void;
+    const gone = new Promise<void>((resolve) => (exited = resolve));
+    // Listening first: an agent that exits while what it started is listed is still seen to.
+    old.onExit = () => exited();
+    // A restart or an account switch ends what it started too: the new agent knows nothing of those commands.
+    const started = this.leftovers ? await this.startedBy(e) : [];
+    const stopped = old.exited
+      ? true
+      : await new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), timeoutMs);
+          void gone.then(() => {
+            clearTimeout(timer);
+            resolve(true);
+          });
+          old.dispose();
+        });
+    if (stopped) await this.stopLeftBehind(id, started);
     if (this.entries.get(id) !== e) return false; // killed meanwhile
     if (!stopped) {
       // Its screen is gone with the dispose and the kill is on its way: not a session to keep showing (frozen
@@ -929,11 +1062,12 @@ export class PtyRegistry {
   private async resumeEntry(e: Entry, agentEnv?: EnvDelta): Promise<PtyInfo | null> {
     if (this.entries.get(e.id) !== e) return this.get(e.id); // killed meanwhile
     if (agentEnv) this.useAgentEnv(e, agentEnv);
-    // Its hooks as this build gives them (an entry started by an older host had none of its own).
-    e.spec = { ...e.spec, tool: this.sessionTool(e.spec.tool) };
     let pty: PtyLike;
     try {
       const env = e.env ?? this.launchEnv(e.spec);
+      // Its hooks as this build gives them (an entry started by an older host had none of its own), for the environment
+      // it starts with now (an account switch brought another config folder).
+      if (!e.spec.plain) e.spec = { ...e.spec, tool: this.sessionTool(e.spec.tool, { env: env ?? process.env }) };
       pty = this.spawner({
         ...e.spec,
         env,
@@ -989,15 +1123,16 @@ export class PtyRegistry {
    * Respawn everything in the persisted list. Called once at host startup.
    * Worktrees that no longer exist are dropped, and so is the Ctrl+K
    * assistant: it starts when you open it (its conversation resumes then) —
-   * restored, one opened once ran for good, a Claude nobody used. Nor is an
-   * account's login terminal (account-login.ts): it is the Accounts page's,
-   * for as long as its panel is open.
+   * restored, one opened once ran for good, a Claude nobody used. Nor is a
+   * login terminal (an account's, a connection's: `isLoginId`): it is its
+   * page's, for as long as its panel is open — and `persist` never writes
+   * one, so this only meets an entry an older host left.
    */
   async restore(): Promise<string[]> {
     const saved = this.readPersisted();
     const restored: string[] = [];
     for (const [id, entry] of Object.entries(saved)) {
-      if (id === ASSISTANT_ID || isAccountLoginId(id) || !this.cwdExists(entry.cwd)) continue;
+      if (id === ASSISTANT_ID || isLoginId(id) || !this.cwdExists(entry.cwd)) continue;
       try {
         this.spawn(id, entry, true);
         restored.push(id);
@@ -1065,6 +1200,9 @@ export class PtyRegistry {
     // Exited entries still lingering (see FORGET_EXITED_MS) are kept on
     // purpose — dropping them on an unrelated write would defeat the delay.
     for (const e of this.entries.values()) {
+      // A login terminal is never written: a host that replaces this one (an older build sharing ~/.work, whose restore
+      // skips only what it knows) must find nothing to start — a sign-in is started by a click alone.
+      if (isLoginId(e.id)) continue;
       // Its grid too: a restore after a reboot starts it at the size it was used at last.
       snapshot[e.id] = { ...e.spec, cols: e.cols, rows: e.rows, startedAt: e.startedAt };
     }

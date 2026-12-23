@@ -1,17 +1,26 @@
+import { useKeyCommand, useKeymap, withKey } from '../../state/keyboard.js';
+import { toggleFocusMode, useFocusMode } from '../../state/focus-mode.js';
+import { BackgroundChip } from './BackgroundChip.js';
 import { SessionReviewTab } from './tabs/SessionReviewTab.js';
-import { ShownFilePane } from './ShownFilePane.js';
-import { useShownFile } from '../../hooks/use-shown-file.js';
+import { SessionPlanTab } from './tabs/SessionPlanTab.js';
+import { SIDE_PANE_SPEC, SidePane } from './SidePane.js';
+import { useSessionShown } from '../../hooks/use-shown-file.js';
+import { ResizeDivider, useResizableSize } from '../Layout/ResizeDivider.js';
+import { Button } from '../../ui/index.js';
 import { reviewTabMeta } from '../../state/review-view.js';
-import { showSessionFile } from '../../api/client.js';
+import { planTabMeta } from '../../state/plan/header.js';
+import { openSessionPane, showSessionFile } from '../../api/client.js';
 import { SessionProcesses } from './SessionProcesses.js';
 import { useEffect, useRef, useState } from 'react';
 import { SESSION_ACTION_EVENT, type SessionAction, type SessionActionDetail } from '../../state/shortcuts.js';
 import { requestTerminalReconnect } from '../../state/terminal-reconnect.js';
+import { requestDictation } from '../../state/dictation-request.js';
+import { dictationShortcutText } from '../../state/dictation.js';
 import { TimelineView } from './TimelineView.js';
 import { CodeView } from '../Code/CodeView.js';
 import { CodeSearch } from '../Code/CodeSearch.js';
-import { isSearchKey, type CodePlace } from '../../state/code-search-view.js';
-import { inDesktopApp } from '../../hooks/use-desktop.js';
+import { searchKeyRuns, type CodePlace } from '../../state/code-search-view.js';
+import { CODE_SEARCH_EVENT, platformOf, type CodeSearchDetail } from '../../state/terminal-links.js';
 import { modalOpen } from '../../state/modal-open.js';
 import { BlockedByChip } from './BlockedBy.js';
 import { NotesChip, SessionNotes } from './SessionNotes.js';
@@ -33,17 +42,20 @@ import {
   PrStageChip,
   StatusLine,
 } from './SessionBits.js';
+import type { KnownAccounts } from '../../state/accounts.js';
 import { ShipPanel } from './ShipPanel.js';
 import { PromptsMenu } from './PromptsMenu.js';
 import { DevChip, useDevState } from './DevChip.js';
+import { SetupChip, useSetupState } from './SetupChip.js';
 import { NeedsYouBar } from './NeedsYouBar.js';
 import { BranchesChip } from './BranchesChip.js';
 import { BranchesTab } from './BranchesTab.js';
 import { branchesChip } from '../../state/branches.js';
 import { PrTab } from './PrTab.js';
-import { prNeedsLine, prTabButton } from '../../state/pr-tab.js';
+import { needsYouTab, prNeedsLine, prTabButton } from '../../state/pr-tab.js';
 import { DiffView } from '../Diff/DiffView.js';
 import { PtyView } from '../Terminal/LazyPtyView.js';
+import { FolderGone, showsFolderGone } from '../Terminal/FolderGone.js';
 import type { SessionSubTab } from '../../state/dashboard-route.js';
 import { contextFooter, sessionHeaderItems } from '../../state/session-header-menu.js';
 import { openInTerminal, restartAgents } from '../../api/panes.js';
@@ -63,8 +75,12 @@ interface Props {
   onAddRepo?: () => void;
   /** Opens Claude account… (given while more than one account exists). */
   onAccount?: () => void;
+  /** The agent's accounts, when known: the header's account chip shows the default one too once there are several, and who each is. */
+  accounts?: KnownAccounts;
   /** Keep it once its PR merges, or go back to archiving it then. */
   onKeep?: (keep: boolean) => void;
+  /** Move to top level (the rail menu's handler): offered only on a live session another one started. */
+  onDetach?: () => void;
   /** Open PRs for this session (PRs pane data). */
   prs?: PrInfo[];
   /** A merge from the Ship panel went through (session now archived). */
@@ -84,7 +100,7 @@ interface Props {
  * with chips only when they say something; a "Needs you" line for what waits
  * on GitHub (it opens the PR tab); then the sub-tabs:
  *
- *   Terminal  — embedded Claude PTY (work web only — wd doesn't have one)
+ *   Terminal  — embedded Claude PTY (dirigent web only — wd doesn't have one)
  *   Diff      — what `wd` shows, comments included
  *   PR        — its pull requests: stage, checks, review threads and drafts
  *               (there while it has a PR, or anything about one)
@@ -104,7 +120,9 @@ export function SessionDetail({
   onDelete,
   onAddRepo,
   onAccount,
+  accounts,
   onKeep,
+  onDetach,
   prs = [],
   onShipped,
   startOnLastTurn = false,
@@ -124,23 +142,43 @@ export function SessionDetail({
   useEffect(() => setDiffFull(false), [session.id, subTab]);
   // Ctrl+T, as Visual Studio's: search the session's code from any of its tabs (a terminal too: the capture
   // phase). A pick opens the Code tab at its line. Not over another dialog; not in a browser tab, which keeps
-  // Ctrl+T for itself (the Code tab's button opens it there).
-  const [searching, setSearching] = useState(false);
-  // Whose pick it is: another session's Code tab (j/k keep the tab) mounts before a reset here would run.
+  // Ctrl+T for itself (the Code tab's button opens it there). Open: the query it starts with ('' from Ctrl+T and the button).
+  const [searching, setSearching] = useState<string | null>(null);
+  // Whose pick it is: another session's Code tab (Alt+J/K keep the tab) mounts before a reset here would run.
   const [goto, setGoto] = useState<(CodePlace & { seq: number; sessionId: string }) | null>(null);
   useEffect(() => setGoto(null), [session.id]);
+  useKeyCommand(
+    'session.code-search',
+    () => {
+      if (!searchKeyRuns({ archived: isArchived(session), modal: modalOpen(), searching: searching !== null })) return false;
+      setSearching((o) => (o === null ? '' : null));
+    },
+    { overModal: true },
+  );
+  // A bare file name several of its files have, clicked in its terminal (PtyView): the search, with the name typed in.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!isSearchKey(e, { inApp: inDesktopApp(), archived: isArchived(session), modal: modalOpen(), searching })) return;
-      e.preventDefault();
-      e.stopPropagation();
-      setSearching((o) => !o);
+    const onSearch = (e: Event) => {
+      const d = (e as CustomEvent<CodeSearchDetail>).detail;
+      // An archived session has no code to search (Ctrl+T does nothing there either).
+      if (d?.sessionId === session.id && !isArchived(session)) setSearching(d.query);
     };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [session, searching]);
-  // A file it shows beside its terminal (`work show`), followed while this session is on screen.
-  const shownFile = useShownFile(session.id);
+    window.addEventListener(CODE_SEARCH_EVENT, onSearch);
+    return () => window.removeEventListener(CODE_SEARCH_EVENT, onSearch);
+  }, [session]);
+  // What it shows beside its terminal (`dirigent show`, the pane's tabs), followed while this session is on screen.
+  const { shown: shownFile, pane, set: setShown } = useSessionShown(session.id);
+  const { size: paneWidth, setSize: setPaneWidth } = useResizableSize(SIDE_PANE_SPEC);
+  const splitRef = useRef<HTMLDivElement>(null);
+  // Diff / Code / Review beside the terminal: the pane opens on it and the Terminal tab comes to the front.
+  const besideTab = subTab === 'diff' || subTab === 'code' || subTab === 'review' ? subTab : null;
+  const putBeside = (view: 'diff' | 'code' | 'review') =>
+    openSessionPane(session.id, view).then(
+      (w) => {
+        setShown({ shown: w.shown, pane: w.pane ?? null });
+        onSelectSubTab('term');
+      },
+      () => undefined,
+    );
   const openPlace = (p: CodePlace) => {
     // Never the same number twice for the page (CodeView applies each pick once, remembered per session).
     setGoto({ ...p, seq: ++pickSeq, sessionId: session.id });
@@ -154,6 +192,16 @@ export function SessionDetail({
   };
   // The Branches tab: only when it worked on more than one (as the PR tab only with a PR), or while it's open.
   const branchCount = branchesChip(session)?.count ?? 0;
+  // Its tabs' keys (Ctrl+1…7 in the app, Alt+Shift+1…7 in a browser, numbered as the bar shows them): a tab not shown has none — the key
+  // passes on, the palette leaves it out — rather than opening an empty PR tab or a Branches tab out of its place.
+  useKeyCommand('session.tab-term', () => onSelectSubTab('term'));
+  useKeyCommand('session.tab-diff', () => onSelectSubTab('diff'));
+  useKeyCommand('session.tab-pr', () => onSelectSubTab('pr'), { enabled: !!prButton });
+  useKeyCommand('session.tab-code', () => onSelectSubTab('code'));
+  useKeyCommand('session.tab-review', () => onSelectSubTab('review'));
+  useKeyCommand('session.tab-plan', () => onSelectSubTab('plan'));
+  useKeyCommand('session.tab-branches', () => onSelectSubTab('branches'), { enabled: branchCount > 0 });
+  const planMeta = planTabMeta(session.plan);
   // The PR tab's Ship… opens the header's Ship panel (the same as Shift+S).
   const openShip = () =>
     window.dispatchEvent(new CustomEvent<SessionActionDetail>(SESSION_ACTION_EVENT, { detail: { id: session.id, action: 'ship' } }));
@@ -168,10 +216,12 @@ export function SessionDetail({
         onDelete={onDelete}
         onAddRepo={onAddRepo}
         onAccount={onAccount}
+        accounts={accounts}
         onKeep={onKeep}
+        onDetach={onDetach}
         onShipped={onShipped}
         onOpenSession={onOpenSession}
-        onOpenPr={subTab === 'pr' ? undefined : () => onSelectSubTab('pr')}
+        onOpenTab={(t) => (subTab === t ? undefined : () => onSelectSubTab(t))}
         onShowTerminal={() => onSelectSubTab('term')}
         onShowTimeline={() => onSelectSubTab('timeline')}
         onShowBranch={showBranch}
@@ -203,6 +253,13 @@ export function SessionDetail({
           active={subTab === 'review'}
           onClick={() => onSelectSubTab('review')}
         />
+        <SubTabButton
+          label="Plan"
+          meta={planMeta?.text}
+          metaClassName={planMeta ? `plan-tab-meta-${planMeta.tone}` : undefined}
+          active={subTab === 'plan'}
+          onClick={() => onSelectSubTab('plan')}
+        />
         {(branchCount > 0 || subTab === 'branches') && (
           <SubTabButton
             label="Branches"
@@ -211,8 +268,47 @@ export function SessionDetail({
             onClick={() => onSelectSubTab('branches')}
           />
         )}
+        {!isArchived(session) && besideTab && (
+          <Button
+            variant="link"
+            tone="muted"
+            className="wd-session-beside"
+            title="Show it in the pane beside the terminal"
+            onClick={() => void putBeside(besideTab)}
+          >
+            Beside the terminal ⇥
+          </Button>
+        )}
+        {!isArchived(session) && subTab === 'term' && (
+          // Its terminal's dictation box (DictationBox, opened by PtyView): speak, fix, Enter.
+          <Button
+            variant="link"
+            tone="muted"
+            className="wd-session-dictate"
+            data-tour="dictate"
+            title={`Dictate into its terminal (${dictationShortcutText(platformOf(navigator.userAgent) === 'mac')})`}
+            onClick={() => requestDictation(session.id)}
+          >
+            🎤 Dictate
+          </Button>
+        )}
+        {!isArchived(session) && subTab === 'term' && !pane && (
+          <Button
+            variant="link"
+            tone="muted"
+            className="wd-session-beside"
+            title="Open a pane beside the terminal: the Diff, Code or Review"
+            onClick={() => void putBeside('diff')}
+          >
+            Open side pane ⇥
+          </Button>
+        )}
       </nav>
-      <div className={'wd-session-subtab-body' + (subTab === 'diff' && diffFull ? ' wd-diff-full' : '')}>
+      <div
+        className={'wd-session-subtab-body' + (subTab === 'diff' && diffFull ? ' wd-diff-full' : '')}
+        // The tour's Diff and PR stops point at the tab's body (guided-tour.md).
+        data-tour={subTab === 'diff' ? 'diff' : subTab === 'pr' ? 'pr' : undefined}
+      >
         {subTab === 'diff' && (
           <DiffView
             session={session}
@@ -223,22 +319,35 @@ export function SessionDetail({
           />
         )}
         {subTab === 'term' && (
-          // With a file shown, the terminal takes the left and the file the right: the deck follows the slot's size.
-          <div className={'wd-term-split' + (shownFile ? ' wd-term-split-shown' : '')}>
-            {onTermSlot ? (
+          // With the pane open, the terminal takes the left and the pane the right (its width dragged, remembered):
+          // the deck follows the slot's size.
+          <div
+            ref={splitRef}
+            data-tour="terminal"
+            className={'wd-term-split' + (pane ? ' wd-term-split-shown' : '')}
+            style={{ [SIDE_PANE_SPEC.cssVar as string]: `${paneWidth}px` }}
+          >
+            {showsFolderGone(session) ? (
+              // Its folder is gone: why, and Forget — no terminal, nothing started (the deck leaves it out).
+              <FolderGone session={session} onForget={onDelete} />
+            ) : onTermSlot ? (
               // The dashboard's terminal deck draws the terminal over this slot,
               // so it stays connected when you switch away and back.
               <div className="wd-term-slot" ref={onTermSlot} />
             ) : (
               <PtyView sessionId={session.id} target={session.target} branch={session.branch} />
             )}
-            {shownFile && (
-              <ShownFilePane
-                key={`${shownFile.repo}/${shownFile.path}`}
-                session={session}
-                shown={shownFile}
-                onOpenCode={() => openPlace({ repo: shownFile.repo, path: shownFile.path })}
-              />
+            {pane && (
+              <>
+                <ResizeDivider layoutRef={splitRef} size={paneWidth} onCommit={setPaneWidth} spec={SIDE_PANE_SPEC} />
+                <SidePane
+                  session={session}
+                  pane={pane}
+                  shown={shownFile}
+                  onWire={setShown}
+                  onOpenCode={() => shownFile && openPlace({ repo: shownFile.repo, path: shownFile.path })}
+                />
+              </>
             )}
           </div>
         )}
@@ -253,7 +362,7 @@ export function SessionDetail({
             session={session}
             onShowDiff={() => onSelectSubTab('diff')}
             goto={goto?.sessionId === session.id ? goto : null}
-            onSearch={isArchived(session) ? undefined : () => setSearching(true)}
+            onSearch={isArchived(session) ? undefined : () => setSearching('')}
             {...(isArchived(session)
               ? {}
               : {
@@ -262,11 +371,27 @@ export function SessionDetail({
                 })}
           />
         )}
-        {subTab === 'review' && <SessionReviewTab key={session.id} session={session} onShowTerminal={() => onSelectSubTab('term')} />}
+        {subTab === 'review' && (
+          <SessionReviewTab
+            key={session.id}
+            session={session}
+            onShowTerminal={() => onSelectSubTab('term')}
+            onShowPlan={() => onSelectSubTab('plan')}
+          />
+        )}
+        {subTab === 'plan' && <SessionPlanTab key={session.id} session={session} />}
         {subTab === 'branches' && (
           <BranchesTab key={session.id} session={session} onShowBranch={showBranch} onShowDiff={() => onSelectSubTab('diff')} />
         )}
-        {searching && <CodeSearch sessionId={session.id} onPick={openPlace} onClose={() => setSearching(false)} />}
+        {searching !== null && (
+          <CodeSearch
+            key={searching}
+            sessionId={session.id}
+            initialQuery={searching}
+            onPick={openPlace}
+            onClose={() => setSearching(null)}
+          />
+        )}
         {/* From the ⋯ menu (and old links): no tab of its own, so it says what it is. */}
         {subTab === 'timeline' && (
           <div className="wd-timeline-tab">
@@ -288,12 +413,14 @@ interface HeaderProps {
   onDelete: () => void;
   onAddRepo?: () => void;
   onAccount?: () => void;
+  accounts?: KnownAccounts;
   /** Keep it once its PR merges, or go back to archiving it then. */
   onKeep?: (keep: boolean) => void;
+  onDetach?: () => void;
   onShipped?: () => void;
   onOpenSession?: (id: string) => void;
-  /** Open the PR tab (absent while it's the one shown). */
-  onOpenPr?: () => void;
+  /** Open the PR, Review or Plan tab (undefined while it's the one shown). */
+  onOpenTab?: (tab: 'pr' | 'review' | 'plan') => (() => void) | undefined;
   /** Show the Terminal tab (Reconnect terminal). */
   onShowTerminal?: () => void;
   /** Show its timeline (⋯ → Timeline). */
@@ -311,10 +438,12 @@ function SessionHeader({
   onDelete,
   onAddRepo,
   onAccount,
+  accounts,
   onKeep,
+  onDetach,
   onShipped,
   onOpenSession,
-  onOpenPr,
+  onOpenTab,
   onShowTerminal,
   onShowTimeline,
   onShowBranch,
@@ -334,9 +463,18 @@ function SessionHeader({
   const archivedNow = isArchived(session);
   useEffect(() => setArchiveNote(null), [archivedNow]);
   const dev = useDevState(session.id);
+  const setup = useSetupState(session.id);
   const catchUp = useCatchUp(session.id);
   // One line from what the session's row says (no fetch): the PR tab has the rest.
   const needs = prNeedsLine(session);
+  const needsTab = needsYouTab(session);
+  // Focus mode: no top bar or rail. Its way back stays in this header's corner (Esc is the terminal's, never this).
+  const focusOn = useFocusMode();
+  useKeymap(); // the corner button's tooltip names the key as rebound
+  const focusTitle = withKey(
+    focusOn ? 'Leave focus mode: the top bar and the sessions list back' : 'Focus mode: only this session',
+    'session.focus',
+  );
 
   // On the Terminal tab, then a new connection: a terminal not mounted any more (another tab,
   // let go by the deck) connects afresh when shown; a mounted one hears the request.
@@ -417,6 +555,8 @@ function SessionHeader({
     ...(onAddRepo ? { addRepo: onAddRepo } : {}),
     ...(onAccount ? { account: onAccount } : {}),
     ...(onKeep ? { keep: onKeep } : {}),
+    ...(onDetach ? { detach: onDetach } : {}),
+    focus: { on: focusOn, toggle: toggleFocusMode },
   });
   // A session folder's repos, beside its name (a single repo's session: its target says it).
   const repos = headerRepos(session);
@@ -488,6 +628,29 @@ function SessionHeader({
           >
             ⋯
           </button>
+          <Button
+            variant="quiet"
+            icon
+            className="wd-session-focus"
+            aria-pressed={focusOn}
+            aria-label={focusOn ? 'Leave focus mode' : 'Focus mode'}
+            title={focusTitle}
+            onClick={toggleFocusMode}
+          >
+            {/* Corners out: fill the window; corners in: back. */}
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              aria-hidden
+            >
+              <path d={focusOn ? 'M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4' : 'M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4'} />
+            </svg>
+          </Button>
         </div>
       </header>
       {menu && <Menu x={menu.x} y={menu.y} anchor="right" items={items} footer={contextFooter(session)} onClose={() => setMenu(null)} />}
@@ -500,16 +663,24 @@ function SessionHeader({
         <BlockedByChip session={session} onOpen={onOpenSession} />
         <OverlapChip session={session} onOpen={onOpenSession} />
         <ClaudesChip session={session} quiet />
+        <BackgroundChip session={session} />
         <ContextChip session={session} quiet />
-        <AccountChip session={session} onOpen={onAccount} />
+        <AccountChip session={session} onOpen={onAccount} accounts={accounts} />
         {session.prStage ? <PrStageChip session={session} prs={prs} /> : <PrChips prs={prs} link />}
+        <SetupChip setup={setup} />
         <DevChip dev={dev} />
         {(session.hasNote || notesOpen) && <NotesChip session={session} open={notesOpen} onToggle={() => setNotesOpen((o) => !o)} />}
       </div>
       <CatchUpPanel catchUp={catchUp} />
       {notesOpen && <SessionNotes session={session} onClose={() => setNotesOpen(false)} />}
       {processesOpen && <SessionProcesses session={session} onClose={() => setProcessesOpen(false)} />}
-      {needs && <NeedsYouBar text={needs} onOpen={onOpenPr} />}
+      {needs && (
+        <NeedsYouBar
+          text={needs}
+          tab={needsTab === 'review' ? 'Review' : needsTab === 'plan' ? 'Plan' : 'PR'}
+          onOpen={onOpenTab?.(needsTab)}
+        />
+      )}
       {shipOpen && (
         <ShipPanel
           session={session}
@@ -628,17 +799,19 @@ interface SubTabBtnProps {
   active: boolean;
   onClick: () => void;
   /** A quiet note after the label ("2 files"). */
-  meta?: string;
+  meta?: string | undefined;
+  /** A class for that note (its tone: the Plan tab's "to review"). */
+  metaClassName?: string | undefined;
   badge?: number;
   /** What the badge counts, in words (default: comments). */
   badgeTitle?: (n: number) => string;
 }
 
-function SubTabButton({ label, active, onClick, meta, badge, badgeTitle }: SubTabBtnProps) {
+function SubTabButton({ label, active, onClick, meta, metaClassName, badge, badgeTitle }: SubTabBtnProps) {
   return (
     <Tab active={active} className={'wd-session-subtab' + (active ? ' wd-session-subtab-active' : '')} onClick={onClick}>
       {label}
-      {meta && <span className="wd-session-subtab-meta">· {meta}</span>}
+      {meta && <span className={'wd-session-subtab-meta' + (metaClassName ? ` ${metaClassName}` : '')}>· {meta}</span>}
       {badge ? (
         <Badge
           kind="count"

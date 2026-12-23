@@ -1,10 +1,12 @@
 import { EXTRA, GhosttyTerminal, type GridPoint, type NativeProgram } from './ghostty/terminal.js';
+import { RenderState, STYLE } from './ghostty/render-state.js';
 import type { MirrorAnswers, SnapshotOptions, TerminalMirror } from './mirror.js';
 import { REPLAY_SCROLLBACK } from './scrollback.js';
 import { StreamStatus, type ProgramKind, type ProgramRecord, type ProgramState, type StreamSignal } from './stream-status.js';
 import type { WindowsPty } from './terminal-size.js';
 import { translateReplies } from './ghostty/replies.js';
 import { logSwallowed } from '../platform/best-effort.js';
+import type { PromptScreen } from '../agents/types.js';
 
 const ESC = '\x1b';
 const CSI = '\x1b[';
@@ -226,6 +228,44 @@ export class GhosttyMirror implements TerminalMirror {
   /** Nothing waits: every write is parsed in its call. */
   snapshotSettled(opts: SnapshotOptions = {}): Promise<string | null> {
     return Promise.resolve(this.snapshot(opts));
+  }
+
+  /** Nothing waits here either. */
+  settled(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  /** As ScreenMirror's: each row, the same row with its dim cells blanked, and the cursor (null while hidden). */
+  promptScreen(): PromptScreen | null {
+    const t = this.term;
+    if (!t) return null;
+    let state: RenderState | null = null;
+    try {
+      state = RenderState.create(t);
+      state.update();
+      const rows: string[] = [];
+      const bright: string[] = [];
+      state.eachRow(true, (_y, row) => {
+        let all = '';
+        let lit = '';
+        for (let x = 0; x < row.cols; x++) {
+          const width = row.width[x]!;
+          if (width === 0) continue;
+          const ch = row.text[x] || ' ';
+          all += ch;
+          lit += row.flags[x]! & STYLE.FAINT ? ' '.repeat(width) : ch;
+        }
+        rows.push(all.trimEnd());
+        bright.push(lit.trimEnd());
+      });
+      const c = state.cursor();
+      return { rows, bright, cursor: c.visible ? { x: c.x, y: c.y } : null };
+    } catch (err) {
+      logSwallowed('screen copy: read the prompt', err);
+      return null;
+    } finally {
+      state?.free();
+    }
   }
 
   screenText(): string {

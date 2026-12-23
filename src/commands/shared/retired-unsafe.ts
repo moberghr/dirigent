@@ -5,8 +5,9 @@ import chalk from 'chalk';
 // own modes (auto mode, its allow rules) are where that choice lives. The flag
 // is still accepted for one release so scripts and aliases don't break.
 
-/** What `work tree / resume / recent --unsafe` says now. */
-export const UNSAFE_GONE = "--unsafe is gone: work starts the agent in its normal permission mode — use Claude Code's own (e.g. auto mode)";
+/** What `dirigent tree / resume / recent --unsafe` says now. */
+export const UNSAFE_GONE =
+  "--unsafe is gone: Dirigent starts the agent in its normal permission mode — use Claude Code's own (e.g. auto mode)";
 
 /** The hidden option those commands keep for one release. Accepted, does nothing. */
 export const retiredUnsafeOption = { type: 'boolean', hidden: true } as const;

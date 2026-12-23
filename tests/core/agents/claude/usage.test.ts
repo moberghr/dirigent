@@ -6,7 +6,7 @@ import { claudeUsage, restoreMessage } from '../../../../src/core/agents/claude/
 import { recordReading } from '../../../../src/core/usage/usage-store.js';
 
 const settingsFile = () => path.join(os.homedir(), '.claude', 'settings.json');
-const savedFile = () => path.join(os.homedir(), '.work', 'statusline.json');
+const savedFile = () => path.join(os.homedir(), '.dirigent', 'statusline.json');
 const writeSettings = (s: unknown) => {
   fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
   fs.writeFileSync(settingsFile(), JSON.stringify(s));
@@ -14,7 +14,7 @@ const writeSettings = (s: unknown) => {
 const statusLine = () => (JSON.parse(fs.readFileSync(settingsFile(), 'utf-8')) as { statusLine?: { command?: string } }).statusLine;
 
 beforeEach(() => {
-  fs.rmSync(path.join(os.homedir(), '.work'), { recursive: true, force: true });
+  fs.rmSync(path.join(os.homedir(), '.dirigent'), { recursive: true, force: true });
   fs.rmSync(path.join(os.homedir(), '.claude'), { recursive: true, force: true });
 });
 
@@ -24,7 +24,7 @@ describe("Claude's usage source", () => {
     expect(claudeUsage.read()).toMatchObject([{ account: 'default', windows: [{ id: 'five_hour', usedPercent: 12 }] }]);
   });
 
-  /** What an older work web left: the line wrapped, the original saved. */
+  /** What an older dirigent web left: the line wrapped, the original saved. */
   const oldWrap = () => {
     writeSettings({ statusLine: { type: 'command', command: 'work hook statusline || (echo mine)' } });
     fs.mkdirSync(path.dirname(savedFile()), { recursive: true });
@@ -43,17 +43,17 @@ describe("Claude's usage source", () => {
     const other = path.join(os.homedir(), '.claude-admin');
     fs.mkdirSync(other, { recursive: true });
     fs.writeFileSync(path.join(other, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'echo admin' } }));
-    fs.mkdirSync(path.join(os.homedir(), '.work'), { recursive: true });
+    fs.mkdirSync(path.join(os.homedir(), '.dirigent'), { recursive: true });
     fs.writeFileSync(
-      path.join(os.homedir(), '.work', 'config.json'),
+      path.join(os.homedir(), '.dirigent', 'config.json'),
       JSON.stringify({ worktreesRoot: path.join(os.homedir(), 'worktrees'), claudeAccounts: { admin: other } }),
     );
     expect(claudeUsage.ownStatusLine!()).toBe(true);
   });
 
-  it('setup gives back a status line an older work web wrapped; settings with none of it are left alone', async () => {
+  it('setup gives back a status line an older dirigent web wrapped; settings with none of it are left alone', async () => {
     writeSettings({ statusLine: { type: 'command', command: 'echo mine' } });
-    expect(await claudeUsage.setup!({ enabled: true, lean: false })).toBe("status line: nothing of work's in your settings");
+    expect(await claudeUsage.setup!({ enabled: true, lean: false })).toBe("status line: nothing of Dirigent's in your settings");
     expect(statusLine()).toEqual({ type: 'command', command: 'echo mine' });
     oldWrap();
     expect(await claudeUsage.setup!({ enabled: true, lean: true })).toMatch(/given back in default/);
@@ -80,7 +80,7 @@ describe("Claude's usage source", () => {
 describe('restoreMessage', () => {
   it('says what happened for each outcome', () => {
     expect(restoreMessage('restored')).toContain('Your own status line is back');
-    expect(restoreMessage('not-ours')).toContain("isn't work's");
+    expect(restoreMessage('not-ours')).toContain("isn't Dirigent's");
     expect(restoreMessage('kept')).toContain('statusline.json');
     expect(restoreMessage('kept')).toContain('/statusline');
     expect(restoreMessage('failed')).toContain("couldn't be changed");

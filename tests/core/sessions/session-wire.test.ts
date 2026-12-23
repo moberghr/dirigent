@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorktreeSession } from '../../../src/core/sessions/history.js';
 
@@ -18,7 +21,7 @@ vi.mock('../../../src/core/sessions/session-meta.js', () => ({
 }));
 vi.mock('../../../src/core/conversations/context-usage.js', () => ({ readContextUsage: () => null }));
 
-import { reviewThreadsOf, sessionWire, wireRepos } from '../../../src/core/sessions/session-wire.js';
+import { isBaseCheckout, reviewThreadsOf, sessionWire, wireRepos } from '../../../src/core/sessions/session-wire.js';
 import { OUTPUT_WORKING_MS, statusFromOutput } from '../../../src/core/pty/output-status.js';
 
 const s = {
@@ -52,12 +55,17 @@ describe('sessionWire', () => {
     expect(sessionWire({ ...s, account: 'work' }).account).toBe('work');
   });
 
-  it('says where a switch waiting for its turn goes (accountPending), not for an archived one', () => {
-    expect(sessionWire(s, { accountPendingFor: () => null })).not.toHaveProperty('accountPending');
-    expect(sessionWire(s, { accountPendingFor: () => 'work' }).accountPending).toBe('work');
-    expect(sessionWire({ ...s, archivedAt: '2026-10-01T00:00:00Z' }, { accountPendingFor: () => 'work' })).not.toHaveProperty(
-      'accountPending',
-    );
+  it('says its folder is gone (its agent cannot start), never for an archived one (its worktree goes on purpose)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wire-folder-'));
+    try {
+      const there = { ...s, paths: [root] } as WorktreeSession;
+      expect(sessionWire(there)).not.toHaveProperty('folderGone');
+      const removed = { ...s, paths: [path.join(root, 'removed-by-hand')] } as WorktreeSession;
+      expect(sessionWire(removed).folderGone).toBe(true);
+      expect(sessionWire({ ...removed, archivedAt: '2026-10-01T10:00:00Z' } as WorktreeSession)).not.toHaveProperty('folderGone');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('says when it is being archived, only while it is', async () => {
@@ -91,6 +99,14 @@ describe('sessionWire', () => {
     expect(sessionWire(s, { claudesFor: () => idle })).toMatchObject({ activityState: 'open', claudes: idle });
     expect(sessionWire(s, { claudesFor: () => ({ ...idle, busy: true }) }).activityState).toBe('active');
     expect(sessionWire(s, {}).claudes).toBeUndefined();
+  });
+
+  it('carries its plan, never for an archived session; none without the option', () => {
+    const plan = { status: 'review' as const, seen: false, rev: 2, line: 'Plan to review · revision 2' };
+    expect(sessionWire(s, { planFor: () => plan }).plan).toEqual(plan);
+    expect(sessionWire(s, { planFor: () => null })).not.toHaveProperty('plan');
+    expect(sessionWire(s, {})).not.toHaveProperty('plan');
+    expect(sessionWire({ ...s, archivedAt: '2026-09-02T00:00:00Z' }, { planFor: () => plan })).not.toHaveProperty('plan');
   });
 
   it('carries the unresolved review threads of its open PRs, never for an archived session', () => {
@@ -189,5 +205,19 @@ describe('statusFromOutput (pure)', () => {
     expect(statusFromOutput({ tool: 'claude', lastOutputAt: at(0), startedAt: '' }, now)).toBeNull();
     expect(statusFromOutput({ lastOutputAt: at(0), startedAt: '' }, now)).toBeNull(); // an older host: no tool
     expect(statusFromOutput({ tool: 'opencode', startedAt: '' }, now)).toBeNull();
+  });
+});
+
+/** A repo's own checkout goes first in its Project card: its path is the configured repo's. */
+describe('isBaseCheckout', () => {
+  const config = () => ({ repos: { api: '/src/api', web: 'C:\\src\\web' } });
+  it("the configured repo's path (case, slashes and a trailing slash aside); not a worktree, not a group, not unknown", () => {
+    expect(isBaseCheckout({ target: 'api', isGroup: false, paths: ['/src/api'] }, config)).toBe(true);
+    expect(isBaseCheckout({ target: 'api', isGroup: false, paths: ['/src/api/'] }, config)).toBe(true);
+    expect(isBaseCheckout({ target: 'api', isGroup: false, paths: ['/wt/api/feat-x'] }, config)).toBe(false);
+    expect(isBaseCheckout({ target: 'api', isGroup: true, paths: ['/src/api'] }, config)).toBe(false);
+    expect(isBaseCheckout({ target: 'gone', isGroup: false, paths: ['/src/api'] }, config)).toBe(false);
+    expect(isBaseCheckout({ target: 'api', isGroup: false, paths: [] }, config)).toBe(false);
+    expect(isBaseCheckout({ target: 'api', isGroup: false, paths: ['/src/api'] }, () => null)).toBe(false);
   });
 });

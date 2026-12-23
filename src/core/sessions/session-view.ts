@@ -3,7 +3,7 @@ import { stageWaiting, type PrStageKind } from '../pr/pr-stage.js';
 import { owedToYou, type Owed } from '../status/attention.js';
 
 /** What the status vocabulary reads from a session: a dashboard row or
- *  a `work sessions` row (both are SessionWire-shaped). */
+ *  a `dirigent sessions` row (both are SessionWire-shaped). */
 export interface SessionLike {
   lastAccessedAt: string;
   lastActivity?: number | null;
@@ -21,11 +21,13 @@ export interface SessionLike {
   restoring?: boolean;
   /** Its Claude was stopped while idle and hasn't run since (SessionWire.asleep). */
   asleep?: boolean;
+  /** Its folder isn't on disk: its Claude can't start (SessionWire.folderGone). */
+  folderGone?: boolean;
 }
 
 /**
  * ONE status vocabulary for every view — pure, so the dashboard (it imports
- * this) and `work sessions` say the same thing — (rail, Sessions table, inbox, header
+ * this) and `dirigent sessions` say the same thing — (rail, Sessions table, inbox, header
  * strip). Hook-driven attention wins when a session has it; otherwise we fall
  * back to the older transcript-activity signal, so a session never shows two
  * contradicting states in two places.
@@ -40,8 +42,11 @@ export interface SessionLike {
  *   background  — its turn ended, a background agent that turn started is
  *                 still at it: still busy, but its prompt is free; or idle
  *                 with a background command it started still running
- *   asleep      — its Claude was stopped while idle (idle sleep, `work stop`)
+ *   asleep      — its Claude was stopped while idle (idle sleep, `dirigent stop`)
  *                 and hasn't run since: opening it starts it again
+ *   gone        — its folder isn't on disk (removed outside work, a drive
+ *                 not mounted): its Claude can't start; in place of asleep
+ *                 and idle, never over a Claude still at work or asking you
  *   quiet       — finished, and you've seen it
  *   active/open/recent/stale — no hook status yet (its Claude has not
  *     taken a turn since the dashboard's hooks went in, or runs a tool
@@ -56,6 +61,7 @@ export type DisplayKind =
   | 'working'
   | 'background'
   | 'asleep'
+  | 'gone'
   | 'quiet'
   | 'active'
   | 'open'
@@ -66,7 +72,7 @@ export type DisplayKind =
 export const RECENT_MS = 24 * 3_600_000;
 
 /** When the session last did anything: the newest of its hook update,
- *  Claude's last transcript write and the `work tree` entry. (Reading only
+ *  Claude's last transcript write and the `dirigent tree` entry. (Reading only
  *  the entry time called a session Active and "1d" at once.) */
 export function lastActiveAt(s: SessionLike): string {
   const candidates = [Date.parse(s.lastAccessedAt) || 0, s.lastActivity ?? 0, s.attention ? Date.parse(s.attention.updatedAt) || 0 : 0];
@@ -85,6 +91,8 @@ export function displayStatus(s: SessionLike, now: number = Date.now()): Display
   }
   // A finished turn you haven't looked at is yours to review, not Claude's state: the blue "review" badge says it
   // (owedToYou's 'turn'); the icon says what its Claude is — idle, or asleep.
+  // Its folder gone: it can't start again however it stopped (reported: "Asleep", and its tab tried and failed).
+  if (s.folderGone) return 'gone';
   if (s.asleep) return 'asleep';
   if (a) return 'quiet';
   if (s.activityState === 'active') return 'active';
@@ -100,6 +108,7 @@ export const DISPLAY_LABEL: Record<DisplayKind, string> = {
   working: 'Working',
   background: 'In background',
   asleep: 'Asleep',
+  gone: 'Folder gone',
   quiet: 'Idle',
   active: 'Active',
   open: 'Open',
@@ -120,6 +129,7 @@ export const DISPLAY_MEANING: Record<DisplayKind, string> = {
     'Its Claude finished its turn, and something it started is still at work: a background agent, or a background command (a build, tests, a dev server). Its prompt is free: you can talk to it. The result comes back as a new turn.',
   asleep:
     'Its Claude was stopped to free memory: idle for a while, nothing attached, nothing of it still running. Opening the session starts it again, where it left off.',
+  gone: "Its folder isn't on disk any more (removed outside Dirigent, or on a drive that isn't there now), so its Claude can't start. Put the folder back, or forget the session from its Terminal tab.",
   quiet: "Its Claude finished, and you've seen it. Nothing to do.",
   active: "Its Claude wrote in the last 30 seconds (it isn't reporting its status, so this is from its transcript).",
   open: 'Its Claude wrote in the last 5 minutes, or is open and idle at its prompt.',
@@ -134,6 +144,7 @@ export const LEGEND_KINDS: readonly DisplayKind[] = [
   'working',
   'background',
   'asleep',
+  'gone',
   'archiving',
   'restoring',
   'active',
@@ -203,6 +214,7 @@ export function statusBucket(kind: DisplayKind): StatusBucket {
     case 'recent':
       return 'idle';
     case 'stale':
+    case 'gone': // nothing to do in it until its folder is back: clean-up material
       return 'stale';
     default: {
       // Every kind is named above: a new one fails the type check here instead of landing in "stale" unasked.
@@ -213,9 +225,9 @@ export function statusBucket(kind: DisplayKind): StatusBucket {
 }
 
 /** Why a session shows Active / Open / Idle(recent) / Stale instead of a
- *  real status: its Claude isn't reporting through work web's hooks. */
+ *  real status: its Claude isn't reporting through dirigent web's hooks. */
 export const NO_HOOKS_HINT =
-  "Its Claude isn't reporting its status (it was started before work web's hooks were installed, or it isn't Claude), so this is from its transcript activity: Active = wrote in the last 30 s, Open = last 5 min. Restart it with `work tree <target> <branch>` (the conversation continues) to get Working / Needs your input / Done.";
+  "Its Claude isn't reporting its status (it was started before dirigent web's hooks were installed, or it isn't Claude), so this is from its transcript activity: Active = wrote in the last 30 s, Open = last 5 min. Restart it with `dirigent tree <target> <branch>` (the conversation continues) to get Working / Needs your input / Done.";
 
 /** The hint for a status that comes from activity only; undefined otherwise. */
 export function statusHint(kind: DisplayKind): string | undefined {
@@ -230,6 +242,7 @@ export function statusHint(kind: DisplayKind): string | undefined {
  */
 export const OWED_SHORT: Record<Owed['kind'], (n: number) => string> = {
   turn: () => 'review',
+  plan: () => 'plan to review',
   reply: (n) => `${n} ${n === 1 ? 'reply' : 'replies'}`,
   thread: (n) => `${n} ${n === 1 ? 'thread' : 'threads'}`,
   conflict: () => 'conflict',
@@ -240,6 +253,7 @@ export const OWED_SHORT: Record<Owed['kind'], (n: number) => string> = {
 };
 export const OWED_LONG: Record<Owed['kind'], (n: number) => string> = {
   turn: () => 'a finished turn to review',
+  plan: () => 'a plan waits for your review: open its Plan tab',
   reply: (n) => `${n} ${n === 1 ? 'reply' : 'replies'} to post`,
   thread: (n) => `${n} review ${n === 1 ? 'thread' : 'threads'} with no answer`,
   conflict: (n) => (n === 1 ? 'a merge conflict' : `${n} PRs with merge conflicts`),

@@ -6,6 +6,7 @@ import type { WindowsPty } from './terminal-size.js';
 import type { MirrorAnswers, SnapshotOptions, TerminalMirror } from './mirror.js';
 import { StreamStatus, type StreamSignal } from './stream-status.js';
 import { logSwallowed } from '../platform/best-effort.js';
+import type { PromptScreen } from '../agents/types.js';
 
 export type { MirrorAnswers, SnapshotOptions };
 
@@ -25,7 +26,7 @@ const ENTER_ALT = '\x1b[?1049h\x1b[H';
 /**
  * Before the screen: the state the addon's output assumes — the normal screen (ESC 7 first, so the cursor 1049l
  * restores is where it is), cleared, with DECSTR's defaults (character sets, scroll region, origin mode, pen). A
- * fresh terminal is there already; a terminal that was written a snapshot before (or `work attach`'s real one,
+ * fresh terminal is there already; a terminal that was written a snapshot before (or `dirigent attach`'s real one,
  * left in the line-drawing set by something) would draw this one through what the last one left.
  */
 const START = '\x1b7\x1b[?1049l\x1b[H\x1b[2J\x1b[!p\x1b[0m';
@@ -125,6 +126,13 @@ export class ScreenMirror implements TerminalMirror {
   private grid: { cols: number; rows: number };
   /** Snapshots waiting for the writes before them to be parsed (`snapshotSettled`). */
   private readonly settling = new Set<() => void>();
+  /**
+   * The last snapshots taken, kept until the screen changes (a write, a resize): attaching again to a session that
+   * printed nothing since — a reload, switching back to it — is then sent the same text without serializing 2000
+   * lines again (~10 ms of the attach, terminal-rendering.md). Only ever kept or used with nothing queued: xterm
+   * parses a long write in slices, and a snapshot between two of them is of a screen that is still changing.
+   */
+  private kept: { full?: string; screen?: string } = {};
   private disposed = false;
 
   /**
@@ -168,6 +176,7 @@ export class ScreenMirror implements TerminalMirror {
    */
   write(data: string, done?: () => void): void {
     this.queued++;
+    this.kept = {};
     const parsed = () => {
       this.queued--;
       done?.();
@@ -213,6 +222,7 @@ export class ScreenMirror implements TerminalMirror {
     // xterm.js sets both buffers' scroll regions back to the whole screen on a resize.
     this.st.normal.scrollRegion = null;
     this.st.alternate.scrollRegion = null;
+    this.kept = {};
     this.terminal.resize(cols, rows);
   }
 
@@ -235,6 +245,15 @@ export class ScreenMirror implements TerminalMirror {
    * cursor, the normal screen's under the alternate one) count from the screen's top, so they are the same either way.
    */
   snapshot(opts: SnapshotOptions = {}): string | null {
+    const which = opts.scrollback === false ? 'screen' : 'full';
+    const kept = this.queued ? undefined : this.kept[which];
+    if (kept !== undefined) return kept;
+    const taken = this.serialize(opts);
+    if (taken !== null && !this.queued) this.kept[which] = taken;
+    return taken;
+  }
+
+  private serialize(opts: SnapshotOptions): string | null {
     let body: string;
     try {
       body = this.serializer.serialize(opts.scrollback === false ? { scrollback: 0 } : undefined);
@@ -270,6 +289,47 @@ export class ScreenMirror implements TerminalMirror {
         settle();
       }
     });
+  }
+
+  /** Resolves once everything written so far is parsed (a write's callback runs once it is). */
+  settled(): Promise<void> {
+    return new Promise((resolve) => {
+      if (this.disposed) return resolve();
+      try {
+        this.terminal.write('', () => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  /**
+   * The visible screen for an agent to read its prompt from (`PromptScreen`, agents/types.ts): each row, the same row with
+   * its dim cells blanked, and the cursor (null while hidden). Null when it can't be read.
+   */
+  promptScreen(): PromptScreen | null {
+    try {
+      const buf = this.terminal.buffer.active;
+      const rows: string[] = [];
+      const bright: string[] = [];
+      for (let y = buf.viewportY; y < buf.viewportY + this.terminal.rows; y++) {
+        const line = buf.getLine(y);
+        let all = '';
+        let lit = '';
+        for (let x = 0; line && x < this.terminal.cols; x++) {
+          const cell = line.getCell(x);
+          if (!cell || cell.getWidth() === 0) continue;
+          const ch = cell.getChars() || ' ';
+          all += ch;
+          lit += cell.isDim() ? ' '.repeat(cell.getWidth()) : ch;
+        }
+        rows.push(all.trimEnd());
+        bright.push(lit.trimEnd());
+      }
+      return { rows, bright, cursor: this.st.cursorHidden ? null : { x: buf.cursorX, y: buf.cursorY } };
+    } catch {
+      return null;
+    }
   }
 
   /** The visible screen as plain text, one line per row. */
@@ -316,7 +376,7 @@ export class ScreenMirror implements TerminalMirror {
    * Everything after the addon's output, in an order that matters: the saved cursor first (it needs an absolute
    * position), the modes, then the scroll region and origin mode — both move the cursor — and the cursor last.
    * Each mode is stated whatever the addon wrote, so one it already wrote (or a later addon version writes) is
-   * only said twice; modes with a universal default are stated either way, so a native terminal that `work attach`
+   * only said twice; modes with a universal default are stated either way, so a native terminal that `dirigent attach`
    * writes into ends in them even if something left it otherwise. Never 2026 (synchronized output): a snapshot
    * with it on would hold the client's screen until the app happened to turn it off.
    */

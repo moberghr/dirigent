@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { isAccountLoginId } from './account-login-id.js';
+import { isLoginId } from './account-login-id.js';
 import { findOnPath } from '../platform/find-on-path.js';
 import type { PtyInfo } from './pty-host-protocol.js';
 import { LATER_TEXT, restartCountsText } from './restart-view.js';
@@ -64,8 +64,8 @@ export function installedAtCache(ttlMs = 60_000, look: (cmd: string) => number |
  */
 export function outdatedPtys(ptys: readonly PtyInfo[], toolInstalledAt: (tool: string) => number | null): PtyInfo[] {
   return ptys.filter((p) => {
-    // An account's login terminal is the Accounts page's, for a moment: never restarted (it would resume an old login).
-    if (p.exited || !p.tool || isAccountLoginId(p.id)) return false;
+    // A login terminal (an account's, a connection's) is its page's, for a moment: never restarted (it would run an old login again).
+    if (p.exited || !p.tool || isLoginId(p.id)) return false;
     const at = toolInstalledAt(p.tool);
     const started = Date.parse(p.startedAt);
     return at !== null && Number.isFinite(started) && started < at;
@@ -148,10 +148,34 @@ export function restartNotesSummary(notes: readonly RestartNote[]): string {
   return restartCountsText({ restarted: n('action'), later: n('info'), failed: n('warn') });
 }
 
+/** An automatic restart (Claude Code updated: web-server's keepClaude) leaves an idle terminal that printed in this
+ *  long alone until the next look: you may be typing a prompt in it, which a restart would lose. */
+export const AUTO_RESTART_QUIET_MS = 5 * 60_000;
+
+/**
+ * The agents an automatic restart moves onto the tool installed now: outdated ones (`outdatedPtys`) that are working
+ * or waiting on you (the restarter keeps them for their turn's end), or idle with a terminal quiet for
+ * AUTO_RESTART_QUIET_MS. An idle one that printed lately is left for the next look: you may be typing in it. Pure.
+ */
+export function autoRestartIds(
+  ptys: readonly PtyInfo[],
+  toolInstalledAt: (tool: string) => number | null,
+  busy: (id: string) => boolean,
+  lastOutputMs: (id: string) => number | null,
+  now = Date.now(),
+): string[] {
+  return outdatedPtys(
+    ptys.filter((p) => !p.exited),
+    toolInstalledAt,
+  )
+    .map((p) => p.id)
+    .filter((id) => busy(id) || now - (lastOutputMs(id) ?? 0) >= AUTO_RESTART_QUIET_MS);
+}
+
 /** While anything waits, how often it is looked at again: a turn whose end no hook reported, or a terminal that was
  *  only redrawing (the printing check) — never left for the 5-minute sweep, which `--dev` and lean don't run. */
 export const QUEUE_RECHECK_MS = 15_000;
-/** After a turn ends, how long before its agent is restarted: the Stop's own hooks (`work hook turn-end`: the
+/** After a turn ends, how long before its agent is restarted: the Stop's own hooks (`dirigent hook turn-end`: the
  *  checkpoint, the status) run as its children, and stopping it at once would kill them mid-way. */
 export const TURN_END_GRACE_MS = 10_000;
 

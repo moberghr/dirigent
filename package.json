@@ -1,9 +1,11 @@
 {
-  "name": "@moberg_hr/work-tree",
+  "name": "@moberg_hr/dirigent",
   "version": "0.0.0-dev",
   "description": "Cross-platform Git worktree manager for multiple repositories",
   "type": "module",
   "bin": {
+    "dirigent": "./dist/bin.js",
+    "dg": "./dist/wd-bin.js",
     "work": "./dist/bin.js",
     "wd": "./dist/wd-bin.js"
   },
@@ -42,11 +44,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/moberghr/cli-work-tree-manager.git"
+    "url": "git+https://github.com/moberghr/dirigent.git"
   },
-  "homepage": "https://github.com/moberghr/cli-work-tree-manager#readme",
+  "homepage": "https://github.com/moberghr/dirigent#readme",
   "bugs": {
-    "url": "https://github.com/moberghr/cli-work-tree-manager/issues"
+    "url": "https://github.com/moberghr/dirigent/issues"
   },
   "engines": {
     "node": ">=22.13"

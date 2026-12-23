@@ -1,7 +1,7 @@
 /* ===========================================================================
  * Dashboard chrome — top nav + session rail + main canvas.
  *
- * Scoped to `work web` direct-load (DashboardApp). The bare `wd` review
+ * Scoped to `dirigent web` direct-load (DashboardApp). The bare `wd` review
  * view (ReviewApp) lives in diff.css + review.css and is untouched.
  * =========================================================================*/
 
@@ -32,14 +32,17 @@
   border: none;
   color: var(--fg);
   font-family: inherit;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 700;
-  letter-spacing: 0.5px;
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   cursor: pointer;
   padding: 4px 8px;
   border-radius: 4px;
 }
-/* The dev server's dashboard (work web --dev): told apart from the real one at a glance. */
+/* The dev server's dashboard (dirigent web --dev): told apart from the real one at a glance. */
 .wd-dash-dev {
   margin: 0 8px 0 -4px;
   padding: 1px 6px;
@@ -77,6 +80,61 @@
 
 .wd-dash-topnav-spacer {
   flex: 1;
+}
+
+/* A window too narrow for the whole bar (the desktop app as half a screen; the bar is the window's width): what
+   gives way, in order, so that nothing on its right is ever cut — Ask's key hint (≤ 1120), the usage meter's words
+   (≤ 1080: its percent stays, .wd-usage-short), the brand's name (≤ 1020: its mark stays), the bar's spacing
+   (≤ 960) and the tabs' (≤ 840); past that the tabs scroll sideways (from 1279 down, so a long version or a count
+   never pushes the right side out). Below 720 the narrow window's rules (further down) add the rail's ☰. */
+@media (max-width: 1279px) {
+  .wd-dash-topnav > * {
+    flex-shrink: 0;
+  }
+  .wd-dash-tabs {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    /* Room below for the tab's underline, which sits on the bar's border (.wd-dash-tab): a scroller clips at its edge. */
+    align-self: flex-start;
+    height: calc(100% + 1px);
+    padding-bottom: 1px;
+  }
+  .wd-dash-tabs::-webkit-scrollbar {
+    display: none;
+  }
+}
+@media (max-width: 1020px) {
+  .wd-dash-brand {
+    gap: 0;
+  }
+  .wd-dash-brand-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
+@media (max-width: 960px) {
+  .wd-dash-topnav {
+    gap: 8px;
+    padding: 0 8px;
+  }
+  .wd-dash-topnav-spacer {
+    display: none;
+  }
+  /* The Tab's own side room, narrowed by the strip it is in (ui.css). */
+  .wd-dash-tabs {
+    --tab-pad-x: var(--space-3);
+  }
+}
+@media (max-width: 840px) {
+  .wd-dash-tabs {
+    --tab-pad-x: var(--space-2);
+  }
 }
 
 /* .wd-topnav-btn: ui/ui.css (Button, the quiet kind). */
@@ -177,8 +235,9 @@
 .wd-status-icon svg {
   display: block;
 }
+/* Waits for you: the cue (coral), never a failure's red. */
 .wd-status-icon.wd-rail-dot-needs_input {
-  color: var(--del-fg);
+  color: var(--cue);
 }
 .wd-status-icon.wd-rail-dot-done {
   color: var(--accent);
@@ -199,8 +258,11 @@
   color: #6e7681;
   opacity: 0.7;
 }
+/* On the svg itself, in its own layer: WebKit then turns it off the main thread, and the row updating around it
+   doesn't start it over. 1s = SPIN_MS (StatusIcon.tsx), whose wall-clock delay keeps a redrawn one in phase. */
 .wd-status-spin {
-  transform-origin: 8px 8px;
+  transform-origin: 50% 50%;
+  will-change: transform;
   animation: wd-status-spin 1s linear infinite;
 }
 @keyframes wd-status-spin {
@@ -239,11 +301,17 @@
   overflow: hidden;
 }
 /* .wd-tab-header: ui/ui.css (PageHeader). */
+/* Too many to fit: they go onto a second row whole (a segmented control isn't cut, a link doesn't break in two); a
+   search box gives way first (.wd-tab-search). */
 .wd-tab-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   font-size: 12px;
+}
+.wd-tab-controls > * {
+  flex-shrink: 0;
 }
 /* A page header's picks (Select, compact: ui/ui.css). Where they sit: */
 .wd-tab-controls select {
@@ -487,9 +555,10 @@
 
 /* ---- Attention inbox ---------------------------------------------------
    State colors, shared by the inbox rows, the rail dots and the tab badge:
-   needs input = red (blocked on you), done-unseen = accent blue (review
-   me), working = green. */
-/* A top bar tab's count: a count Badge in red (TopNav). Where it sits: */
+   needs input = the cue, coral (blocked on you: --cue, its text --cue-fg),
+   done-unseen = accent blue (review me), working = green. Red is for what
+   failed or destroys, never for what waits. */
+/* A top bar tab's count: a count Badge (TopNav; the Inbox's in the cue). Where it sits: */
 .wd-dash-tab-badge {
   margin-left: 6px;
 }
@@ -702,7 +771,7 @@
 }
 .wd-branches-tab-dot-on {
   background: var(--accent, var(--fg));
-  border-color: var(--accent, var(--fg));
+  border-color: var(--accent);
 }
 .wd-branches-tab-name {
   font-family: var(--font-mono);
@@ -800,7 +869,7 @@
   white-space: nowrap;
 }
 .wd-status-line-needs_input .wd-status-label {
-  color: var(--del-fg);
+  color: var(--cue-fg);
 }
 .wd-status-line-done .wd-status-label {
   color: var(--accent);
@@ -823,10 +892,6 @@
 }
 
 /* ---- Ship panel --------------------------------------------------------- */
-.wd-ship-panel {
-  min-width: min(560px, calc(100vw - 32px));
-  max-width: min(680px, calc(100vw - 32px));
-}
 .wd-ship-dim {
   opacity: 0.6;
   transition: opacity 120ms ease;
@@ -971,10 +1036,6 @@
   .wd-replies {
     margin-left: 12px;
     margin-right: 12px;
-  }
-  .wd-modal {
-    min-width: 0;
-    width: calc(100vw - 24px);
   }
   .wd-session-subtab-body > .wd-web-review-layout > .wd-resize-divider {
     display: none;
@@ -1282,7 +1343,7 @@
   flex: 1;
   min-height: 0;
   display: flex;
-  background: #1e1e1e;
+  background: var(--term-bg);
 }
 .wd-assistant-body .wd-pty-host {
   flex: 1;
@@ -1299,7 +1360,8 @@
   font-size: 10px;
   color: var(--muted);
 }
-@media (max-width: 640px) {
+/* The first thing the top bar gives way (its order: by .wd-dash-topnav-spacer). */
+@media (max-width: 1120px) {
   .wd-assistant-toggle kbd {
     display: none;
   }
@@ -1310,7 +1372,34 @@
 .wd-term-slot {
   flex: 1;
   min-height: 0;
-  background: #1e1e1e;
+  background: var(--term-bg);
+}
+/* A session whose folder is gone (FolderGone.tsx): in the terminal's place, why and Forget — read like the terminal's
+   failed-start cover (global.css .wd-pty-failed), on the terminal's own background. */
+.wd-folder-gone {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 16px;
+  text-align: center;
+  font-size: 13px;
+  background: var(--term-bg);
+  color: color-mix(in srgb, var(--term-dim) 50%, var(--term-fg));
+}
+.wd-folder-gone p {
+  margin: 0;
+  max-width: 64ch;
+}
+.wd-folder-gone code {
+  overflow-wrap: anywhere;
+}
+.wd-folder-gone-title {
+  color: color-mix(in srgb, var(--term-error) 50%, var(--term-fg));
 }
 .wd-term-deck {
   position: fixed;
@@ -1356,9 +1445,13 @@
 .wd-pr-chip-open {
   cursor: pointer;
 }
-/* A page header's search box (Input): how wide. */
+/* A page header's search box (Input): how wide — 220 px when there is room, down to 140 before the controls wrap
+   (the width is what the header measures it at, the basis what a row of controls breaks at). */
 .wd-tab-search {
-  min-width: 220px;
+  width: 220px;
+  flex: 1 1 140px;
+  min-width: 140px;
+  max-width: 220px;
 }
 .wd-archive-hits {
   margin: 18px 24px 16px;
@@ -1441,12 +1534,20 @@
 }
 .wd-shortcuts-group dl {
   margin: 0;
+  /* One keys column per group, as wide as its widest keys (capped): every title in a group lines up. */
+  display: grid;
+  grid-template-columns: minmax(84px, max-content) minmax(0, 1fr);
+  gap: 4px 10px;
 }
 .wd-shortcuts-row {
-  display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
-  gap: 8px;
-  padding: 2px 0;
+  display: contents;
+}
+.wd-shortcuts-row dt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  max-width: 190px;
+  align-content: flex-start;
 }
 .wd-shortcuts-row dt,
 .wd-shortcuts-row dd {
@@ -1589,7 +1690,8 @@
 .wd-usage-short {
   display: none;
 }
-@media (max-width: 900px) {
+/* Its words give way second in a narrow top bar (the order: by .wd-dash-topnav-spacer). */
+@media (max-width: 1080px) {
   .wd-usage-meter .wd-usage-long {
     display: none;
   }
@@ -1715,7 +1817,7 @@
   background: var(--hover);
   color: var(--fg);
 }
-/* The app and its window's work web are different versions: a warning sign in the pill, and the why in its menu. */
+/* The app and its window's dirigent web are different versions: a warning sign in the pill, and the why in its menu. */
 .wd-help-mismatch {
   margin-right: 4px;
   color: var(--warn-fg);
@@ -1890,15 +1992,7 @@
 }
 
 /* What's new: the release notes, newest first. */
-/* Wide enough to read release notes at a glance: past the dialogs' usual cap (.wd-modal: 560px, and review.css's
-   460px, which loads later — hence the two classes). */
-.wd-modal.wd-whats-new {
-  width: min(900px, calc(100vw - 48px));
-  max-width: none;
-  max-height: calc(100vh - 64px);
-  display: flex;
-  flex-direction: column;
-}
+/* Wide enough to read release notes at a glance: the Dialog's xl. */
 .wd-whats-new-list {
   overflow-y: auto;
 }
@@ -2201,6 +2295,32 @@ td.wd-st-col-when {
 /* ---- The Jira watch on the Issues page (JiraTab): styles/pages/issues.css ---- */
 
 /* The New worktree dialog: the hint under "What should Claude do?", the suggested branch, More options. */
+/* Images pasted into the prompt: a thumbnail each, its number as in the text, × to take it out. */
+.wd-modal-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wd-modal-image {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.wd-modal-image img {
+  width: 48px;
+  height: 36px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.wd-modal-image img.wd-modal-image-wait {
+  opacity: 0.5;
+}
+.wd-modal-image img.wd-modal-image-bad {
+  border-color: var(--del-fg);
+}
 .wd-modal-hint {
   font-size: 12px;
   font-weight: 400;
@@ -2357,6 +2477,14 @@ td.wd-st-col-when {
   overflow: hidden;
   text-overflow: ellipsis;
   margin-left: auto;
+}
+.wd-switcher-key {
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 10px;
 }
 .wd-switcher-empty {
   padding: 10px;
@@ -2718,6 +2846,63 @@ td.wd-st-col-when {
 .wd-pty-latency-slow {
   color: #b45309;
   opacity: 1;
+}
+/* The dictation box (DictationBox) over the bottom of its terminal: the app's colours, not the terminal's. */
+.wd-dictation {
+  position: absolute;
+  left: var(--space-2);
+  right: var(--space-2);
+  bottom: var(--space-2);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  font-size: var(--text-sm);
+}
+.wd-dictation-text {
+  width: 100%;
+  resize: vertical;
+  max-height: 40vh;
+}
+.wd-dictation-interim,
+.wd-dictation-notice,
+.wd-dictation-problem {
+  margin: 0;
+}
+/* The phrase being heard: greyed until it is final and lands in the text. */
+.wd-dictation-interim {
+  color: var(--muted);
+  font-style: italic;
+}
+.wd-dictation-notice {
+  color: var(--muted);
+}
+.wd-dictation-problem {
+  color: var(--warn-fg);
+}
+.wd-dictation-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.wd-dictation-dot-on {
+  color: var(--tag-red);
+}
+.wd-dictation-status,
+.wd-dictation-where,
+.wd-dictation-keys {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wd-dictation-keys {
+  flex: 1 1 200px;
 }
 
 /* ---- The session's PR tab (PrTab): every pull request, one section each.
@@ -3162,6 +3347,18 @@ td.wd-st-col-when {
 .wd-dash-rail-folded > .wd-resize-divider {
   display: none;
 }
+/* Focus mode on a session page (state/focus-mode.ts): no top bar, no rail (nor the narrow window's drawer). */
+.wd-dash-focus > .wd-dash-topnav,
+.wd-dash-focus > .wd-dash-body > .wd-dash-rail,
+.wd-dash-focus > .wd-dash-body > .wd-dash-rail-backdrop,
+.wd-dash-focus > .wd-dash-body > .wd-resize-divider {
+  display: none;
+}
+/* Focused on opening (so the keys scroll it): no ring around the whole review. */
+.wd-review:focus,
+.wd-review-overview section:focus {
+  outline: none;
+}
 .wd-review {
   display: flex;
   flex-direction: column;
@@ -3358,9 +3555,6 @@ td.wd-st-col-when {
 }
 
 /* ⋯ → Processes…: what a session holds in memory (SessionProcesses). */
-.wd-procs {
-  width: min(760px, 94vw);
-}
 .wd-procs-summary {
   margin: 0 0 8px;
   font-weight: 600;
@@ -3461,7 +3655,8 @@ td.wd-st-col-when {
   margin-right: 8px;
 }
 
-/* A file a session shows beside its terminal (ShownFilePane): the terminal left, the file right. */
+/* The pane beside a session's terminal (SidePane): the terminal left, the pane right at its dragged width
+   (--side-pane-width, SIDE_PANE_SPEC), never leaving the terminal less than a narrow column. */
 .wd-term-split {
   flex: 1;
   min-height: 0;
@@ -3471,14 +3666,97 @@ td.wd-st-col-when {
   min-width: 0;
 }
 .wd-term-split-shown > .wd-term-slot {
-  flex: 1 1 50%;
+  flex: 1 1 0;
+  min-width: 240px;
 }
-.wd-shown {
-  flex: 1 1 50%;
+.wd-term-split > .wd-resize-divider {
+  width: 4px;
+  flex-shrink: 0;
+}
+.wd-side-pane {
+  flex: 0 0 var(--side-pane-width, 640px);
+  max-width: calc(100% - 244px);
   min-width: 0;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid var(--border);
+  background: var(--bg);
+  /* What's in it lays itself out by the pane's width, not the window's (the diff below). */
+  container-type: inline-size;
+}
+.wd-side-pane-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.wd-side-pane-tabs {
+  min-width: 0;
+  overflow-x: auto;
+}
+.wd-side-pane-file-tab {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+.wd-side-pane-close {
+  margin-left: auto;
+}
+/* As the session's tab body (session.css): each view fills it and scrolls inside. */
+.wd-side-pane-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.wd-side-pane-body > .wd-web-review-layout {
+  height: auto;
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+.wd-side-pane-body > .wd-web-review-layout > .wd-web-review-main {
+  height: auto;
+  min-height: 0;
+}
+/* A narrow pane: the diff's file tree above the diff, as in a narrow window, rather than leaving it a sliver. */
+@container (max-width: 760px) {
+  /* Shares, not the tree's own height: a % cap has nothing definite to take it from here, and a long tree left the
+     diff 0 px. */
+  .wd-side-pane-body > .wd-web-review-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 2fr) minmax(0, 5fr);
+  }
+  .wd-side-pane-body > .wd-web-review-layout > .wd-web-review-sidebar {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .wd-side-pane-body > .wd-web-review-layout > .wd-resize-divider {
+    display: none;
+  }
+}
+.wd-session-beside {
+  margin-left: auto;
+  align-self: center;
+}
+/* The Terminal tab's Dictate (a link Button): right of the tabs, Open side pane after it. */
+.wd-session-dictate {
+  margin-left: auto;
+  align-self: center;
+}
+.wd-session-dictate + .wd-session-beside {
+  margin-left: var(--space-4);
+}
+.wd-shown {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
   background: var(--bg);
 }
 .wd-shown-head {
@@ -3547,6 +3825,21 @@ td.wd-st-col-when {
 .wd-shown-body img {
   max-width: 100%;
 }
+/* A shown HTML page (an artifact): its own sandboxed page, edge to edge; white under it, as a page in a browser has. */
+.wd-shown-body:has(> .wd-shown-frame) {
+  padding: 0;
+  overflow: hidden;
+}
+.wd-shown-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+.wd-shown-note {
+  margin: 4px 12px 0;
+}
 .wd-shown-text {
   margin: 0;
   font-size: 12px;
@@ -3557,4 +3850,70 @@ td.wd-st-col-when {
   .wd-shown-outline {
     display: none;
   }
+}
+
+/* The leader's wait (LeaderStrip): the keys that can follow, along the bottom. */
+.wd-leader-strip {
+  position: fixed;
+  z-index: 70;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 8px 12px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.25);
+  font-size: 12px;
+  pointer-events: none;
+}
+.wd-leader-strip-typed {
+  color: var(--muted);
+}
+
+/* Settings → Keyboard (KeyboardSettings). */
+.wd-keyboard-group h3 {
+  margin: 12px 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.wd-keyboard-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.wd-keyboard-table td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+.wd-keyboard-title {
+  width: 40%;
+}
+.wd-keyboard-key {
+  margin-right: 8px;
+  white-space: nowrap;
+}
+.wd-keyboard-key kbd {
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 11px;
+}
+.wd-keyboard-key-off kbd {
+  text-decoration: line-through;
+}
+.wd-keyboard-recording {
+  color: var(--accent);
+  font-style: italic;
+}
+.wd-keyboard-actions {
+  text-align: right;
+  white-space: nowrap;
 }

@@ -111,7 +111,16 @@ export function monthWireOf(month: string, today: string, settings: TimeConfig, 
   return {
     month,
     days,
-    tickets: ticketTotals(days, titles, placeholders, last),
+    // Not a weekend's or holiday's own suggestion (the gap ticket filling the day, a guess from a Sunday commit): it is
+    // never posted, and counted here it showed hours nobody worked or took (reported: SD-434 at 130 h for a month,
+    // 0.5 h of sick leave from Sunday commits). Rows you saved on one, or a day off, count. Tested on the day itself, not
+    // leftOutWhy: that says `today` or `placeholder` first, and a weekend today was counted.
+    tickets: ticketTotals(
+      days.filter((d) => d.workday || d.edited || d.dayOff),
+      titles,
+      placeholders,
+      last,
+    ),
     plan: {
       days: going.map((d) => d.day),
       leftOut: days.flatMap((d) => {
@@ -164,7 +173,7 @@ export function describeTimeMonth(w: TimeMonthWire): string {
       : []),
     ...(w.missing ? [`  ${w.missing} past days not gathered yet.`] : []),
     '>>>',
-    `  To change a day: \`work timesheet set <day> KEY=HOURS …\` (all its rows), \`reset <day>\`, \`off <day>\`; to look at a day again: \`work timesheet gather <day>\` (or \`gather ${w.month}\` for every day not gathered). Posting is the user's: \`work timesheet post <day>\` only when they ask.`,
+    `  To change a day: \`dirigent timesheet set <day> KEY=HOURS …\` (all its rows), \`reset <day>\`, \`off <day>\`; to look at a day again: \`dirigent timesheet gather <day>\` (or \`gather ${w.month}\` for every day not gathered). Posting is the user's: \`dirigent timesheet post <day>\` only when they ask.`,
   ];
   return lines.join('\n');
 }

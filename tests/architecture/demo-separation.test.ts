@@ -23,7 +23,7 @@ const RUNTIME_IMPORT = /^\s*import\s+(?!type\b)[^'"]*?from\s*['"]([^'"]+)['"]/gm
 /** Route modules that are not part of the dashboard SPA's contract. */
 const NOT_DASHBOARD = new Map([
   // `wd`'s per-scope review API (/diff/<hash>, /review/<hash>) and the
-  // Stop-hook checkpoint bridge: called by `wd` and `work hook`, not the dashboard.
+  // Stop-hook checkpoint bridge: called by `wd` and `dirigent hook`, not the dashboard.
   ['scope-routes.ts', 'wd scopes + checkpoint hook'],
 ]);
 
@@ -70,6 +70,7 @@ describe('demo mode is separated from the real machinery', () => {
       'src/core/diff/diff-points.ts', // pure: the points a diff range runs between
       'src/core/time/allocate.ts', // pure: a day's suggested hours per ticket
       'src/core/settings/settings-schema.ts', // pure: which settings there are, and how each is checked
+      'src/core/settings/keymap.ts', // pure, import-free: the commands and their keys
       'src/core/time/time-view.ts', // pure: the Time tab's days as shown
       'src/core/time/time-month.ts', // pure: the Month view and what posting the month would do
       'src/core/sessions/account-switch-rules.ts', // pure: when a switch of account is refused
@@ -81,6 +82,16 @@ describe('demo mode is separated from the real machinery', () => {
       'src/core/review/review-submit.ts', // pure: submitting a review, adding a draft
       'src/core/review/review-submit-flow.ts', // the submit flow: claim, host call, record — all I/O injected
       'src/core/review/review-fix.ts', // Fix it myself: its rules, instruction and flow — all I/O injected
+      'src/core/plan/plan-state.ts', // pure: a plan record's transitions
+      'src/core/plan/plan-record.ts', // pure: reading a plan record (its current revision, the answers)
+      'src/core/plan/plan-wire.ts', // pure: what the page and the row are given of a plan record
+      'src/core/plan/plan-requests.ts', // pure: the plan routes' request bodies, read; the export
+      'src/core/plan/plan-elements.ts', // pure: a plan's elements, their ids and labels
+      'src/core/plan/plan-example.ts', // pure: the example plan (the demo's plans start from it)
+      'src/core/plan/plan-lint.ts', // pure: a plan's checks (no file is looked at without a fileExists)
+      'src/core/plan/plan-markdown.ts', // pure: a plan as Markdown (the export)
+      'src/core/plan/plan-mode.ts', // pure: which plan mode holds, the data-model patterns
+      'src/core/plan/plan-result.ts', // pure: the plan against given changes
     ]);
     const allowedPackages = new Set(['hono', 'hono/streaming', 'ws']);
     const offenders: string[] = [];
@@ -125,6 +136,19 @@ describe('demo mode is separated from the real machinery', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('the guided tour starts the demo world from dirigent web only through tour-routes.ts, loaded on demand (guided-tour.md)', () => {
+    // dirigent web runs a demo world in its own process for the tour: the demo server, as `dirigent web --demo` serves it,
+    // on its own port. Nothing of the real server may reach into it — no shared scenario, no real store handed in.
+    const server = read('src/server/web-server.ts');
+    const routes = read('src/server/routes/tour-routes.ts');
+    expect([...server.matchAll(RUNTIME_IMPORT)].map((m) => m[1]).filter((s) => s.includes('/demo/'))).toEqual([]);
+    expect([...routes.matchAll(RUNTIME_IMPORT)].map((m) => m[1]).filter((s) => s.includes('demo'))).toEqual([]);
+    // One dynamic import, handed only the SPA's folder and where to go back to.
+    const starts = [...server.matchAll(/startDemoServer\(([^)]*)\)/g)].map((m) => m[1].trim());
+    expect(server).toContain("await import('./demo/demo-server.js')");
+    expect(starts).toEqual(['{ webRoot, tour: { returnTo } }']);
+  });
+
   it('every dashboard route of the real server is implemented by the demo', () => {
     const ROUTE = /app\.(get|post|put|patch|delete)\(\s*['"]([^'"]+)['"]/g;
     const routes = (files: string[]) =>
@@ -137,7 +161,7 @@ describe('demo mode is separated from the real machinery', () => {
       .map((f) => `src/server/routes/${f}`);
     const real = routes(['src/server/web-server.ts', ...routeModules]);
     // Not part of the dashboard's contract: the Claude hook nudge (called
-    // by `work hook`, not the SPA) and the SPA fallback itself.
+    // by `dirigent hook`, not the SPA) and the SPA fallback itself.
     for (const r of ['POST /api/status-changed', 'GET *']) real.delete(r);
     // The demo's routes may live in any of its files (demo-replies.ts, …).
     const demo = routes(

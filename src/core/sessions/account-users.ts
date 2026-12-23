@@ -3,7 +3,7 @@ import { loadHistory } from './history.js';
 import type { WorktreeSession } from './session-types.js';
 
 /**
- * Which sessions are on an account, and forgetting one (`work account remove`): agent-neutral — a session's account is
+ * Which sessions are on an account, and forgetting one (`dirigent account remove`): agent-neutral — a session's account is
  * what its own agent's `accounts` part says (agents/types.ts); a session of an agent without accounts is on none.
  */
 
@@ -29,7 +29,7 @@ export async function removeAgentAccount(
   name: string,
   opts: { force?: boolean; sessions?: () => readonly WorktreeSession[] } = {},
 ): Promise<void> {
-  if (!accounts.admin) throw new AccountAdminError('its accounts are not managed by work');
+  if (!accounts.admin) throw new AccountAdminError('its accounts are not managed by Dirigent');
   await accounts.admin.remove(name, () => {
     const users = sessionsOnAccount(name, accounts, opts.sessions ? opts.sessions() : loadHistory());
     return opts.force ? { live: users.live, archived: [] } : users;

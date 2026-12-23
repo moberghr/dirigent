@@ -23,7 +23,7 @@ function recording(id: string) {
   return { agent, asked };
 }
 
-describe('setupAgentUsage (work web at start)', () => {
+describe('setupAgentUsage (dirigent web at start)', () => {
   it('is enabled by default and when config says nothing else', async () => {
     const a = recording('a');
     expect(await setupAgentUsage([a.agent], null, false)).toEqual([{ agent: 'a', message: 'a set up' }]);
@@ -64,10 +64,10 @@ describe('setupAgentUsage (work web at start)', () => {
     expect(logged.some((l) => l.includes("X's usage readings") && l.includes('settings locked'))).toBe(true);
   });
 
-  it("with the real registry, settings with nothing of work's in them are left as they are", async () => {
+  it("with the real registry, settings with nothing of Dirigent's in them are left as they are", async () => {
     const { knownAgents } = await import('../../../src/core/agents/index.js');
     const done = await setupAgentUsage(knownAgents(), null, true);
-    expect(done).toEqual([{ agent: 'claude', message: "status line: nothing of work's in your settings" }]);
+    expect(done).toEqual([{ agent: 'claude', message: "status line: nothing of Dirigent's in your settings" }]);
   });
 });
 

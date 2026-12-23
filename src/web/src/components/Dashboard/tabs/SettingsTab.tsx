@@ -1,22 +1,34 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { SettingsWire } from '../../../../../core/api-types.js';
 import { SETTINGS_ELSEWHERE } from '../../../../../core/settings/settings-schema.js';
-import { fetchSettings, saveSetting } from '../../../api/panes.js';
+import { fetchSettings, saveKeys, saveSetting } from '../../../api/panes.js';
+import type { fetchConnections } from '../../../api/client.js';
+import { ConnectionsSettings } from '../ConnectionsSettings.js';
+import { KeyboardSettings } from '../KeyboardSettings.js';
+import { keyboardGroups } from '../../../state/keyboard-settings.js';
 import { useSse } from '../../../api/events.js';
 import { defaultText, settingSections, shownValue } from '../../../state/settings-view.js';
 import { SettingInput } from '../SettingInput.js';
 import { Button, Input, PageHeader } from '../../../ui/index.js';
 
 /**
- * Settings (`#/settings`, `g ,`): work's settings from config.json, by section (settings-schema.ts), each saved as you
+ * Settings (`#/settings`, `g ,`): Dirigent's settings from config.json, by section (settings-schema.ts), each saved as you
  * change it. One set by hand shows "Reset" (back to its default); the default is said beside each. A repo's own
  * settings are on the Repos page (Settings… on its row).
  */
 export function SettingsTab({
-  api = { fetchSettings, saveSetting },
+  api = { fetchSettings, saveSetting, saveKeys },
 }: {
-  api?: { fetchSettings: typeof fetchSettings; saveSetting: typeof saveSetting };
+  api?: {
+    fetchSettings: typeof fetchSettings;
+    saveSetting: typeof saveSetting;
+    saveKeys?: typeof saveKeys;
+    /** The Connections section's list (default: GET /api/connections). */
+    fetchConnections?: typeof fetchConnections;
+  };
 }) {
+  /** How many Connections cards the filter keeps: with none, and no setting, "No setting matches". */
+  const [connectionsShown, setConnectionsShown] = useState(0);
   const [data, setData] = useState<SettingsWire | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
@@ -38,6 +50,19 @@ export function SettingsTab({
 
   const save = (path: string) => (value: unknown) => api.saveSetting(path, value).then(setData);
   const sections = settingSections(filter);
+  const keyboard = (
+    <KeyboardSettings
+      keys={data.keys}
+      dropped={data.keysDropped}
+      filter={filter}
+      save={(keys) =>
+        (api.saveKeys ?? saveKeys)(keys).then((d) => {
+          setData(d);
+          return d;
+        })
+      }
+    />
+  );
   return (
     <div className="wd-dash-tab-pane wd-tab-settings">
       <PageHeader title="Settings">
@@ -54,7 +79,11 @@ export function SettingsTab({
         Saved to <code>{data.configPath}</code> as you change them. A repo&apos;s own settings — which checks count, its dev command, its
         reviews — are on the <a href="#/repos">Repos page</a> (Settings… on its row).
       </p>
-      {sections.length === 0 && <p className="wd-web-muted wd-settings-empty">No setting matches “{filter}”.</p>}
+      {/* What Dirigent is connected to (connections.md): not config.json's, so it stands before the settings. */}
+      <ConnectionsSettings filter={filter} load={api.fetchConnections} onShown={setConnectionsShown} />
+      {sections.length === 0 && keyboardGroups(filter).length === 0 && connectionsShown === 0 && (
+        <p className="wd-web-muted wd-settings-empty">No setting matches “{filter}”.</p>
+      )}
       {sections.map(({ section, fields }) => (
         <section key={section} className="wd-settings-section" aria-label={section}>
           <h2>{section}</h2>
@@ -95,6 +124,7 @@ export function SettingsTab({
           })}
         </section>
       ))}
+      {keyboard}
       {error && data && (
         <p className="wd-setting-error" role="alert">
           {error}

@@ -38,22 +38,34 @@ function paletteRgb(index: number): [number, number, number] {
   return [c, c, c];
 }
 
+/** `#rgb` or `#rrggbb` (any alpha after it is left out). */
 function hexRgb(hex: string): [number, number, number] {
+  if (hex.length === 4) return [1, 2, 3].map((at) => parseInt(hex[at] + hex[at], 16)) as [number, number, number];
   return [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)) as [number, number, number];
 }
 
-/** The theme and the 256-colour palette as `[r, g, b]`: the Terminal tab's ghostty engine draws with xterm.js's colours. */
-export function themeRgb(): {
+/** The names xterm.js's theme (and core/settings/terminal-style.ts) gives the 16 colours, in the palette's order. */
+const ANSI_NAMES = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'] as const;
+const ANSI_KEYS = [...ANSI_NAMES, ...ANSI_NAMES.map((n) => `bright${n[0].toUpperCase()}${n.slice(1)}`)];
+
+/**
+ * A theme (hex colours by xterm.js's names; the default one's where it says none) and the 256-colour palette as
+ * `[r, g, b]`: the Terminal tab's ghostty engine draws with the colours xterm.js would.
+ */
+export function themeRgb(theme: Readonly<Record<string, string>> = {}): {
   foreground: [number, number, number];
   background: [number, number, number];
   cursor: [number, number, number];
   palette: [number, number, number][];
 } {
   return {
-    foreground: hexRgb(TERMINAL_THEME.foreground),
-    background: hexRgb(TERMINAL_THEME.background),
-    cursor: hexRgb(TERMINAL_THEME.cursor),
-    palette: Array.from({ length: 256 }, (_, i) => paletteRgb(i)),
+    foreground: hexRgb(theme.foreground ?? TERMINAL_THEME.foreground),
+    background: hexRgb(theme.background ?? TERMINAL_THEME.background),
+    cursor: hexRgb(theme.cursor ?? TERMINAL_THEME.cursor),
+    palette: Array.from({ length: 256 }, (_, i) => {
+      const own = theme[ANSI_KEYS[i] ?? ''];
+      return own ? hexRgb(own) : paletteRgb(i);
+    }),
   };
 }
 

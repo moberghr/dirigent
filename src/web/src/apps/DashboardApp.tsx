@@ -1,27 +1,45 @@
 import type { ReviewNotifyEvent } from '../../../core/api-types.js';
-import { setKeepAfterMerge } from '../api/client.js';
+import { detachSession, setKeepAfterMerge } from '../api/client.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { QuickSwitcher, useQuickSwitcher } from '../components/Dashboard/QuickSwitcher.js';
 import { ShortcutsHelp } from '../components/Dashboard/ShortcutsHelp.js';
+import { LeaderStrip } from '../components/Dashboard/LeaderStrip.js';
 import { UpdateStrip } from '../components/Dashboard/UpdateStrip.js';
 import { StatusLineAsk } from '../components/Dashboard/StatusLineAsk.js';
 import { WhatsNew } from '../components/Dashboard/WhatsNew.js';
 import { useUpdates } from '../hooks/use-updates.js';
+import { useAccounts } from '../hooks/use-accounts.js';
 import { useOutdatedAgents } from '../hooks/use-outdated-agents.js';
 import { useTaskbar } from '../hooks/use-taskbar.js';
+import { showFaviconBadge } from '../state/favicon-badge.js';
 import { AgentsRestartCard } from '../components/Dashboard/AgentsRestartCard.js';
 import { outdatedNames, outdatedText } from '../state/agent-restart-view.js';
 import { desktopWire, useDesktop } from '../hooks/use-desktop.js';
 import { versionMismatch } from '../../../core/updates/updates.js';
 import { useMarkArchiving } from '../api/archive-pending.js';
-import { runSessionKey, SESSION_ACTION_EVENT, sessionActionFor, type SessionActionDetail } from '../state/shortcuts.js';
+import {
+  runSessionKey,
+  SESSION_ACTION_EVENT,
+  SESSION_ACTIONS,
+  type SessionActionDetail,
+  type SessionKeyHandlers,
+} from '../state/shortcuts.js';
+import { useKeyboardDispatcher, useKeyCommand, useKeyCommands } from '../state/keyboard.js';
 import { Toast, useToast } from '../components/Dashboard/Toast.js';
 import { sessionMenuItems } from '../state/session-menu.js';
 import type { SnoozeFor } from '../../../core/rail/snooze.js';
-import { ACTION_WARNINGS, changeRailSections, fetchHostHealth, fetchRailLayout, placeSession, RESTORE_WARNINGS } from '../api/client.js';
+import {
+  ACTION_WARNINGS,
+  changeRailSections,
+  fetchHostHealth,
+  fetchRailLayout,
+  placeSession,
+  RESTORE_WARNINGS,
+  saveRailView,
+} from '../api/client.js';
 import type { HostHealth } from '../../../core/pty/host-health.js';
 import { HostHealthBanner } from '../components/Dashboard/HostHealthBanner.js';
-import { EMPTY_RAIL_LAYOUT, type PlacePatch, type RailLayout, type SectionOp } from '../../../core/rail/rail-layout.js';
+import { EMPTY_RAIL_LAYOUT, type PlacePatch, type RailLayout, type RailViewId, type SectionOp } from '../../../core/rail/rail-layout.js';
 import {
   fetchSessionOrder,
   fetchSessions,
@@ -35,7 +53,8 @@ import {
   snoozeSession,
   unsnoozeSession,
 } from '../api/client.js';
-import { showNotify, showReviewNotify, usePresence } from '../hooks/use-presence.js';
+import { notifyWanted, showNotify, showReviewNotify, usePresence } from '../hooks/use-presence.js';
+import { cueForNotify } from '../state/cue-sound.js';
 import { coalesce } from '../utils/coalesce.js';
 import { compareInbox, needsAttention, prWantsYou, waitsOnYou, wantsYou } from '../../../core/status/attention.js';
 import { InboxTab } from '../components/Dashboard/tabs/InboxTab.js';
@@ -50,12 +69,16 @@ import { fetchSetup } from '../api/panes.js';
 import { needsSetup } from '../state/setup.js';
 import { fetchProjects, fetchPrs, fetchReviews, openInEditor, openInTerminal, type PrInfo } from '../api/panes.js';
 import { reviewsWaiting } from '../state/review-view.js';
-import { isArchived, prsForSession, railGroups, type PrLookup } from '../state/session-display.js';
+import { isArchived, OLDER_GROUP, prsForSession, type PrLookup } from '../state/session-display.js';
+import { groupsForView, readRailView } from '../state/rail-views.js';
 import { useSse } from '../api/events.js';
 import { DashboardLayout } from '../components/Dashboard/DashboardLayout.js';
 import { ActivityIndicator } from '../components/Dashboard/ActivityIndicator.js';
 import { UsageMeter } from '../components/Dashboard/UsageMeter.js';
 import { HelpMenu } from '../components/Dashboard/HelpMenu.js';
+import { Tour } from '../components/Tour/Tour.js';
+import { TourBanner, TourOffer } from '../components/Tour/TourOffer.js';
+import { useGuidedTour } from '../hooks/use-tour.js';
 import { SessionsTab } from '../components/Dashboard/tabs/SessionsTab.js';
 import { StartTab } from '../components/Dashboard/tabs/StartTab.js';
 import { taskSlug } from '../components/Dashboard/tabs/TasksTab.js';
@@ -68,13 +91,16 @@ import { ReviewQueueBar } from '../components/Dashboard/ReviewQueueBar.js';
 import { AssistantPanel } from '../components/Dashboard/AssistantPanel.js';
 import { TerminalDeck } from '../components/Terminal/TerminalDeck.js';
 import { preloadTerminal } from '../components/Terminal/LazyPtyView.js';
-import { nextInQueue, queuePosition, startQueue, type ReviewQueue } from '../state/review-queue.js';
+import { nextInQueue, prevInQueue, queuePosition, startQueue, type ReviewQueue } from '../state/review-queue.js';
+import { cycleWantsYou, waitingTab } from '../state/wants-you.js';
+import { lastSession, noteSessionShown } from '../state/recent-sessions.js';
+import { toggleFocusMode, useFocusMode } from '../state/focus-mode.js';
 import { NewWorktreeModal } from '../components/Sidebar/NewWorktreeModal.js';
 import { DeleteSessionModal } from '../components/Dashboard/DeleteSessionModal.js';
 import { ForkSessionModal } from '../components/Dashboard/ForkSessionModal.js';
 import { AddRepoDialog } from '../components/Dashboard/AddRepoDialog.js';
 import { AccountDialog } from '../components/Dashboard/AccountDialog.js';
-import { accountAction, cancelledText, switchText } from '../state/accounts.js';
+import { accountAction, switchText } from '../state/accounts.js';
 import { AccountsTab } from '../components/Dashboard/tabs/AccountsTab.js';
 import { SettingsTab } from '../components/Dashboard/tabs/SettingsTab.js';
 import { addedRepoText, canAddRepo, withWarnings } from '../state/add-repo.js';
@@ -92,7 +118,8 @@ import {
   type SessionSubTab,
 } from '../state/dashboard-route.js';
 import { readRailFolded, writeRailFolded } from '../state/review-prefs.js';
-import { dashboardDialogOpen, modalOpen as aModalIsOpen } from '../state/modal-open.js';
+import { dashboardDialogOpen } from '../state/modal-open.js';
+import { useAppearanceUpdates } from '../state/appearance.js';
 import { Menu, type MenuItem } from '../ui/index.js';
 
 const TAB_LABEL: Record<DashboardTab, string> = {
@@ -115,7 +142,7 @@ const TAB_LABEL: Record<DashboardTab, string> = {
  * cross-cutting sessions list once (refreshed via SSE), and renders the
  * appropriate tab or session-detail view inside `DashboardLayout`.
  *
- * This is the `work web` direct-load view. `wd`'s `/diff/<hash>` opens
+ * This is the `dirigent web` direct-load view. `wd`'s `/diff/<hash>` opens
  * `ReviewApp` instead (the bare reviewer) — different shell entirely.
  */
 const PR_REFRESH_MS = 120_000;
@@ -130,9 +157,16 @@ function safeLocalStorage(): Storage | null {
   }
 }
 
-/** `dev`: served by the dev server (`work web --dev`) — the top bar says so. */
-export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
-  // A bare URL (`work web` reopened the browser, or a PC restart) resumes
+/**
+ * `dev`: served by the dev server (`dirigent web --dev`) — the top bar says so. `demo`: a demo world; `tour`: one dirigent web
+ * started for the guided tour, and the dashboard to go back to (guided-tour.md).
+ */
+export function DashboardApp({
+  dev = false,
+  demo = false,
+  tour: tourCtx,
+}: { dev?: boolean; demo?: boolean; tour?: { returnTo: string } } = {}) {
+  // A bare URL (`dirigent web` reopened the browser, or a PC restart) resumes
   // on the last route this browser was on; an explicit hash always wins.
   const [route, setRoute] = useState<DashboardRoute>(() => {
     const hash = initialHash(window.location.hash, safeLocalStorage());
@@ -140,9 +174,14 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
     return parseHash(hash);
   });
   useEffect(() => saveLastRoute(route, safeLocalStorage()), [route]);
+  // The app's theme and the terminals' style (Settings → Theme), kept in config.json on this page: read now, in before a
+  // terminal's first replay (so it is fitted once), and again when a setting is saved.
+  useAppearanceUpdates();
   const [sessionRows, setSessions] = useState<SessionSummary[]>([]);
   // Archiving shows from the click (archive-pending.ts), before the server's own flag comes.
   const sessions = useMarkArchiving(sessionRows);
+  // The agent's accounts, read once here and handed down: the header chip and the rail tooltip name a session's account by them.
+  const accounts = useAccounts().data;
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   // Archived sessions come only while something on screen shows them (wantsArchived):
@@ -217,22 +256,13 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
     setAssistantMounted(true);
     setAssistantOpen((o) => !o);
   }, []);
-  useEffect(() => {
-    // Capture phase, so it works from inside a terminal too (xterm would
-    // otherwise take the key).
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        e.stopPropagation();
-        toggleAssistant();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [toggleAssistant]);
+  // The page's one key dispatcher (state/keyboard.ts); every key below and in the components registers with it.
+  useKeyboardDispatcher();
+  // Ask: from anywhere, a field or a dialog included (as Ctrl+K always was).
+  useKeyCommand('ask', () => toggleAssistant(), { inFields: true, overModal: true });
 
   // Ctrl+P: the quick switcher (QuickSwitcher.tsx), from anywhere.
-  const { open: switcherOpen, close: closeSwitcher } = useQuickSwitcher();
+  const { open: switcherOpen, initial: switcherInitial, openCount: switcherCount, close: closeSwitcher } = useQuickSwitcher();
 
   // Session pending delete confirmation (card trash button / detail header).
   const [deleting, setDeleting] = useState<SessionSummary | null>(null);
@@ -248,12 +278,19 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
   // Session being marked as waiting on other work.
   const [blocking, setBlocking] = useState<SessionSummary | null>(null);
   const { toast, show: showToast, hide: hideToast } = useToast();
+  const tour = useGuidedTour({ demo, tour: tourCtx });
+  const beginTour = useCallback(
+    () => void tour.begin().catch((e: Error) => showToast({ text: e.message, kind: 'error' })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- tour.begin is what changes; showToast is stable
+    [tour.begin],
+  );
 
   // What a Restore warned about (a repo not in your config any more…), from whichever button restored it.
   useEffect(() => {
     const onWarnings = (e: Event) => {
-      const warnings = (e as CustomEvent<{ warnings?: string[] }>).detail?.warnings ?? [];
-      if (warnings.length) showToast(withWarnings('Restored', warnings));
+      const detail = (e as CustomEvent<{ warnings?: string[]; what?: string }>).detail;
+      const warnings = detail?.warnings ?? [];
+      if (warnings.length) showToast(withWarnings(detail?.what ?? 'Restored', warnings));
     };
     // Another action's, told after its view went away (Fix it myself opens its session).
     const onAction = (e: Event) => {
@@ -342,6 +379,11 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
       unsnooze: (x: SessionSummary) => void unsnoozeSession(x.id).catch((err: Error) => showToast({ text: err.message, kind: 'error' })),
       snoozeUntil: (x: SessionSummary) => setSnoozingUntil(x),
       blockBy: (x: SessionSummary) => setBlocking(x),
+      detach: (x: SessionSummary) =>
+        void detachSession(x.id).then(
+          () => showToast({ text: `${x.title ?? x.branch} is at the top level: its coordinator can no longer send to it or finish it` }),
+          (err: Error) => showToast({ text: err.message, kind: 'error' }),
+        ),
     }),
     [showToast, openAccount],
   );
@@ -407,7 +449,7 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
   }, []);
   useEffect(loadReviewsCount, [loadReviewsCount]);
   useSse('/events', {
-    // (Re)connected: whatever changed while the stream was down (work web
+    // (Re)connected: whatever changed while the stream was down (dirigent web
     // restarting, the laptop asleep) was never sent — fetch it now.
     // Changes may have been missed while not connected — on a reconnect, and
     // between the first load and this first connect: fetch again (coalesced).
@@ -426,12 +468,16 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
         showReviewNotify(data as ReviewNotifyEvent, reviewShownRef.current, (repo, number) =>
           navigate({ tab: 'reviews', sessionId: null, sessionSubTab: 'term', review: { repo, number, mode: 'overview', at: 0 } }),
         ),
-      notify: (data) =>
-        showNotify(data as NotifyEvent, notifyTarget.current.sessionId, (id, kind) =>
+      notify: (data) => {
+        const ev = data as NotifyEvent;
+        showNotify(ev, notifyTarget.current.sessionId, (id, kind) =>
           // Its terminal, as every way into a session (a finished turn too: where you pick it up); its Review tab
-          // when it is its review that finished.
-          notifyTarget.current.open(id, kind === 'review' ? 'review' : 'term'),
-        ),
+          // when it is its review that finished, its Plan tab when it is a plan that came in for your review.
+          notifyTarget.current.open(id, kind === 'review' ? 'review' : kind === 'plan' ? 'plan' : 'term'),
+        );
+        // The cue's sound, when it is on: on the same news, whether or not this browser may show notifications.
+        if (notifyWanted(ev, notifyTarget.current.sessionId)) cueForNotify(ev);
+      },
     },
   });
 
@@ -542,7 +588,7 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
     void saveSessionOrder(order).catch(() => void fetchSessionOrder().then(setSessionOrder, () => {}));
   }, []);
 
-  // The rail's rows as it shows them, for j/k.
+  // The rail's rows as it shows them, for Alt+J/K.
   const railShownRef = useRef<string[]>([]);
   const onRailShownChange = useCallback((ids: string[]) => {
     railShownRef.current = ids;
@@ -564,6 +610,11 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
       void placeSession(id, patch).then(setRailLayout, (err: Error) => showToast({ text: err.message, kind: 'error' })),
     [showToast],
   );
+  // The view picked in the rail: kept on the server, since the browser's storage is lost with dirigent web's next address.
+  const rememberRailView = useCallback(
+    (view: RailViewId) => void saveRailView(view).then(setRailLayout, (err: Error) => showToast({ text: err.message, kind: 'error' })),
+    [showToast],
+  );
   const changeSections = useCallback(
     (op: SectionOp) =>
       changeRailSections(op).then(setRailLayout, (err: Error) => {
@@ -573,10 +624,10 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
     [showToast],
   );
 
-  // Moving between sessions (rail, j/k, n) opens the next one on its terminal, not on the tab you were on.
+  // Moving to another session (the rail, a notification) opens it on its terminal, not on the tab you were on. Alt+I
+  // opens where the thing that waits is (`waitingTab`, as the Inbox row), Alt+O the tab you left it on.
   const hopTo = useCallback((sessionId: string) => openSession(sessionId, 'term'), [openSession]);
-  // j/k walk the sessions with the keyboard: they keep the tab you are on (comparing diffs stays on the diff).
-  // Landing on a terminal would take the keyboard, and the next j would be typed into that session's Claude.
+  // Alt+J/K walk the sessions with the keyboard: they keep the tab you are on (comparing diffs stays on the diff).
   const walkTo = useCallback(
     (sessionId: string) => openSession(sessionId, route.sessionId ? route.sessionSubTab : 'term'),
     [openSession, route.sessionId, route.sessionSubTab],
@@ -602,6 +653,10 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
   }, [reviewQueue, route.sessionId, sessions, openSession, navigate]);
   const reviewNextRef = useRef(reviewNext);
   reviewNextRef.current = reviewNext;
+  // The sessions that wanted you at the last Alt+I / Alt+Shift+I, in Inbox order (cycleWantsYou).
+  const wantsYouOrder = useRef<string[]>([]);
+  // What Alt+O goes back to: this window's sessions, newest first (recent-sessions.ts).
+  useEffect(() => noteSessionShown(route.sessionId, route.sessionSubTab), [route.sessionId, route.sessionSubTab]);
   notifyTarget.current = { sessionId: route.sessionId, open: openSession };
   const setSubTab = useCallback(
     (sub: SessionSubTab) => {
@@ -639,156 +694,112 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
 
   const modalOpen = dashboardDialogOpen({ newOpen, deleting, forking, addingRepo, switchingAccount, snoozingUntil, blocking });
 
-  // Keyboard shortcuts. `g s/p/j/t` chord for tabs (gmail/github style);
-  // `j/k` walks the rail. Ignore when typing in an input.
-  useEffect(() => {
-    let pendingG = false;
-    let pendingGTimer: ReturnType<typeof setTimeout> | null = null;
-    const inField = () => {
-      const el = document.activeElement;
-      return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || (el as HTMLElement).isContentEditable);
+  // The dashboard's keys (core/settings/keymap.ts → state/keyboard.ts): navigation, Go to, the open session's.
+  // None while one of the dashboard's own dialogs is up (the dispatcher already stops them over any dialog or menu).
+  const navKeys = useMemo(() => {
+    const go = (t: DashboardTab) => () => goTab(t);
+    const walk = (delta: 1 | -1) => () => {
+      // Down/up through the rail, in the order it shows them (the rail reports its rows: headings folded or not,
+      // Older among them); before it has, the same grouping it starts with, in the view it is on (Mine or State:
+      // groupsForView). (Walking all sessions by recency jumped to rows the rail doesn't show.)
+      const byId = new Map(sessions.map((s) => [s.id, s]));
+      const shown = railShownRef.current.map((id) => byId.get(id)).filter((s): s is SessionSummary => !!s);
+      const sorted = shown.length
+        ? shown
+        : groupsForView(readRailView(), sessions, { order: sessionOrder, layout: railLayout, activeId: route.sessionId })
+            .groups.filter((g) => g.key !== OLDER_GROUP) // folded at first
+            .flatMap((g) => g.sessions);
+      if (sorted.length === 0) return false;
+      const currentIdx = route.sessionId ? sorted.findIndex((s) => s.id === route.sessionId) : -1;
+      const next = sorted[Math.max(0, Math.min(sorted.length - 1, currentIdx + delta))];
+      if (!next) return false;
+      walkTo(next.id);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (inField()) return;
-      // Any dialog on screen (Ship, confirm-merge, new worktree, delete…)
-      // owns the keyboard: navigating out from under it swapped the Ship
-      // panel to another session mid-confirmation.
-      if (aModalIsOpen()) return;
-      // A modal is up — don't navigate out from under it.
-      if (modalOpen) return;
-      if (pendingG) {
-        pendingG = false;
-        if (pendingGTimer) clearTimeout(pendingGTimer);
-        const map: Record<string, DashboardTab> = {
-          i: 'inbox',
-          d: 'today',
-          s: 'sessions',
-          w: 'start',
-          r: 'repos',
-          a: 'accounts',
-          ',': 'settings',
-          c: 'cleanup',
-          j: 'issues',
-          h: 'time',
-          v: 'reviews',
-          // The old chord for the PRs page: they're on Start.
-          p: 'start',
-        };
-        if (e.key === 't') {
-          e.preventDefault();
-          setTasksOpen((o) => !o);
-          return;
-        }
-        if (map[e.key]) {
-          e.preventDefault();
-          goTab(map[e.key]);
-          return;
-        }
+    // The next (previous) session that wants you, in Inbox order, round and round (cycleWantsYou), opened where what
+    // waits is, as its Inbox row opens it (waitingTab); in the review queue, the next (previous) in the queue.
+    const wantsYouStep = (dir: 1 | -1) => () => {
+      if (reviewQueue && queuePosition(reviewQueue, route.sessionId) !== null) {
+        if (dir === 1) return void reviewNextRef.current();
+        const prev = prevInQueue(reviewQueue, route.sessionId, sessions);
+        if (!prev) return false;
+        return void openSession(prev, 'diff', { lastTurn: true });
       }
-      if (e.key === '?') {
-        e.preventDefault();
-        setHelpOpen((o) => !o);
-        return;
-      }
-      if (e.key === 'c') {
-        e.preventDefault();
-        openNew(null);
-        return;
-      }
-      if (e.key === 'g') {
-        pendingG = true;
-        pendingGTimer = setTimeout(() => {
-          pendingG = false;
-        }, 750);
-        return;
-      }
-      // n — jump to the next session that wants you, in inbox order,
-      // cycling past the one you're on. Opens it where you'd act on it.
-      if (e.key === 'n') {
-        // In the review queue, n is "next in the queue".
-        if (reviewQueue && queuePosition(reviewQueue, route.sessionId) !== null) {
-          e.preventDefault();
-          reviewNextRef.current();
-          return;
-        }
-        const queue = sessions.filter((s) => !isArchived(s) && wantsYou(s)).sort(compareInbox);
-        const next = queue.find((s) => s.id !== route.sessionId) ?? queue[0];
-        if (next) {
-          e.preventDefault();
-          hopTo(next.id); // its terminal, as every move to another session but j/k
-        }
-        return;
-      }
-      // j / k — move down/up through the rail, in the order it shows them
-      // (the rail reports its rows: older ones unfolded, headings folded, a
-      // search); before it has, the same grouping it starts with. (Walking
-      // all sessions by recency jumped to rows the rail doesn't show.)
-      if (e.key === 'j' || e.key === 'k') {
-        const byId = new Map(sessions.map((s) => [s.id, s]));
-        const shown = railShownRef.current.map((id) => byId.get(id)).filter((s): s is SessionSummary => !!s);
-        const sorted = shown.length
-          ? shown
-          : railGroups(sessions, { order: sessionOrder, layout: railLayout, activeId: route.sessionId }).groups.flatMap((g) => g.sessions);
-        if (sorted.length === 0) return;
-        const currentIdx = route.sessionId ? sorted.findIndex((s) => s.id === route.sessionId) : -1;
-        const delta = e.key === 'j' ? 1 : -1;
-        const nextIdx = Math.max(0, Math.min(sorted.length - 1, currentIdx + delta));
-        const next = sorted[nextIdx];
-        if (next) {
-          e.preventDefault();
-          walkTo(next.id);
-        }
-        return;
-      }
-      // The open session's keys (state/shortcuts.ts): what the header's buttons and its row's menu do.
-      const s = route.sessionId ? sessions.find((x) => x.id === route.sessionId) : undefined;
-      const action = s ? sessionActionFor(e) : null;
-      if (!s || !action) return;
-      e.preventDefault();
+      const queue = sessions.filter((s) => !isArchived(s) && wantsYou(s)).sort(compareInbox);
+      const ids = queue.map((s) => s.id);
+      const id = cycleWantsYou(ids, route.sessionId, dir, wantsYouOrder.current);
+      wantsYouOrder.current = ids;
+      const next = queue.find((s) => s.id === id);
+      if (!next) return false;
+      const { sub, lastTurn } = waitingTab(next);
+      openSession(next.id, sub, { lastTurn });
+    };
+    const handlers: Record<string, () => boolean | void> = {
+      'help.shortcuts': () => setHelpOpen((o) => !o),
+      'nav.new-worktree': () => openNew(null),
+      'nav.next': walk(1),
+      'nav.prev': walk(-1),
+      'nav.next-wants-you': wantsYouStep(1),
+      'nav.prev-wants-you': wantsYouStep(-1),
+      // Back to the session you were on before this one, on the tab you left it on; again, and you're back.
+      'nav.last-session': () => {
+        const live = new Set(sessions.filter((s) => !isArchived(s)).map((s) => s.id));
+        const back = lastSession(route.sessionId, (id) => live.has(id));
+        // Nothing to go back to: the key is still ours (Alt+O in a terminal is ESC O, which starts a function key).
+        if (back) openSession(back.id, back.sub);
+      },
+      'go.inbox': go('inbox'),
+      'go.sessions': go('sessions'),
+      'go.today': go('today'),
+      'go.start': go('start'),
+      'go.issues': go('issues'),
+      'go.time': go('time'),
+      'go.reviews': go('reviews'),
+      'go.repos': go('repos'),
+      'go.accounts': go('accounts'),
+      'go.settings': go('settings'),
+      'go.cleanup': go('cleanup'),
+      'tasks.toggle': () => setTasksOpen((o) => !o),
+    };
+    // The open session's actions (state/shortcuts.ts): what the header's buttons and its row's menu do.
+    const s = route.sessionId ? sessions.find((x) => x.id === route.sessionId) : undefined;
+    if (s) {
       const near = () => {
         const r = document.querySelector('.wd-session-more')?.getBoundingClientRect();
         return r ? { x: r.right, y: r.bottom + 4 } : { x: window.innerWidth - 16, y: 64 };
       };
-      runSessionKey(
-        action,
-        { archived: isArchived(s) },
-        {
-          tab: setSubTab,
-          setArchived: (archived) => menuActions.setArchived(s, archived),
-          toggleKeep: () => menuActions.setKeep(s, !s.keepAfterMerge),
-          snoozeMenu: () => {
-            const items = sessionMenu(s).filter((i) => /^(Snooze|Unsnooze)/.test(i.label));
-            setKeyMenu({ items: items.map((i) => ({ ...i, separated: false })), ...near() });
-          },
-          blockBy: () => menuActions.blockBy(s),
-          openEditor: () => menuActions.openEditor(s),
-          copyBranch: () => menuActions.copyBranch(s),
-          fork: () => menuActions.fork(s),
-          addRepo: () => menuActions.addRepo(s),
-          account: () => openAccount(s),
-          remove: () => menuActions.remove(s),
-          header: (a) =>
-            window.dispatchEvent(new CustomEvent<SessionActionDetail>(SESSION_ACTION_EVENT, { detail: { id: s.id, action: a } })),
+      const sessionHandlers: SessionKeyHandlers = {
+        tab: setSubTab,
+        setArchived: (archived) => menuActions.setArchived(s, archived),
+        toggleKeep: () => menuActions.setKeep(s, !s.keepAfterMerge),
+        snoozeMenu: () => {
+          const items = sessionMenu(s).filter((i) => /^(Snooze|Unsnooze)/.test(i.label));
+          setKeyMenu({ items: items.map((i) => ({ ...i, separated: false })), ...near() });
         },
-      );
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      if (pendingGTimer) clearTimeout(pendingGTimer);
-    };
+        blockBy: () => menuActions.blockBy(s),
+        openEditor: () => menuActions.openEditor(s),
+        copyBranch: () => menuActions.copyBranch(s),
+        fork: () => menuActions.fork(s),
+        addRepo: () => menuActions.addRepo(s),
+        account: () => openAccount(s),
+        remove: () => menuActions.remove(s),
+        header: (a) =>
+          window.dispatchEvent(new CustomEvent<SessionActionDetail>(SESSION_ACTION_EVENT, { detail: { id: s.id, action: a } })),
+      };
+      // Its tabs' keys are SessionDetail's: it knows which tabs show.
+      for (const action of SESSION_ACTIONS.filter((a) => !a.startsWith('tab-')))
+        handlers[`session.${action}`] = () => runSessionKey(action, { archived: isArchived(s) }, sessionHandlers);
+    }
+    // Only a session page takes focus mode (its header's corner button and ⋯ do the same).
+    if (route.sessionId) handlers['session.focus'] = toggleFocusMode;
+    return handlers;
   }, [
     goTab,
-    showToast,
     openSession,
-    hopTo,
     walkTo,
     route.sessionId,
     sessions,
     sessionOrder,
     railLayout,
-    modalOpen,
     reviewQueue,
     openNew,
     setSubTab,
@@ -796,11 +807,16 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
     sessionMenu,
     openAccount,
   ]);
+  useKeyCommands(navKeys, { enabled: !modalOpen });
 
   // Archived sessions while they're wanted (see wantArchived): the switcher lists
   // them last; a session page for one that isn't live needs its row. A change in
   // what's wanted fetches the list again at once.
   useEffect(() => wantArchived('switcher', switcherOpen), [switcherOpen, wantArchived]);
+  // The palette's commands: the open session's only with one open, an archived one's only what it still does.
+  const switcherSession = route.sessionId ? sessions.find((x) => x.id === route.sessionId) : undefined;
+  const switcherArchived = switcherSession ? isArchived(switcherSession) : null;
+  const switcherCurrent = useMemo(() => (switcherArchived === null ? null : { archived: switcherArchived }), [switcherArchived]);
   const routedOff = !!route.sessionId && !sessions.some((s) => s.id === route.sessionId && !isArchived(s));
   useEffect(() => wantArchived('session-page', routedOff), [routedOff, wantArchived]);
   const firstWant = useRef(true);
@@ -814,6 +830,8 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
 
   // Current session (if route points at one).
   const activeSession = route.sessionId ? (sessions.find((s) => s.id === route.sessionId) ?? null) : null;
+  // Focus mode: a session page alone, no top bar or rail (focus-mode.ts); every other page ignores it.
+  const focusOn = useFocusMode() && !!route.sessionId;
 
   // Tell the assistant what is on screen while it is open (its prompt hook
   // adds this to every message), whenever the view changes.
@@ -852,10 +870,11 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- seenKey carries the stage's key: once per stage, not per row refresh
   }, [seenKey, looking]);
 
-  // Unread count in the browser tab, so a pinned tab shows it at a glance.
+  // Unread count in the browser tab, so a pinned tab shows it at a glance: in its title, and on its icon in the cue.
   const inboxCount = useMemo(() => sessions.filter((s) => !isArchived(s) && wantsYou(s)).length, [sessions]);
   useEffect(() => {
-    document.title = inboxCount > 0 ? `(${inboxCount}) work` : 'work';
+    document.title = inboxCount > 0 ? `(${inboxCount}) Dirigent` : 'Dirigent';
+    showFaviconBadge(inboxCount);
   }, [inboxCount]);
   // In the desktop app, the same count on its taskbar / Dock icon, and a flash when a session newly waits on you.
   // Sorted: the set, not the rail's order, says whether it changed.
@@ -871,7 +890,8 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
   const needingYou = useMemo(() => new Set(needingYouKey ? needingYouKey.split(',') : []), [needingYouKey]);
   // Which sessions still run the old Claude Code, by name (the card and the version menu list them).
   const agentNames = useMemo(() => outdatedNames(outdatedAgents.agents, sessions), [outdatedAgents.agents, sessions]);
-  const taskbar = useTaskbar(inboxCount, needingYou, { ready: sessionsLoaded });
+  // A demo world's Inbox is not yours: the app's taskbar badge keeps your real count.
+  const taskbar = useTaskbar(inboxCount, needingYou, { ready: sessionsLoaded, ...(demo ? { inApp: false } : {}) });
 
   // -- Render --------------------------------------------------------------
   let body: React.ReactNode;
@@ -885,6 +905,7 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
           <ReviewQueueBar position={position} total={reviewQueue.ids.length} onNext={reviewNext} onStop={() => setReviewQueue(null)} />
         )}
         <SessionDetail
+          accounts={accounts}
           startOnLastTurn={lastTurnFor === activeSession.id}
           onTermSlot={setTermSlot}
           onOpenSession={(id) => openSession(id)}
@@ -895,6 +916,7 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
           onAddRepo={() => menuActions.addRepo(activeSession)}
           onAccount={menuActions.account ? () => menuActions.account!(activeSession) : undefined}
           onKeep={(keep) => menuActions.setKeep(activeSession, keep)}
+          onDetach={() => menuActions.detach(activeSession)}
           prs={prsFor(activeSession)}
           onShipped={backFromSession}
         />
@@ -1020,7 +1042,7 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
         body = <SettingsTab />;
         break;
       case 'welcome':
-        body = <WelcomeTab onNewWorktree={() => openNew(null)} onDone={() => goTab('start')} />;
+        body = <WelcomeTab onNewWorktree={() => openNew(null)} onDone={() => goTab('start')} onTour={beginTour} />;
         break;
     }
   }
@@ -1031,7 +1053,9 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
         dev={dev}
         route={route}
         railFolded={route.tab === 'reviews' && !route.sessionId && reviewsRailFolded}
+        focus={focusOn}
         sessions={sessions}
+        accounts={accounts}
         onSelectTab={goTab}
         onSelectSession={hopTo}
         sessionOrder={sessionOrder}
@@ -1040,9 +1064,10 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
         railLayout={railLayout}
         onPlaceSession={placeInRail}
         onRailSections={changeSections}
+        onRailView={rememberRailView}
         onRailShownChange={onRailShownChange}
         onHome={goHome}
-        onNewWorktree={() => openNew(null)}
+        onNewWorktree={(project) => openNew(project ? { target: project } : null)}
         inboxCount={inboxCount}
         reviewsCount={reviewsCount}
         prsFor={prsFor}
@@ -1057,6 +1082,7 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
             note={desk ? desk.note : upd.note}
             onWhatsNew={() => setWhatsNew({ focus: null })}
             onShortcuts={() => setHelpOpen(true)}
+            onTour={beginTour}
             onAccounts={() => goTab('accounts')}
             onSettings={() => goTab('settings')}
             onRestart={() => void restartToUpdate()}
@@ -1067,7 +1093,7 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
             agentNames={agentNames}
             onOpenSession={(id) => openSession(id)}
             taskbarFlash={taskbar.inApp ? { on: taskbar.flashOn, set: taskbar.setFlashOn } : undefined}
-            // In the app: its own version against the work web this window shows (the server's own `running`).
+            // In the app: its own version against the dirigent web this window shows (the server's own `running`).
             mismatch={desk ? versionMismatch(desk.update.appVersion, upd.updates?.running) : null}
           />
         }
@@ -1111,15 +1137,35 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
       )}
       <HostHealthBanner health={hostHealth} />
       <Toast toast={toast} onClose={hideToast} />
-      {switcherOpen && <QuickSwitcher sessions={sessions} onOpen={(id) => openSession(id)} onClose={closeSwitcher} layout={railLayout} />}
-      {helpOpen && <ShortcutsHelp onClose={() => setHelpOpen(false)} />}
+      {switcherOpen && (
+        <QuickSwitcher
+          key={switcherCount}
+          sessions={sessions}
+          onOpen={(id) => openSession(id)}
+          onClose={closeSwitcher}
+          layout={railLayout}
+          initial={switcherInitial}
+          current={switcherCurrent}
+          back={lastSession(route.sessionId, (id) => sessions.some((s) => s.id === id && !isArchived(s)))?.id ?? null}
+        />
+      )}
+      {helpOpen && (
+        <ShortcutsHelp
+          onClose={() => setHelpOpen(false)}
+          onTour={() => {
+            setHelpOpen(false);
+            beginTour();
+          }}
+        />
+      )}
+      <LeaderStrip />
       <UpdateStrip
         updates={updates}
         onRestart={restartToUpdate}
         restarting={desk ? desk.update?.state === 'installing' : upd.restarting}
         onWhatsNew={() => setWhatsNew({ focus: updates?.available?.version ?? null })}
       />
-      {/* One card at a time in that corner: work's own update first. */}
+      {/* One card at a time in that corner: Dirigent's own update first. */}
       {!updates?.available && (
         <AgentsRestartCard
           names={agentNames}
@@ -1130,8 +1176,13 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
           note={outdatedAgents.note}
         />
       )}
-      {/* Asked once, when that corner is free. */}
-      {!updates?.available && !outdatedText(outdatedAgents.agents) && !outdatedAgents.note && <StatusLineAsk />}
+      {/* Asked once, when that corner is free: the tour first, then the status line. */}
+      {!updates?.available &&
+        !outdatedText(outdatedAgents.agents) &&
+        !outdatedAgents.note &&
+        (tour.offer ? <TourOffer onTake={tour.begin} onLater={tour.later} /> : <StatusLineAsk />)}
+      {tour.touring && <Tour stops={tour.stops} onEnd={tour.end} />}
+      {tour.returnTo && <TourBanner touring={tour.touring} onLeave={tour.end} />}
       {whatsNew && <WhatsNew focus={whatsNew.focus} onClose={closeWhatsNew} />}
       {keyMenu && <Menu x={keyMenu.x} y={keyMenu.y} anchor="right" items={keyMenu.items} onClose={() => setKeyMenu(null)} />}
       {blocking && (
@@ -1195,12 +1246,7 @@ export function DashboardApp({ dev = false }: { dev?: boolean } = {}) {
           onSwitched={(to, w) => {
             setSwitchingAccount(null);
             refetch.trigger();
-            showToast({ text: switchText(w.outcome, to) });
-          }}
-          onCancelled={(to) => {
-            setSwitchingAccount(null);
-            refetch.trigger();
-            showToast({ text: cancelledText(to) });
+            showToast({ text: switchText(w.outcome, to, w.interrupted, w.continued, w.stoppedOn) });
           }}
           onAddAccount={() => {
             setSwitchingAccount(null);

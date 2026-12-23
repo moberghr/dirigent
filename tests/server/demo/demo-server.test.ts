@@ -17,7 +17,7 @@ type DiffWire = {
 type Comments = { comments: Comment[] };
 
 /**
- * The demo server behaves like work web over HTTP/WS — with no repos,
+ * The demo server behaves like dirigent web over HTTP/WS — with no repos,
  * processes or ~/.work behind it. A controllable clock drives the scripted
  * timeline and simulated turns.
  */
@@ -56,9 +56,18 @@ const byBranch = async (b: string) => (await sessions()).find((s) => s.branch ==
 
 describe('demo server: Claude accounts', () => {
   it('lists made-up accounts (one nobody logged in to), and a switch just records it on the session (and says so on the wire)', async () => {
-    const w = await get<{ accounts: Array<{ name: string; loggedIn: boolean | null }>; default: string }>('/api/accounts');
+    const w = await get<{
+      accounts: Array<{ name: string; loggedIn: boolean | null; identity?: { email?: string; organization?: string } }>;
+      default: string;
+    }>('/api/accounts');
     expect(w.accounts.map((a) => a.name)).toEqual(['default', 'work', 'spare']);
     expect(w.accounts.find((a) => a.name === 'spare')?.loggedIn).toBe(false);
+    // Each logged-in account says who it is; the one nobody logged in to doesn't.
+    expect(w.accounts.map((a) => a.identity)).toEqual([
+      { email: 'you@example.com', organization: 'Personal' },
+      { email: 'you@acme.example', organization: 'Acme' },
+      undefined,
+    ]);
     expect(w.default).toBe('default');
     const s = (await sessions()).find((x) => !x.archivedAt)!;
     expect(s.account).toBeUndefined(); // the default account is not said
@@ -97,6 +106,11 @@ describe('demo server: Claude accounts', () => {
     expect((await send('DELETE', '/api/accounts/team/login')).status).toBe(200);
     w = await get<W>('/api/accounts');
     expect(w.accounts.find((a) => a.name === 'team')?.loggedIn).toBe(true);
+    // …as the demo's one made-up login: the default account's too.
+    expect((w.accounts.find((a) => a.name === 'team') as { identity?: unknown }).identity).toEqual({
+      email: 'you@example.com',
+      organization: 'Personal',
+    });
 
     expect((await send('POST', '/api/accounts/team/default')).status).toBe(200);
     expect((await get<W>('/api/accounts')).default).toBe('team');
@@ -169,7 +183,7 @@ describe('demo server', () => {
     });
   });
 
-  it('drives a session like work web: send queues a published note, start / stop / screen answer in the same shapes', async () => {
+  it('drives a session like dirigent web: send queues a published note, start / stop / screen answer in the same shapes', async () => {
     const s = await byBranch('fix/login-redirect');
     const sent = await send('POST', `/api/sessions/${s.id}/send`, { text: 'Run the tests' });
     expect(await sent.json()).toMatchObject({ how: 'typed', sentAt: new Date(clock).toISOString() });
@@ -680,5 +694,18 @@ describe('demo server: keep after its PR merges', () => {
     expect((await sessions()).find((x) => x.id === first.id)).not.toHaveProperty('keepAfterMerge');
     expect((await keep('nope', true)).status).toBe(404);
     expect((await keep(first.id, 'yes')).status).toBe(400);
+  });
+});
+
+describe('demo server: the pane beside the terminal', () => {
+  it('opens on its made-up Diff, Code and Review; shows no file; closes', async () => {
+    const id = (await sessions())[0]!.id;
+    expect(await get(`/api/sessions/${id}/show`)).toEqual({ shown: null, pane: null });
+    const opened = (await (await send('POST', `/api/sessions/${id}/show`, { view: 'review' })).json()) as { pane: { tab: string } };
+    expect(opened.pane.tab).toBe('review');
+    expect(((await get(`/api/sessions/${id}/show`)) as { pane: { tab: string } }).pane.tab).toBe('review');
+    expect((await send('POST', `/api/sessions/${id}/show`, { file: '/x/a.md' })).status).toBe(404);
+    expect(await (await send('POST', `/api/sessions/${id}/show`, { close: true })).json()).toEqual({ shown: null, pane: null });
+    expect((await send('POST', `/api/sessions/nope/show`, { view: 'diff' })).status).toBe(404);
   });
 });

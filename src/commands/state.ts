@@ -4,12 +4,12 @@ import type { CommandModule } from 'yargs';
 import { exportLegacyState, stateSummary } from '../core/platform/db-export.js';
 
 /**
- * `work state` — look inside ~/.work/state.db, or export it as the old JSON
+ * `dirigent state` — look inside ~/.work/state.db, or export it as the old JSON
  * files (`--export <dir>`) for a downgrade or for reading by hand.
  */
 export const stateCommand: CommandModule = {
   command: 'state',
-  describe: 'Show what ~/.work/state.db holds, or export it as JSON files',
+  describe: "Show what Dirigent's state.db holds, or export it as JSON files",
   builder: (y) =>
     y.option('export', {
       type: 'string',
@@ -21,7 +21,8 @@ export const stateCommand: CommandModule = {
       const out = path.resolve(dir);
       const files = exportLegacyState(out);
       console.log(chalk.green(`Exported ${files.length} file(s) to ${out}`));
-      console.log(chalk.gray('To run an older work on them: stop work web and the PTY host, then copy them into ~/.work.'));
+      // `~/.work` whatever this computer's folder is: it is the only one an older work reads.
+      console.log(chalk.gray('To run an older work on them: stop dirigent web and the PTY host, then copy them into ~/.work.'));
       return;
     }
     const s = stateSummary();

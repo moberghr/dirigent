@@ -1,16 +1,44 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { cornerBadge, LatencyMeter, type LatencyReading } from '../../state/keystroke-latency.js';
 import { observeLongFrames, TerminalPerfLog } from '../../state/terminal-perf.js';
 import { openTerminalSocket, type TerminalSocket } from '../../api/terminal-socket.js';
-import { sendTerminalPerf } from '../../api/client.js';
+import { sendTerminalPerf, showSessionPath } from '../../api/client.js';
+import { useSse } from '../../api/events.js';
 import { onTerminalReconnect } from '../../state/terminal-reconnect.js';
-import { startFailure, startRetryDelay } from '../../state/terminal-start.js';
+import { onDictationRequest } from '../../state/dictation-request.js';
+import { dropDraft, keepDraft, takeDraft } from '../../state/dictation-drafts.js';
+import { dictationInput, isDictationShortcut } from '../../state/dictation.js';
+import { webSpeechEngine, type DictationEngine } from '../../state/dictation-engine.js';
+import { modalOpen } from '../../state/modal-open.js';
+import { DictationBox } from './DictationBox.js';
+import { isSettingUpFailure, startFailure, startRetryDelay } from '../../state/terminal-start.js';
 import { ask } from '../../state/ask.js';
+import { reportPageError } from '../../state/page-errors.js';
+import { fetchSetupState, openTerminalPath, resolveTerminalPaths, type TerminalPathHow } from '../../api/panes.js';
+import {
+  bareName,
+  CODE_SEARCH_EVENT,
+  createPathCache,
+  openFailure,
+  pathMenuItems,
+  platformOf,
+  pathAction,
+  type CodeSearchDetail,
+  type PathMenuId,
+  type PickedLink,
+} from '../../state/terminal-links.js';
+import { Menu, type MenuItem } from '../../ui/index.js';
+import { Toast, useToast, type ToastMessage } from '../Dashboard/Toast.js';
+import { dictationMarkerOn, useTerminalStyle } from '../../state/appearance.js';
+import type { TerminalStyle } from '../../../../core/settings/terminal-style.js';
 import { AckCounter, ackFrame, utf16Length } from '../../../../core/pty/flow-control.js';
 import { isWindowsPty, validGrid, type Grid } from '../../../../core/pty/terminal-size.js';
 import { StreamPosition, type ResumePoint } from '../../../../core/pty/resume.js';
 import { replyParts } from '../../../../core/pty/terminal-replies.js';
 import { FitScheduler } from '../../state/fit-scheduler.js';
+import { TypingQuiet } from '../../state/typing-quiet.js';
+import { OutputPace } from '../../state/output-pace.js';
 import { createXtermEngine } from './engine/xterm-engine.js';
 import {
   engineChoice,
@@ -25,7 +53,7 @@ export { openLink } from './engine/terminal-engine.js';
 
 interface Props {
   sessionId: string;
-  /** For the `work tree … --host` hint when its Claude runs elsewhere. */
+  /** For the `dirigent tree … --host` hint when its Claude runs elsewhere. */
   target?: string;
   branch?: string;
   /** False while kept alive but not shown (the terminal deck): it stays
@@ -33,6 +61,51 @@ interface Props {
    *  every client, your real terminal included. Refits and takes focus when
    *  shown again. Default true. */
   active?: boolean;
+  /** A session's terminal: the dictation box (the Terminal tab's Dictate, ⌘' / Ctrl+'). Not a login's or the assistant's. */
+  dictation?: boolean;
+  /** It runs the session's agent, not a plain shell: dictated text is marked for it (dictation.ts `DICTATED_MARKER`,
+   *  setting `dictation.marker`). A shell would take the marker as a command. */
+  agent?: boolean;
+  /** What runs in it has ended — its exit, or a start refused for good (`final`): a login panel says so (LoginTerminalPanel). */
+  onEnded?: () => void;
+}
+
+/** After a Send's text, its Enter waits this long: a write of its own, after the paste has landed. */
+const SUBMIT_DELAY_MS = 60;
+
+type Say = (t: ToastMessage) => void;
+
+/** Open a path the terminal shows (or a `file://` hyperlink's target); the server resolves it again. A failure: a toast. */
+function openPath(sessionId: string, raw: string, how: TerminalPathHow, say: Say): void {
+  openTerminalPath(sessionId, raw, how).catch((err: Error) => say({ kind: 'error', text: openFailure(raw, err.message) }));
+}
+
+/** A plain click on a path link ('click'), or a pick from its right-click menu. */
+function runPathAction(sessionId: string, picked: PathMenuId | 'click', link: PickedLink, say: Say): void {
+  const { raw, result } = link;
+  const id = pathAction(picked, result);
+  if (id === 'search') {
+    // A bare name several files have: SessionDetail opens the code search with it typed in.
+    window.dispatchEvent(new CustomEvent<CodeSearchDetail>(CODE_SEARCH_EVENT, { detail: { sessionId, query: bareName(raw) } }));
+  } else if (id === 'copy') {
+    const path = result.path ?? bareName(raw);
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(path))
+      .then(
+        () => say({ text: `Copied ${path}` }),
+        () => say({ kind: 'error', text: 'Couldn’t copy the path.' }),
+      );
+  } else if (id === 'show') {
+    // Markdown, HTML (an artifact), an image: beside the terminal. One the session can't show (a file elsewhere on the
+    // disk) opens as before on a click; asked for from the menu, it says why not.
+    const file = result.path ?? raw;
+    showSessionPath(sessionId, file).catch((err: Error) => {
+      if (picked === 'click') openPath(sessionId, raw, 'default', say);
+      else say({ kind: 'error', text: err.message });
+    });
+  } else {
+    openPath(sessionId, raw, id === 'editor' || id === 'reveal' ? id : 'default', say);
+  }
 }
 
 /** The server said the session's Claude runs in another terminal. */
@@ -57,7 +130,7 @@ export const WRITE_PIECE = 64 * 1024;
 
 /**
  * A connection that dropped is reconnected in place this long after the drop, then after each try that fails (a
- * Wi-Fi blip or a laptop waking is back at once or within seconds; work web restarting takes a few). After the last,
+ * Wi-Fi blip or a laptop waking is back at once or within seconds; dirigent web restarting takes a few). After the last,
  * the connection's end is said, and Enter starts over with a new terminal.
  */
 export const RECONNECT_DELAYS_MS = [0, 1000, 2000, 4000];
@@ -82,13 +155,87 @@ const ago = (ms: number | null) => {
  * Lifecycle: mounts the terminal engine (xterm.js, or libghostty-vt when picked: engine/terminal-engine.ts), opens
  * WS, attaches keyboard input. On unmount: closes WS and disposes the engine. The server-side PTY survives.
  */
-export function PtyView({ sessionId, target, branch, active = true }: Props) {
+export function PtyView({ sessionId, target, branch, active = true, dictation = false, agent = false, onEnded }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
+  // Read through a ref: a new callback never reconnects the terminal.
+  const endedRef = useRef(onEnded);
+  endedRef.current = onEnded;
   const activeRef = useRef(active);
   activeRef.current = active;
+  // Settings → Theme: the terminal is built with it (read through the ref, so a change never reconnects) and an
+  // open one takes a change through `restyle`.
+  const style = useTerminalStyle();
+  const styleRef = useRef(style);
+  styleRef.current = style;
   // Set by the connect effect: refit + resize-if-changed, and focus; hidden, its WebGL context goes after a while.
   const shown = useRef<(() => void) | null>(null);
   const hidden = useRef<(() => void) | null>(null);
+  // Set by the connect effect: the open terminal takes a new style, then refits.
+  const restyle = useRef<((s: TerminalStyle) => void) | null>(null);
+  // Set by the connect effect: the dictation box's text typed in as a paste is (`submit`: then Enter), and focus back.
+  // Returns why it couldn't (the session has exited), or null once typed.
+  const typeText = useRef<((text: string, submit: boolean, spoken: boolean) => string | null) | null>(null);
+  // Read when the box types (the connect effect doesn't run again for it).
+  const agentRef = useRef(agent);
+  agentRef.current = agent;
+  const focusTerm = useRef<(() => void) | null>(null);
+  // The dictation box: open while set (a new number is a new box), and the shortcut pressed while it is open.
+  const [dictating, setDictating] = useState<number | null>(null);
+  const dictatingRef = useRef(dictating);
+  dictatingRef.current = dictating;
+  const [dictToggle, setDictToggle] = useState(0);
+  // The box it opens: with this text, listening at once (a new one) or not (one kept while another session showed).
+  const [dictOpen, setDictOpen] = useState({ text: '', spoken: false, listen: true });
+  // The open box's text, as it changes (kept when another session is shown: dictation-drafts.ts).
+  const boxText = useRef('');
+  const boxSpoken = useRef(false);
+  const engine = useRef<DictationEngine | null>(null);
+  const openDictation = useRef(() => {});
+  openDictation.current = () => {
+    if (dictating !== null) setDictToggle((t) => t + 1);
+    else {
+      engine.current ??= webSpeechEngine();
+      boxText.current = '';
+      boxSpoken.current = false;
+      setDictOpen({ text: '', spoken: false, listen: true });
+      setDictating(Date.now());
+    }
+  };
+  useEffect(() => (dictation ? onDictationRequest(sessionId, () => openDictation.current()) : undefined), [dictation, sessionId]);
+  // ⌘' (a Mac) / Ctrl+' (elsewhere), from anywhere while this terminal is the one shown — in it too: caught before
+  // xterm sees the key. Not while a dialog or menu is up.
+  useEffect(() => {
+    if (!dictation || !active) return;
+    const mac = platformOf(navigator.userAgent) === 'mac';
+    const onKey = (e: KeyboardEvent) => {
+      if (!isDictationShortcut(e, mac) || modalOpen()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openDictation.current();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [dictation, active]);
+  // Another session's terminal shown instead: this one's box is closed (its microphone with it), its text kept; shown
+  // again, the box is back with that text and the mic off.
+  useEffect(() => {
+    if (!dictation) return;
+    if (!active) {
+      if (dictatingRef.current !== null) {
+        if (boxText.current.trim()) keepDraft(sessionId, { text: boxText.current, spoken: boxSpoken.current });
+        setDictating(null);
+      }
+      return;
+    }
+    const kept = takeDraft(sessionId);
+    if (kept !== null && dictatingRef.current === null) {
+      engine.current ??= webSpeechEngine();
+      boxText.current = kept.text;
+      boxSpoken.current = kept.spoken;
+      setDictOpen({ text: kept.text, spoken: kept.spoken, listen: false });
+      setDictating(Date.now());
+    }
+  }, [active, dictation, sessionId]);
   useEffect(() => {
     if (active) shown.current?.();
     else hidden.current?.();
@@ -103,6 +250,56 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
   const [failed, setFailed] = useState<{ reason: string; retryAt: number | null } | null>(null);
   // How many tries again in a row; back to 0 once a screen arrives.
   const retries = useRef(0);
+  // While the failure is the setting-up refusal, the end of the setup run starts it (its events say so, and a poll every 5 s
+  // backs them up: an event missed across an SSE reconnect must not leave the tab waiting).
+  const settingUp = !!failed && isSettingUpFailure(failed.reason);
+  // One check at a time: events and the poll can pile up when the run ends, and each answer that bumps the generation
+  // would tear down the terminal the first one just reconnected. An answer is dropped when the session or the waiting
+  // attempt (the failure it was asked under) changed meanwhile, or the view is gone.
+  const settleChecking = useRef(false);
+  const settleLive = useRef({ sessionId, failed });
+  settleLive.current = { sessionId, failed };
+  const settleMounted = useRef(true);
+  useEffect(() => {
+    settleMounted.current = true;
+    return () => {
+      settleMounted.current = false;
+    };
+  }, []);
+  const settleSetUp = (): void => {
+    if (settleChecking.current) return;
+    settleChecking.current = true;
+    const askedFor = settleLive.current;
+    fetchSetupState(askedFor.sessionId).then(
+      (st) => {
+        settleChecking.current = false;
+        const now = settleLive.current;
+        if (!settleMounted.current || now.sessionId !== askedFor.sessionId || now.failed !== askedFor.failed) return;
+        if (st.run?.state === 'running') return;
+        retries.current = 0;
+        setFailed(null);
+        setGeneration((g) => g + 1);
+      },
+      () => {
+        settleChecking.current = false;
+      },
+    );
+  };
+  const settleSetUpRef = useRef(settleSetUp);
+  settleSetUpRef.current = settleSetUp;
+  useEffect(() => {
+    if (!settingUp) return;
+    const timer = setInterval(() => settleSetUpRef.current(), 5000);
+    return () => clearInterval(timer);
+  }, [settingUp]);
+  useSse(settingUp ? '/events' : null, {
+    events: {
+      'setup-changed': (d) => {
+        if ((d as { sessionId?: string } | null)?.sessionId === sessionId) settleSetUp();
+      },
+      'sessions-changed': settleSetUp,
+    },
+  });
   // Its Claude runs in a plain terminal: nothing spawned, explain instead.
   const [elsewhere, setElsewhere] = useState<Elsewhere | null>(null);
   // "Start it here" (only offered when nothing is known to run): reconnect
@@ -110,7 +307,7 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
   const force = useRef(false);
   // How long a keystroke takes to come back (median), once measured.
   const [latency, setLatency] = useState<LatencyReading | null>(null);
-  // Straight to the PTY host, or through work web's relay (terminal-socket.ts): said in the corner's tooltip.
+  // Straight to the PTY host, or through dirigent web's relay (terminal-socket.ts): said in the corner's tooltip.
   const [route, setRoute] = useState<'direct' | 'relay' | null>(null);
   // Which renderer draws it: shown in the corner when it's the slow one.
   // 'retrying': on DOM after a lost context, WebGL to be tried again; 'dom': for good.
@@ -124,6 +321,13 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
   const rendererRef = useRef(renderer);
   rendererRef.current = renderer;
   const [checking, setChecking] = useState(false);
+  // A path link (terminal-links.ts): the one under the pointer, for a right-click; the menu it opened.
+  const hoveredPath = useRef<PickedLink | null>(null);
+  const [pathMenu, setPathMenu] = useState<{ x: number; y: number; link: PickedLink } | null>(null);
+  // What a path did (a failed open, a copy): this view's own toast — the page's is out of its reach.
+  const { toast, show: showToast, hide: hideToast } = useToast();
+  const say = useRef(showToast);
+  say.current = showToast;
   useEffect(() => {
     setElsewhere(null);
     force.current = false;
@@ -147,13 +351,48 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
     if (!host) return;
     // Set once the connection's fit scheduler exists: what the engine asks for when a cell's measure changed.
     let refit = () => {};
-    const options: EngineOptions = { host, active: activeRef.current, label: setRenderer, refit: () => refit() };
+    // Paths it prints are links once the server says they exist (terminal-links.ts), asked once per row and remembered
+    // a few seconds by this connection. Right-click on one opens its menu; anywhere else, the browser's own.
+    const pathCache = createPathCache((paths) => resolveTerminalPaths(sessionId, paths).then((w) => w.results));
+    const onContextMenu = (e: MouseEvent) => {
+      const link = hoveredPath.current;
+      if (!link) return;
+      e.preventDefault();
+      setPathMenu({ x: e.clientX, y: e.clientY, link });
+    };
+    host.addEventListener('contextmenu', onContextMenu);
+    // The style it is built with (today's look by default: core/settings/terminal-style.ts); `restyle` skips it.
+    let styled = styleRef.current;
+    const options: EngineOptions = {
+      host,
+      active: activeRef.current,
+      style: styled,
+      label: setRenderer,
+      refit: () => refit(),
+      // A lost context and its restore, in the debug log (browsers cap live contexts and take the oldest).
+      event: (kind, detail) => void reportPageError({ kind, message: detail, sessionId }),
+      links: {
+        lookup: (raws) => pathCache.lookup(raws),
+        activate: (link) => runPathAction(sessionId, 'click', link, say.current),
+        hover: (link) => {
+          hoveredPath.current = link;
+          host.title = link ? (link.result.path ?? link.raw) : '';
+        },
+        // A `file://` hyperlink goes as a path printed in the terminal does.
+        openFile: (uri) => openPath(sessionId, uri, 'default', say.current),
+      },
+    };
     const connect = (term: TerminalEngine): (() => void) => {
       let disposed = false;
       // A drag fires the pane's observer every frame: fitted at most every FIT_MIN_MS, the last size always, each in a
       // task of its own (fit-scheduler.ts). The fit is applyGrid, below.
       const fits = new FitScheduler(() => applyGrid());
       refit = () => fits.request();
+      // The style changed while the engine loaded.
+      if (styleRef.current !== styled) {
+        styled = styleRef.current;
+        term.restyle(styled);
+      }
       // The grid this pane holds, or null when it can't be told: no size (not laid out, 0 × 0), or one the PTY host
       // wouldn't take (terminal-size.ts; FitAddon proposes 2 × 1 for an empty pane). Measured here; applied by applyGrid.
       const measure = (): Grid | null => {
@@ -169,8 +408,8 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
       let askRedraw = redrawNext.current;
       redrawNext.current = false;
       // Take the keyboard: you land here to answer Claude (Inbox "needs your
-      // input", `n`, a notification click). Without focus your answer went to
-      // the dashboard, whose j/k/n navigated away. Typing before the replay
+      // input", Alt+I, a notification click). Without focus your answer went to
+      // the dashboard, whose bare j/k/n navigated away then. Typing before the replay
       // arrives is queued below, so this is safe immediately.
       if (activeRef.current) term.focus();
 
@@ -197,6 +436,8 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
       let live: TerminalSocket | null = null;
       // The server's reason when a start fails (said before it closes), and the timer of the try again.
       let failReason: string | null = null;
+      /** The server said the start can't succeed as things are (`final`): no try again on its own. */
+      let failFinal = false;
       let retryTimer: ReturnType<typeof setTimeout> | undefined;
       // A reconnect in place under way (the point it asked from), how many tries so far, the next try's timer, and the
       // "Connecting…" cover's — shown only if it takes a while.
@@ -249,11 +490,40 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
       let exited = false;
       // Each piece of output acked once the engine has parsed it, every few thousand characters (an older host ignores
       // them), on the connection it came on (`acks`: a counter per connection).
-      const writeOutput = (bytes: Uint8Array, acks: AckCounter) =>
-        inPieces(bytes, (piece) => {
+      const writeOutput = (bytes: Uint8Array, acks: AckCounter, done?: () => void) =>
+        inPieces(bytes, (piece, last) => {
           const chars = utf16Length(piece);
-          term.writeOutput(piece, () => acks.drawn(chars));
+          term.writeOutput(piece, () => {
+            acks.drawn(chars);
+            if (last) done?.();
+          });
         });
+      // Hidden in the deck, it draws its output once a second, not as it comes (output-pace.ts): an engine renders a
+      // terminal nobody sees all the same. What is held is acked when it is drawn, on the connection it came on, and
+      // whatever must come after it writes it first (`flushPace`).
+      const pace = new OutputPace();
+      let paceTimer: ReturnType<typeof setTimeout> | undefined;
+      let paceAcks: AckCounter | null = null;
+      // `then`: once what was held is parsed (an engine may parse a write later), or at once when nothing was.
+      const flushPace = (then?: () => void) => {
+        clearTimeout(paceTimer);
+        paceTimer = undefined;
+        const held = pace.flush();
+        if (held && paceAcks) writeOutput(held, paceAcks, then);
+        else then?.();
+      };
+      const paceOutput = (bytes: Uint8Array, acks: AckCounter) => {
+        // A new connection's output never joins what an earlier one left held.
+        if (paceAcks !== acks) flushPace();
+        paceAcks = acks;
+        const now = performance.now();
+        const out = pace.push(bytes, activeRef.current, now);
+        if (out) {
+          clearTimeout(paceTimer);
+          paceTimer = undefined;
+          writeOutput(out, acks);
+        } else if (paceTimer === undefined) paceTimer = setTimeout(flushPace, pace.dueIn(now) ?? 0);
+      };
       // A screen: in pieces, `done` once the last is drawn. Never acked (the host doesn't count it).
       const writeScreen = (text: string, done: () => void) => inPieces(text, (piece, last) => term.write(piece, last ? done : undefined));
       // While above 0, what the engine answers is dropped (`onData`, below): it is parsing output it missed while disconnected.
@@ -327,16 +597,19 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
           const bytes = new Uint8Array(e.data);
           // Frames are contiguous slices of the PTY's output: where it stands moves on by each, counted as the host counts.
           position.output(utf16Length(bytes));
-          writeOutput(bytes, acks);
+          paceOutput(bytes, acks);
           // The echo of a key sent (keystroke-latency.ts): as it arrives; shown at most every half second.
           if (meter.output(performance.now()) !== null) showLatency();
           return;
         }
         if (typeof e.data !== 'string') return;
+        // A screen, the output it missed, the exit or an error line: each comes after what is held.
+        flushPace();
         let msg: {
           type?: string;
           code?: number;
           message?: string;
+          final?: unknown;
           data?: string;
           cols?: number;
           rows?: number;
@@ -353,6 +626,7 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
           return;
         }
         if (msg.type === 'replay') {
+          term.screenSent();
           // The host's PTYs are ConPTY's, which reflows lines itself on a resize: the terminal must not reflow them again
           // (VS Code sets the same; terminal-size.ts). Said by a host on Windows only.
           if (isWindowsPty(msg.windowsPty)) term.setWindowsPty(msg.windowsPty);
@@ -378,9 +652,12 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
           else done();
         } else if (msg.type === 'exit') {
           exited = true;
+          endedRef.current?.();
           term.write(`\r\n\x1b[33m[session exited${msg.code ? ` with code ${msg.code}` : ''} — press Enter to start it again]\x1b[0m\r\n`);
         } else if (msg.type === 'error') {
           failReason = msg.message ?? null;
+          failFinal = msg.final === true;
+          if (failFinal) endedRef.current?.();
           // A reconnect in place writes nothing on the screen it kept: if it doesn't get through, that is said once.
           if (!resuming) term.write(`\r\n\x1b[31m[${msg.message ?? 'error'}]\x1b[0m\r\n`);
         } else if (msg.type === 'elsewhere') {
@@ -415,6 +692,8 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
         reconnectTimer = setTimeout(() => openSocket(at), RECONNECT_DELAYS_MS[reconnects++]);
       };
       const onClose = () => {
+        // What it held is drawn before anything is said, and before the next connection continues from it.
+        if (!disposed) flushPace();
         if (disposed || exited) {
           exited = true;
           return;
@@ -424,7 +703,8 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
           // It never started: say why over the pane (the "Starting…" cover would hide it for good) and try again
           // by itself — a PTY host that was busy or replaced is usually back within seconds.
           clearTimeout(slowStart);
-          const delay = startRetryDelay(retries.current);
+          // A final one (its folder is gone: core/pty/start-refused.ts) would fail every time: only the button tries again.
+          const delay = failFinal ? null : startRetryDelay(retries.current);
           setFailed({ reason: startFailure(failReason), retryAt: delay === null ? null : Date.now() + delay });
           if (delay !== null)
             retryTimer = setTimeout(() => {
@@ -434,7 +714,7 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
           exited = true;
           return;
         }
-        // It dropped (Wi-Fi, sleep, work web or its relay restarted, the host restarted): reconnected in place, its screen
+        // It dropped (Wi-Fi, sleep, dirigent web or its relay restarted, the host restarted): reconnected in place, its screen
         // kept. Nothing is written on it meanwhile — the missed output continues exactly where it stopped — and input waits.
         ready = false;
         if (!position.point(term.cols, term.rows)) {
@@ -456,6 +736,7 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
         ws = sock;
         live = sock;
         failReason = null;
+        failFinal = false;
         const acks = new AckCounter((chars) => {
           if (!exited && ws === sock) sock.send(ackFrame(chars));
         });
@@ -492,7 +773,25 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
         }
         sendInput(data);
       });
-      // Hoisted: the custom key handler above calls it before this line runs
+      // The dictation box's text: what pasting it sends (dictationInput: bracketed when the program asked for it), through
+      // the engine's input like a paste, so it takes the same way as your keys (onData, above); Send's Enter a moment later.
+      // § Not into an exited session: onData drops the text there, and Send's Enter would start the session again.
+      // Speech went into it, the terminal is its agent's and the setting is on: the agent is told it was dictated.
+      typeText.current = (text, submit, spoken) => {
+        if (exited) return 'The session has exited: press Enter in the terminal to start it again, then send this.';
+        const dictated = spoken && agentRef.current && dictationMarkerOn();
+        const [first, ...rest] = dictationInput(text, { bracketed: term.bracketedPaste, submit, dictated });
+        if (first !== undefined) term.input(first);
+        if (rest.length)
+          setTimeout(() => {
+            // Exited meanwhile: no Enter (it would start the session again).
+            if (!disposed && !exited) for (const d of rest) term.input(d);
+          }, SUBMIT_DELAY_MS);
+        term.focus();
+        return null;
+      };
+      focusTerm.current = () => term.focus();
+      // Hoisted: the paste handler above calls it before this line runs
       // in source order, but only ever after the WebSocket exists.
       function sendInput(data: string): void {
         if (exited) return;
@@ -510,7 +809,7 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
       // Only while shown (hidden in the deck it keeps its grid and sends nothing: the PTY's size is the terminal in use's)
       // and once the first screen is drawn (until then the grid is stated on the attach address). A pane with no size
       // changes nothing. `force`: send even if OUR size didn't change — another window on this session (your terminal
-      // tab, attached by `work tree`) may have resized the PTY since, and the last resize wins: Claude then wrapped its
+      // tab, attached by `dirigent tree`) may have resized the PTY since, and the last resize wins: Claude then wrapped its
       // input at that window's width and text ran off the edge here.
       const applyGrid = (force = false) => {
         if (!activeRef.current || !ready) return;
@@ -532,13 +831,31 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
       shown.current = () => {
         // The renderer back before the fit (xterm.js's WebGL), so the grid is measured with the renderer that draws it.
         term.shown();
-        applyGrid(true);
+        // What it held while hidden is parsed at the grid it was made for, then the refit: never a stale screen.
+        flushPace(() => {
+          if (!disposed) applyGrid(true);
+        });
         term.focus();
       };
       hidden.current = () => term.hidden();
+      // A new font or size changes the grid: refit, and resize the PTY only if its columns or rows changed. Hidden in
+      // the deck, applyGrid does nothing and `shown` refits when it is shown.
+      restyle.current = (s) => {
+        if (s === styled) return;
+        styled = s;
+        term.restyle(s);
+        applyGrid();
+      };
       // The terminal you type in sets the size.
       const onFocus = () => applyGrid(true);
       textarea?.addEventListener('focus', onFocus);
+      // While you type, nothing else on the page animates: a spinner turning costs every key's echo a frame
+      // (typing-quiet.ts). Any key counts, a held modifier too: it comes before the key it modifies.
+      const typing = new TypingQuiet(document.documentElement);
+      const onKeyDown = () => typing.key();
+      const onBlur = () => typing.end();
+      textarea?.addEventListener('keydown', onKeyDown, true);
+      textarea?.addEventListener('blur', onBlur);
 
       return () => {
         disposed = true;
@@ -548,14 +865,21 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
         clearTimeout(coverTimer);
         textarea?.removeEventListener('paste', onPaste, true);
         textarea?.removeEventListener('focus', onFocus);
+        textarea?.removeEventListener('keydown', onKeyDown, true);
+        textarea?.removeEventListener('blur', onBlur);
+        typing.end();
         shown.current = null;
         hidden.current = null;
+        restyle.current = null;
+        typeText.current = null;
+        focusTerm.current = null;
         fits.dispose();
         observer?.disconnect();
         window.removeEventListener('resize', onWindowResize);
         inputSub.dispose();
         renderSub.dispose();
         clearInterval(perfTimer);
+        clearTimeout(paceTimer);
         stopFrames();
         sendPerf();
         clearTimeout(showLater);
@@ -589,8 +913,17 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
     return () => {
       gone = true;
       stop?.();
+      host.removeEventListener('contextmenu', onContextMenu);
+      host.title = '';
+      pathCache.clear();
+      hoveredPath.current = null;
+      setPathMenu(null);
     };
   }, [sessionId, generation]);
+  // After the connect effect: a style that changes while it is open restyles it in place, never reconnects.
+  useEffect(() => {
+    restyle.current?.(style);
+  }, [style]);
 
   // Look again (the panel stays up meanwhile): attaches as soon as the other
   // Claude is gone — by itself every few seconds, or on "Check again".
@@ -615,7 +948,7 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
     setElsewhere(null);
     setGeneration((g) => g + 1);
   };
-  const hostHint = target ? `work tree ${target}${branch ? ` ${branch}` : ''}` : 'work tree <target> <branch>';
+  const hostHint = target ? `dirigent tree ${target}${branch ? ` ${branch}` : ''}` : 'dirigent tree <target> <branch>';
   const badge = cornerBadge(latency, renderer, route, engineFailure);
   return (
     <>
@@ -652,6 +985,31 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
             {badge.text}
           </span>
         )}
+        {dictating !== null && engine.current && (
+          <DictationBox
+            key={dictating}
+            engine={engine.current}
+            platform={platformOf(navigator.userAgent)}
+            toggle={dictToggle}
+            initialText={dictOpen.text}
+            initialSpoken={dictOpen.spoken}
+            listenAtOnce={dictOpen.listen}
+            onDraft={(t, spoken) => {
+              boxText.current = t;
+              boxSpoken.current = spoken;
+            }}
+            onType={(text, submit, spoken) =>
+              typeText.current ? typeText.current(text, submit, spoken) : 'The terminal is not connected yet.'
+            }
+            onClose={() => {
+              boxText.current = '';
+              boxSpoken.current = false;
+              dropDraft(sessionId);
+              setDictating(null);
+              focusTerm.current?.();
+            }}
+          />
+        )}
         {phase !== 'ready' && !elsewhere && !failed && (
           <div className="wd-pty-connecting" role="status">
             {phase === 'starting' ? 'Starting Claude — resuming the conversation…' : 'Connecting…'}
@@ -659,9 +1017,15 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
         )}
         {phase !== 'ready' && !elsewhere && failed && (
           <div className="wd-pty-connecting wd-pty-failed" role="alert">
-            <p>Couldn&apos;t start Claude: {failed.reason}.</p>
+            <p>{settingUp ? failed.reason : `Couldn't start Claude: ${failed.reason}.`}</p>
             <p>
-              {failed.retryAt !== null ? <RetryCountdown at={failed.retryAt} /> : 'Stopped trying on its own.'}{' '}
+              {settingUp ? (
+                'It connects by itself when the setup script ends.'
+              ) : failed.retryAt !== null ? (
+                <RetryCountdown at={failed.retryAt} />
+              ) : (
+                'Stopped trying on its own.'
+              )}{' '}
               <button
                 type="button"
                 className="wd-btn-secondary"
@@ -677,6 +1041,23 @@ export function PtyView({ sessionId, target, branch, active = true }: Props) {
           </div>
         )}
       </div>
+      {/* On the page's body: the terminal deck is a fixed layer of its own, which would keep both under the page. */}
+      {pathMenu &&
+        createPortal(
+          <Menu
+            x={pathMenu.x}
+            y={pathMenu.y}
+            items={pathMenuItems(pathMenu.link.result, platformOf(navigator.userAgent)).map((it, i): MenuItem => ({
+              label: it.label,
+              separated: it.id === 'copy' && i > 0,
+              run: () => runPathAction(sessionId, it.id, pathMenu.link, showToast),
+            }))}
+            footer={pathMenu.link.result.path ?? undefined}
+            onClose={() => setPathMenu(null)}
+          />,
+          document.body,
+        )}
+      {toast && createPortal(<Toast toast={toast} onClose={hideToast} />, document.body)}
     </>
   );
 }

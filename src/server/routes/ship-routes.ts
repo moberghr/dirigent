@@ -28,9 +28,9 @@ export interface ShipRoutesOptions {
   run?: CommandRunner;
   /** Let go of a session's folders before its worktree is removed (watchers). */
   release?: (sessionId: string) => Promise<void>;
-  /** How an archived session's worktree is removed (work web: in a child process, remove-child.ts). */
+  /** How an archived session's worktree is removed (dirigent web: in a child process, remove-child.ts). */
   removeWorktree?: RemoveWorktree;
-  /** How a removed worktree is made again on Restore (work web: in a child process, setup-child.ts). */
+  /** How a removed worktree is made again on Restore (dirigent web: in a child process, setup-child.ts). */
   create?: CreateWorktree;
   /** What runs from or names a folder, and stopping it (running-from.ts; tests swap them). */
   holders?: (dirs: string[]) => Promise<Holders>;
@@ -54,7 +54,8 @@ const METHODS = new Set<MergeMethod>(['squash', 'merge', 'rebase']);
  *                                    removes the worktree when nothing would
  *                                    be lost, keeps the branch; {archived:
  *                                    false} restores it (worktree recreated,
- *                                    conversation put back)
+ *                                    conversation put back). `warnings`: an
+ *                                    archive script that failed, or a Restore's
  */
 export function mountShipRoutes(app: Hono, opts: ShipRoutesOptions): void {
   // A Restore is listed again at once, as Restoring (archiving.ts), for as long as it runs.
@@ -90,10 +91,12 @@ export function mountShipRoutes(app: Hono, opts: ShipRoutesOptions): void {
       });
       if (out.blocked) return { ok: false, blocked: out.blocked, message: out.message };
       ok = out.ok;
+      // An archive script that failed or ran past its limit: archived anyway, and said where you clicked.
+      warnings = out.warnings ?? [];
     } else if (session.paths.some((p) => !isWorktreeFolder(p))) {
       // Its worktree was removed on archive (or only in part: a folder with no git left in
       // it, leftover.ts): recreate it from the branch
-      // (`work tree` / setupWorktree also puts the conversation back and un-archives it).
+      // (`dirigent tree` / setupWorktree also puts the conversation back and un-archives it).
       const config = loadConfig();
       if (!config) return { ok: false, error: 'no config' };
       // What's left of a folder git removed only in part has to be moved out of the way, and can't be while
@@ -197,14 +200,17 @@ export function mountShipRoutes(app: Hono, opts: ShipRoutesOptions): void {
     );
     opts.onRepoChanged?.(id);
     let archived = false;
+    let warnings: string[] = [];
     // One you asked to keep after its merge stays (asked again now: the merge took a while).
     if (outcome.mergedAny && outcome.allDone && !findSession(id)?.keepAfterMerge) {
       // Merged: drafts and notes are kept with the archive, not waited for (a turn in progress is).
-      archived = (await archive(id, true, false, true)).ok;
+      const r = await archive(id, true, false, true);
+      archived = r.ok;
+      warnings = r.warnings ?? [];
     } else {
       opts.broadcast('sessions-changed', { ts: Date.now() });
     }
-    return c.json({ results: outcome.results, archived, allDone: outcome.allDone });
+    return c.json({ results: outcome.results, archived, allDone: outcome.allDone, ...(warnings.length ? { warnings } : {}) });
   });
 
   app.post('/api/sessions/:id/archive', async (c) => {

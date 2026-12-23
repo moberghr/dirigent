@@ -198,6 +198,8 @@ export async function fetchIssueList(): Promise<{
   error?: string;
   /** The connectors asked, by name (the tab says where its list is from). */
   from?: string[];
+  /** The connectors that couldn't be asked, each with which way it is down and what puts it right (ConnectionNotice). */
+  down?: DownSource[];
 }> {
   const r = await getJson<import('../../../core/api-types.js').IssuesWire>('/api/issues');
   const down = r.sources.filter((s) => !s.available);
@@ -206,10 +208,26 @@ export async function fetchIssueList(): Promise<{
     available: r.sources.length === 0 || down.length < r.sources.length,
     from: r.sources.filter((s) => s.available).map((s) => s.name),
     ...(down.length
-      ? { error: `${down.map((s) => s.name).join(', ')}: not available or not signed in${down[0].error ? ` (${down[0].error})` : ''}` }
+      ? {
+          // Each with its reason ("Jira: signed out"); a server from before says only that it couldn't.
+          error: down.map((s) => `${s.name}: ${s.detail ?? s.error ?? 'not available or not signed in'}`).join(', '),
+          down: down.map((s) => ({
+            id: s.id,
+            name: s.name,
+            state: s.state ?? 'failed',
+            ...((s.detail ?? s.error) ? { detail: s.detail ?? s.error } : {}),
+            ...(s.fix ? { fix: s.fix } : {}),
+          })),
+        }
       : {}),
   };
 }
+
+/** A connector that couldn't be asked, as ConnectionNotice takes it. */
+export type DownSource = Pick<
+  import('../../../core/connections/connection-types.js').ConnectionWire,
+  'id' | 'name' | 'state' | 'detail' | 'fix'
+>;
 
 /** The page's old route: Jira's issues alone (kept for callers from before Issues). */
 export function fetchJira(): Promise<{
@@ -223,7 +241,7 @@ export function fetchJira(): Promise<{
 // ---- the Jira watch ------------------------------------------------------------
 
 export type { JiraDecision, JiraWatchState } from '../../../core/api-types.js';
-import type { AgentsWire, JiraWatchState, RestartWire } from '../../../core/api-types.js';
+import type { AgentsWire, JiraWatchState, RestartWire, SetupStateWire } from '../../../core/api-types.js';
 import { announceWarnings } from './client.js';
 
 /** The server's error text, from a JSON `{error}` body when there is one. */
@@ -281,10 +299,14 @@ export interface CreateWorktreeRequest {
   issueKey?: string;
   /** Start Claude with this as its first message. */
   prompt?: string;
+  /** Images pasted with the prompt (`uploadPastedImage` ids), in order: pasted into Claude before the prompt is typed. */
+  images?: string[];
   /** A name for the session, shown instead of the branch. */
   name?: string;
   /** The Claude account it runs on (absent: the default one). */
   account?: string;
+  /** It may start and drive sessions of its own without asking (`dirigent child`): your tick is the grant. */
+  coordinate?: boolean;
 }
 
 export interface CreateWorktreeResponse {
@@ -292,16 +314,49 @@ export interface CreateWorktreeResponse {
   launchDir: string;
   paths: string[];
   /** With a prompt: Claude started with it, or (already running) it was
-   *  queued for its next turn. */
-  started?: 'started' | 'queued';
+   *  queued for its next turn, or (a setup script is running) it starts when that ends. */
+  started?: 'started' | 'queued' | 'after-setup';
+  /** A setup script of the new worktree is running: the agent starts when it ends. */
+  setup?: 'running';
   /** With a prompt: why Claude could not be started. */
   startError?: string;
   /** What setting it up warned about (a repo not in your config any more, a pull that failed…). */
   warnings?: string[];
 }
 
+/** Keep an image pasted into New worktree's prompt until its session starts; its id. */
+export async function uploadPastedImage(image: Blob): Promise<string> {
+  const res = await fetch('/api/pasted-images', {
+    method: 'POST',
+    headers: { 'Content-Type': image.type || 'application/octet-stream' },
+    body: image,
+  });
+  const body = (await res.json().catch(() => ({}))) as { id?: string; error?: string };
+  if (!res.ok || !body.id) throw new Error(body.error || `${res.status} ${res.statusText}`);
+  return body.id;
+}
+
+/** Forget a pasted image (removed from the prompt, or the dialog closed). Best effort: the sweep takes what this misses. */
+export function discardPastedImage(id: string): void {
+  void fetch(`/api/pasted-images/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+}
+
 export function createWorktree(req: CreateWorktreeRequest): Promise<CreateWorktreeResponse> {
   return postJson('/api/worktrees', req);
+}
+
+/** The session's setup run: whether a repo has a script, and the run as recorded (GET /api/sessions/:id/setup). */
+export function fetchSetupState(sessionId: string): Promise<SetupStateWire> {
+  return getJson<SetupStateWire>(`/api/sessions/${encodeURIComponent(sessionId)}/setup`);
+}
+
+/** Run the session's setup scripts again, or stop the run (the agent that waits on it starts). Throws with the server's reason. */
+export async function setupAction(sessionId: string, action: 'run' | 'stop'): Promise<void> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/setup/${action}`, { method: 'POST' });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `${res.status} ${res.statusText}`);
+  }
 }
 
 export interface RemoveWorktreeOptions {
@@ -319,10 +374,30 @@ export interface RemoveWorktreeOptions {
 export async function removeWorktree(
   sessionId: string,
   opts: RemoveWorktreeOptions = {},
-): Promise<{ ok: true; worktreeRemoved: boolean; alreadyGone?: true }> {
+): Promise<{ ok: true; worktreeRemoved: boolean; alreadyGone?: true; warnings?: string[] }> {
   try {
-    return await postJson(`/api/sessions/${encodeURIComponent(sessionId)}/worktree`, opts, 'DELETE');
+    const done = await postJson<{ ok: true; worktreeRemoved: boolean; warnings?: string[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/worktree`,
+      opts,
+      'DELETE',
+    );
+    // The archive scripts' warnings (a script that failed, timed out or threw) outlive the dialog: the dashboard's toast shows them.
+    if (done.warnings?.length) announceWarnings('Delete session', done.warnings);
+    return done;
   } catch (err) {
+    // A refusal carries them too (a script that ran before git refused): the error text is the response body.
+    if (err instanceof Error) {
+      try {
+        const body = JSON.parse(err.message) as { warnings?: unknown };
+        if (Array.isArray(body.warnings))
+          announceWarnings(
+            'Delete session',
+            body.warnings.filter((w): w is string => typeof w === 'string'),
+          );
+      } catch {
+        /* not JSON */
+      }
+    }
     if (err instanceof Error && /"error"\s*:\s*"unknown session"/.test(err.message))
       return { ok: true, worktreeRemoved: false, alreadyGone: true };
     throw err;
@@ -361,6 +436,21 @@ export function openInEditor(
   file?: { repo: string; path: string; line?: number },
 ): Promise<{ ok: true; opened: string }> {
   return postJson(`/api/sessions/${encodeURIComponent(sessionId)}/open-editor`, file ?? {});
+}
+
+/** Which of the paths a session's terminal shows exist, and how a click opens each: one result per path, in the order asked. */
+export function resolveTerminalPaths(sessionId: string, paths: string[]): Promise<import('../../../core/api-types.js').TerminalPathsWire> {
+  return postJson(`/api/sessions/${encodeURIComponent(sessionId)}/terminal-paths/resolve`, { paths });
+}
+
+/** How to open a path from the terminal: `default` is the server's choice by its kind (terminal-paths.ts). */
+export type TerminalPathHow = 'default' | 'editor' | 'reveal';
+
+/** Open a path the terminal shows (as printed, `:line` included): the server resolves it again. Rejects with its reason. */
+export function openTerminalPath(sessionId: string, path: string, how: TerminalPathHow): Promise<{ ok: true; opened: string }> {
+  return postJson<{ ok: true; opened: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/terminal-paths/open`, { path, how }).catch(
+    (e) => Promise.reject(reason(e)),
+  );
 }
 
 /**
@@ -428,6 +518,33 @@ export async function saveSetupFolders(worktreesRoot: string, reposFolder: strin
     body: JSON.stringify({ worktreesRoot, reposFolder }),
   });
   if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `${res.status} saving folders`);
+}
+
+// ---- the guided tour (guided-tour.md) ----
+
+/** Offer the tour? (nothing said to it yet, on any browser), else what was said. */
+export function fetchTour(): Promise<import('../../../core/api-types.js').TourWire> {
+  return getJson('/api/tour');
+}
+
+/** Remember what was said: Not now, started it, went through or left it. */
+export function answerTour(
+  answer: import('../../../core/api-types.js').TourAnswer,
+): Promise<import('../../../core/api-types.js').TourWire> {
+  return postJson('/api/tour', { answer });
+}
+
+/** Start a demo world for the tour: its page's address, the tour starting there. */
+export async function startTour(): Promise<string> {
+  const res = await fetch('/api/tour/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const body = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+  if (!res.ok || !body.url) throw new Error(body.error ?? `${res.status} starting the tour`);
+  return body.url;
+}
+
+/** Stop the tour's demo world (back on the dashboard). */
+export function stopTour(): Promise<unknown> {
+  return postJson('/api/tour/stop', {});
 }
 
 // ---- updates and release notes ----
@@ -559,6 +676,12 @@ export function fetchReviewSettings(): Promise<ReviewSettingsWire> {
 export function saveReviewMode(project: string, mode: 'all' | 'asked' | 'off'): Promise<ReviewSettingsWire> {
   return postJson('/api/reviews/settings', { project, mode }, 'PUT');
 }
+export function saveReviewShown(
+  shown: keyof ReviewSettingsWire['shown'],
+  as: ReviewSettingsWire['shown'][keyof ReviewSettingsWire['shown']],
+): Promise<ReviewSettingsWire> {
+  return postJson('/api/reviews/settings', { shown, as }, 'PUT');
+}
 
 // ---- settings (core/settings) ----
 
@@ -580,6 +703,11 @@ export function fetchSettings(): Promise<SettingsWire> {
 /** Change one setting (null: back to its default); the server's reason on a refusal. */
 export function saveSetting(path: string, value: unknown): Promise<SettingsWire> {
   return putJson<SettingsWire>('/api/settings', { path, value });
+}
+
+/** Replace config.json's `keys` (null: the defaults); the server's reason on a refusal. */
+export function saveKeys(keys: unknown): Promise<SettingsWire> {
+  return putJson<SettingsWire>('/api/settings/keys', { keys });
 }
 
 /** A repo's settings and what is known of it. */

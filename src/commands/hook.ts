@@ -1,32 +1,52 @@
+import path from 'node:path';
 import type { CommandModule } from 'yargs';
 import {
   findSessionForCwd,
   formatPendingForPrompt,
   claimForDelivery,
   readPendingForWorktree,
+  realThroughExisting,
   resolveAddressed,
   sessionIdFor,
 } from '../core/comments/pending-delivery.js';
 import { isInternalRun } from '../core/platform/internal-run.js';
 import { isOwnCheckout, ownCheckoutNote } from '../core/worktree/own-checkout.js';
 import { workSessionIntro } from '../core/sessions/work-intro.js';
-import { loadConfig } from '../core/platform/config.js';
-import { readWebUrl } from '../core/platform/web-discovery.js';
-import { agentEnded, markAgentEnded, recordStatusEvent, type StatusEvent } from '../core/status/session-status.js';
+import { workSessionsSkillText } from '../core/agents/skills.js';
+import { loadConfig, type WorkConfig } from '../core/platform/config.js';
+import { sessionAliases, sessionRoots } from '../core/sessions/session-repos.js';
+import type { PlanMode, PlanRecord } from '../core/plan/plan-types.js';
+import { callWorkWeb, readWebUrl } from '../core/platform/web-discovery.js';
+import {
+  CHILD_ASKS_BY_REPORT,
+  childPromptMessage,
+  childStoppedMessage,
+  parentOf,
+  turnFailedText,
+} from '../core/sessions/session-children.js';
+import { questionsText } from '../core/sessions/session-control.js';
+import type { WorktreeSession } from '../core/sessions/session-types.js';
+import { agentEnded, markAgentEnded, readStatus, recordStatusEvent, type StatusEvent } from '../core/status/session-status.js';
 import { recordCheckedOutBranches } from '../core/sessions/session-branches.js';
 import { bestEffort, bestEffortAsync, logSwallowed } from '../core/platform/best-effort.js';
-import { assistantContextDay, assistantContextMonth, assistantContextReview, readAssistantContext } from '../core/agents/assistant.js';
+import {
+  assistantContextDay,
+  assistantContextMonth,
+  assistantContextReview,
+  noteAssistantPrompt,
+  readAssistantContext,
+} from '../core/agents/assistant.js';
 import { agentById, type AgentAdapter, type TurnEdge } from '../core/agents/index.js';
 
 /**
- * `work hook prompt-submit` / `work hook stop` — invoked by Claude Code's
- * UserPromptSubmit / Stop hooks (registered by `work web` on startup).
+ * `dirigent hook prompt-submit` / `dirigent hook stop` — invoked by Claude Code's
+ * UserPromptSubmit / Stop hooks (registered by `dirigent web` on startup).
  * Reads pending review comments for the worktree the user is currently
  * in, prints them in the format Claude Code expects for that event, and
  * marks them delivered so they don't repeat.
  *
  * Exits silently when:
- *   - cwd isn't a `work`-managed worktree
+ *   - cwd isn't a `dirigent`-managed worktree
  *   - there are no pending comments
  *   - Claude isn't actively running in this worktree (paranoia — the hook
  *     only fires from inside a running Claude, but we double-check)
@@ -46,21 +66,29 @@ export type HookEvent =
   /** A conversation starts (or resumes, clears, compacts): what its agent is told about work (work-intro.ts). */
   | 'session-start'
   /** Its agent exits: a turn or question it was in is over (session-status.ts `markAgentEnded`). */
-  | 'session-end';
+  | 'session-end'
+  /** Its turn ended on an API error (Claude Code's StopFailure, fired instead of Stop): idle, said, its coordinator told. */
+  | 'stop-failure'
+  /** Its question menu is about to open (Claude's PreToolUse on AskUserQuestion): waiting on you — or, a coordinator's session, refused. */
+  | 'question-open'
+  /** Its question menu was answered (PostToolUse): working again. */
+  | 'question-done'
+  /** It is about to edit a file (Claude's PreToolUse on Edit/Write/NotebookEdit): refused while its plan waits on you. */
+  | 'edit-gate';
 
 const STATUS_EVENTS = new Set<HookEvent>(['status-prompt', 'status-stop', 'status-notify']);
 
 /**
- * Fire-and-forget POST to the running `work web`. Shared by the two
+ * Fire-and-forget POST to the running `dirigent web`. Shared by the two
  * checkpoint hooks: `checkpoint` (Stop) hits `api/checkpoint` to refresh the
  * instruction's live step; `checkpoint-seal` (UserPromptSubmit) hits
  * `api/checkpoint/seal` to close it so the next prompt opens a fresh step.
- * Silent + best-effort — no work web running, or cwd not a tracked scope, is
+ * Silent + best-effort — no dirigent web running, or cwd not a tracked scope, is
  * a no-op, and we never block Claude's turn on it.
  */
 async function postToWeb(route: string, cwd: string): Promise<void> {
   const base = readWebUrl();
-  if (!base) return; // no work web running
+  if (!base) return; // no dirigent web running
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);
   try {
@@ -197,9 +225,13 @@ const HOOK_EVENTS = [
   'turn-end',
   'session-start',
   'session-end',
+  'stop-failure',
+  'question-open',
+  'question-done',
+  'edit-gate',
 ] as const;
 
-/** `work hook <event> [--agent <id>]` without the yargs router (bin.ts's fast path). An
+/** `dirigent hook <event> [--agent <id>]` without the yargs router (bin.ts's fast path). An
  *  unknown event is ignored: a hook must never fail an agent's turn. The agent
  *  that runs it says so with --agent (Claude Code's hooks, installed before
  *  agents had a name here, don't: Claude is the default). */
@@ -252,10 +284,187 @@ export async function sessionEnded(cwd: string, reason: unknown, now: Date = new
   return true;
 }
 
-/** What a conversation starting in `cwd` is told about work: null outside a work session. */
-export function sessionStartNote(cwd: string): string | null {
+/**
+ * A turn in `cwd` ended on an API error (StopFailure): no Stop hook comes, so without this the session stayed "working"
+ * until its next prompt — and a coordinator waiting on it waited for good. Recorded as a stop whose line says what
+ * happened, and the coordinator that started it (if any) is told. Nothing outside a work session; never throws.
+ */
+export async function turnFailed(
+  payload: HookPayload,
+  cwd: string,
+  io: {
+    record?: (id: string, event: StatusEvent) => Promise<void>;
+    post?: (route: string, cwd: string) => Promise<void>;
+    tell?: (parentId: string, text: string) => Promise<unknown>;
+  } = {},
+): Promise<{ sessionId: string; told: string | null } | null> {
   const session = findSessionForCwd(cwd);
-  return session ? workSessionIntro(session) : null;
+  if (!session) return null;
+  const id = sessionIdFor(session);
+  const text = turnFailedText(payload.error, payload.error_details);
+  await bestEffortAsync(`record the failed turn of ${session.target}:${session.branch}`, async () => {
+    // Its kind too: a switch to another account carries that turn on (`failedTurn`); `unknown` (a network error) when unsaid.
+    await (io.record ?? recordStatusEvent)(id, { kind: 'stop', lastMessage: text, failed: failedKind(payload.error) });
+    return true;
+  });
+  await (io.post ?? postToWeb)('api/status-changed', cwd);
+  const link = bestEffort('read who started this session', () => parentOf(id), null);
+  if (!link) return { sessionId: id, told: null };
+  const label = session.title?.trim() || `${session.target} · ${session.branch}`;
+  const message = childStoppedMessage(label, session.target, session.branch, text);
+  const tell = io.tell ?? ((to: string, t: string) => callWorkWeb('POST', `/api/sessions/${to}/send`, { text: t }, 5000));
+  await bestEffortAsync(`tell ${link.parentId} its child stopped`, async () => {
+    await tell(link.parentId, message);
+    return true;
+  });
+  return { sessionId: id, told: link.parentId };
+}
+
+/** StopFailure's `error` as a stored kind: Claude Code's word (`rate_limit`, …), `unknown` when it gives none. Pure. */
+export function failedKind(error: unknown): string {
+  return typeof error === 'string' && /^[a-z_]{1,40}$/.test(error.trim()) ? error.trim() : 'unknown';
+}
+
+/** Its coordinator answers its prompts for you (`childPromptsToCoordinator`): the coordinator's id, else null. */
+export function answeringCoordinator(
+  sessionId: string,
+  io: { parentOf?: typeof parentOf; config?: () => { childPromptsToCoordinator?: boolean } | null } = {},
+): string | null {
+  if ((io.config ?? loadConfig)()?.childPromptsToCoordinator !== true) return null;
+  return bestEffort('read who started this session', () => (io.parentOf ?? parentOf)(sessionId), null)?.parentId ?? null;
+}
+
+const labelOf = (s: WorktreeSession) => s.title?.trim() || `${s.target} · ${s.branch}`;
+const tellOver = (to: string, text: string) => callWorkWeb('POST', `/api/sessions/${to}/send`, { text }, 5000);
+
+/**
+ * Its question menu is about to open (PreToolUse on AskUserQuestion). A session whose coordinator answers for you:
+ * refused — the question goes to the coordinator by `dirigent report` (the hook's output says so to the agent). Any other:
+ * recorded as waiting on you with what it asks (no notification comes for a menu), and dirigent web nudged. Returns the
+ * hook's output; null: nothing to say. Never throws.
+ */
+export async function questionOpens(
+  payload: HookPayload,
+  cwd: string,
+  agent: AgentAdapter,
+  io: {
+    record?: (id: string, event: StatusEvent) => Promise<void>;
+    post?: (route: string, cwd: string) => Promise<void>;
+    coordinator?: (id: string) => string | null;
+  } = {},
+): Promise<string | null> {
+  const session = findSessionForCwd(cwd);
+  const q = agent.events?.question;
+  if (!session || !q) return null;
+  const id = sessionIdFor(session);
+  if ((io.coordinator ?? answeringCoordinator)(id)) return q.refuse(CHILD_ASKS_BY_REPORT);
+  const questions = bestEffort('read the question it asks', () => q.read(payload), null);
+  if (!questions) return null;
+  const recorded = await bestEffortAsync(`record the question of ${session.target}:${session.branch}`, async () => {
+    await (io.record ?? recordStatusEvent)(id, { kind: 'notification', type: 'question', message: questions[0].question, questions });
+    return true;
+  });
+  if (recorded) await (io.post ?? postToWeb)('api/status-changed', cwd);
+  return null;
+}
+
+/** Its question menu was answered (PostToolUse): working again — unless it was answered from outside (already so). */
+export async function questionDone(cwd: string): Promise<void> {
+  const session = findSessionForCwd(cwd);
+  if (!session) return;
+  const id = sessionIdFor(session);
+  if (!readStatus(id)?.questions) return;
+  const recorded = await bestEffortAsync(`record the answered question of ${session.target}:${session.branch}`, async () => {
+    await recordStatusEvent(id, { kind: 'answered', answer: 'question' });
+    return true;
+  });
+  if (recorded) await postToWeb('api/status-changed', cwd);
+}
+
+/**
+ * It is about to write a file (PreToolUse on Edit/Write/NotebookEdit): the hook's output that refuses it while a plan
+ * mode holds for its session and its plan isn't approved (`editGate`, plan-gate.ts, says when), else null — nothing
+ * printed, so the call goes on to the agent's own permission check (an "allow" here would skip it). Fails open: an
+ * error of its own lets the edit through, logged — a broken gate must not stop every session's edits. The one
+ * exception is a plan record this work can't read (plan-store.ts, logged there): it must not open a gate the user
+ * set, so the repo's or global mode holds as with no record, and the refusal says the record can't be read. The
+ * plan's modules load only here, so the other hooks pay nothing for them.
+ */
+export async function editGateOutput(
+  payload: HookPayload,
+  cwd: string,
+  agent: AgentAdapter,
+  io: { readPlan?: (sessionId: string) => PlanRecord | null; config?: () => WorkConfig | null } = {},
+): Promise<string | null> {
+  const gate = agent.events?.editGate;
+  if (!gate) return null;
+  try {
+    const { filePath } = gate.read(payload);
+    if (!filePath) return null;
+    // The session the agent runs in, and the one the file is in: the agent's cwd follows `cd` into any of its working
+    // folders (a scratch folder, a coordinator's), so the file's own session is asked too, and either may refuse.
+    const file = path.resolve(cwd, filePath);
+    const sessions = [findSessionForCwd(cwd), findSessionForCwd(file) ?? findSessionForCwd(realThroughExisting(file))].filter(
+      (s, i, all): s is WorktreeSession => !!s && all.findIndex((o) => !!o && sessionIdFor(o) === sessionIdFor(s)) === i,
+    );
+    if (!sessions.length) return null;
+    const [{ readPlan, UnreadablePlanError }, { editGate }] = await Promise.all([
+      import('../core/plan/plan-store.js'),
+      import('../core/plan/plan-gate.js'),
+    ]);
+    const config = (io.config ?? loadConfig)();
+    for (const session of sessions) {
+      let record: PlanRecord | null | 'unreadable';
+      try {
+        record = (io.readPlan ?? readPlan)(sessionIdFor(session));
+      } catch (err) {
+        if (!(err instanceof UnreadablePlanError)) throw err;
+        record = 'unreadable';
+      }
+      const decision = editGate({
+        record,
+        config,
+        aliases: sessionAliases(session, config),
+        // A group's own folder (its repos' parent, where its agent runs) is the session's too, as findSessionForCwd counts it.
+        sessionFolders: sessionRoots(session),
+        filePath,
+        cwd,
+        real: realThroughExisting,
+      });
+      if (!decision.allow) return gate.refuse(decision.reason);
+    }
+    return null;
+  } catch (err) {
+    logSwallowed(`the plan's edit gate in ${cwd} (the edit is let through)`, err);
+    return null;
+  }
+}
+
+/** The plan mode that holds for `session`, with its words; null when `off`. Its modules load here, not in every hook. */
+async function planModeOf(session: WorktreeSession): Promise<{ mode: Exclude<PlanMode, 'off'>; label: string } | null> {
+  const [{ readPlan, UnreadablePlanError }, { planModeFor }] = await Promise.all([
+    import('../core/plan/plan-store.js'),
+    import('../core/plan/plan-mode.js'),
+  ]);
+  const config = loadConfig();
+  // A record this work can't read has no own mode it can see: the repo's or global one holds, as at the edit gate.
+  let record: PlanRecord | null = null;
+  try {
+    record = readPlan(sessionIdFor(session));
+  } catch (err) {
+    if (!(err instanceof UnreadablePlanError)) throw err;
+  }
+  const { mode, label } = planModeFor(record, config, sessionAliases(session, config));
+  return mode === 'off' ? null : { mode, label };
+}
+
+/** What a conversation starting in `cwd` is told about work (and, when a plan mode holds, to plan first): null outside a work session. */
+export async function sessionStartNote(cwd: string): Promise<string | null> {
+  const session = findSessionForCwd(cwd);
+  if (!session) return null;
+  // An intro without the plan's paragraph beats none: the edit gate still says what to do when it refuses an edit.
+  const plan = await bestEffortAsync(`read the plan mode of ${session.target}:${session.branch}`, () => planModeOf(session), null);
+  return workSessionIntro(session, workSessionsSkillText(), plan ?? null);
 }
 
 /** The note for a turn starting in a repo's own checkout (the session for that folder), or null. */
@@ -307,7 +516,7 @@ export async function runTurnHook(
   ]);
 }
 
-/** Record a status event for the cwd's session and nudge work web. No-op outside a work session. */
+/** Record a status event for the cwd's session and nudge dirigent web. No-op outside a work session. */
 async function recordStatus(
   event: HookEvent,
   payload: HookPayload,
@@ -317,15 +526,27 @@ async function recordStatus(
   agent: AgentAdapter = agentById('claude'),
 ): Promise<void> {
   const session = findSessionForCwd(cwd);
-  const statusEvent = override ?? statusEventFor(event, payload, agent);
-  if (!session || !statusEvent) return;
+  const read = override ?? statusEventFor(event, payload, agent);
+  if (!session || !read) return;
+  const id = sessionIdFor(session);
+  // A prompt its coordinator answers for you: marked so (not in your Inbox), and the coordinator told what it asks.
+  const coordinator = read.kind === 'notification' && (read.request || read.questions) ? answeringCoordinator(id) : null;
+  const statusEvent: StatusEvent = coordinator && read.kind === 'notification' ? { ...read, forCoordinator: true } : read;
   // Best-effort — never block Claude's turn on bookkeeping — but logged,
   // so "why does the inbox not show this session?" has an answer.
   const recorded = await bestEffortAsync(`record status ${event} for ${session.target}:${session.branch}`, async () => {
-    await recordStatusEvent(sessionIdFor(session), statusEvent);
+    await recordStatusEvent(id, statusEvent);
     return true;
   });
   if (recorded) await post('api/status-changed', cwd);
+  const now = recorded && coordinator ? readStatus(id) : null;
+  if (coordinator && now?.state === 'needs_input' && now.forCoordinator && (now.request || now.questions)) {
+    const prompt = now.questions ? { questions: questionsText(now.questions) } : { request: now.request! };
+    await bestEffortAsync(`tell ${coordinator} its session waits on a prompt`, async () => {
+      await tellOver(coordinator, childPromptMessage(labelOf(session), session.target, session.branch, prompt));
+      return true;
+    });
+  }
 }
 
 /**
@@ -343,7 +564,7 @@ export async function assistantViewNow(): Promise<string | null> {
       return await read();
     } catch (err) {
       logSwallowed(`assistant context: ${what}`, err);
-      return `(work couldn't read ${what} now: ${(err as Error).message})`;
+      return `(Dirigent couldn't read ${what} now: ${(err as Error).message})`;
     }
   };
   if (month) return said(`the month ${month}`, async () => (await import('../core/time/time-actions.js')).describeMonthNow(month));
@@ -370,6 +591,12 @@ async function handleHook(event: HookEvent, agentId = 'claude'): Promise<void> {
     // own folder): stdout becomes context for the prompt — what the user is
     // looking at in the dashboard.
     if (event === 'assistant-context') {
+      // When you last asked it something: an open after a long quiet starts a new conversation (assistant.ts).
+      try {
+        noteAssistantPrompt();
+      } catch (err) {
+        logSwallowed('assistant: note the prompt', err);
+      }
       const text = readAssistantContext(Date.now(), await assistantViewNow());
       if (text) process.stdout.write(text + '\n');
       return;
@@ -385,7 +612,7 @@ async function handleHook(event: HookEvent, agentId = 'claude'): Promise<void> {
       return;
     }
     // One hook per turn edge (the full dashboard installs these): delivery,
-    // status and checkpoint in ONE process instead of three — each `work`
+    // status and checkpoint in ONE process instead of three — each `dirigent`
     // start is a node boot, for every turn of every Claude on the machine.
     // What Claude reads (pending comments) is written first; the
     // bookkeeping runs after, side by side.
@@ -398,13 +625,33 @@ async function handleHook(event: HookEvent, agentId = 'claude'): Promise<void> {
       await sessionEnded(cwd, payload.reason);
       return;
     }
+    if (event === 'question-open') {
+      const out = await questionOpens(payload, cwd, agent);
+      if (out) process.stdout.write(out);
+      return;
+    }
+    if (event === 'question-done') {
+      await questionDone(cwd);
+      return;
+    }
+    // A file edit: refused (the agent told what to do) while its plan waits on you; else nothing said.
+    if (event === 'edit-gate') {
+      const out = await editGateOutput(payload, cwd, agent);
+      if (out) process.stdout.write(out);
+      return;
+    }
+    // Its turn ended on an API error: no Stop comes (fire-and-forget: its output is ignored).
+    if (event === 'stop-failure') {
+      await turnFailed(payload, cwd);
+      return;
+    }
     // Its stdout becomes the conversation's context: that it runs in work, and how to reach the other sessions.
     if (event === 'session-start') {
-      const note = sessionStartNote(cwd);
+      const note = await sessionStartNote(cwd);
       if (note) process.stdout.write(note + '\n');
       return;
     }
-    // Attention inbox: record the session's state, then nudge work web so
+    // Attention inbox: record the session's state, then nudge dirigent web so
     // the dashboard (and desktop notification) updates immediately. Emits
     // nothing to Claude. Outside a work session it's a no-op.
     if (STATUS_EVENTS.has(event)) {

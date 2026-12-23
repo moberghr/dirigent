@@ -1,3 +1,4 @@
+import { COALESCE_MS } from '../../src/web/src/state/atlas-heal.js';
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
@@ -59,7 +60,18 @@ const h = vi.hoisted(() => {
         this.escHooks.unshift(hook);
         return { dispose: () => void (this.escHooks = this.escHooks.filter((x) => x !== hook)) };
       },
+      registerOscHandler: (ident: number, cb: (data: string) => boolean) => {
+        const hook = { ident, cb };
+        this.oscHooks.unshift(hook);
+        return { dispose: () => void (this.oscHooks = this.oscHooks.filter((x) => x !== hook)) };
+      },
     };
+    private oscHooks: Array<{ ident: number; cb: (data: string) => boolean }> = [];
+    /** An OSC sequence from the program: returns whether xterm's own handler got it too. */
+    osc(ident: number, data: string): boolean {
+      for (const hook of this.oscHooks) if (hook.ident === ident && hook.cb(data)) return false;
+      return true;
+    }
     /** Returns whether xterm's own handler got the sequence too (no hook claimed it). */
     csi(final: string, params: number[], prefix?: string): boolean {
       for (const hook of this.csiHooks) if (hook.id.final === final && hook.id.prefix === prefix && hook.cb(params)) return false;
@@ -79,13 +91,13 @@ const h = vi.hoisted(() => {
       b.baseY = Math.max(0, lines.length - this.rows);
       b.viewportY = viewportY === 'bottom' ? b.baseY : viewportY;
     }
-    options: Record<string, unknown> = {};
     /** Each value `options.fontFamily` was set to, and how often the glyph atlas was cleared. */
     fontFamilies: unknown[] = [];
     atlasCleared = 0;
     clearTextureAtlas() {
       this.atlasCleared += 1;
     }
+    refresh() {}
     /** How many lines a resize moves the scrollback by (a reflow): markers move with it, as xterm's do. */
     reflowShift = 0;
     markers: Array<{ line: number; isDisposed: boolean; dispose(): void }> = [];
@@ -112,7 +124,10 @@ const h = vi.hoisted(() => {
     }
     /** Where the selection starts (its column: the first line's text began there). */
     selectionStart = { x: 0, y: 0 };
-    constructor(readonly opts: unknown) {
+    /** What it was built with, then changed in place (a restyle sets `options.fontSize` and the rest). */
+    options: Record<string, unknown>;
+    constructor(readonly opts: Record<string, unknown>) {
+      this.options = { ...opts };
       terms.push(this);
     }
     loadAddon(a: { activate?: (t: FakeTerminal) => void }) {
@@ -169,6 +184,12 @@ const h = vi.hoisted(() => {
     attachCustomKeyEventHandler(fn: KeyHandler) {
       this.keyHandler = fn;
     }
+    // The path links' provider (terminal-links.ts has their tests).
+    linkProviders: unknown[] = [];
+    registerLinkProvider(p: unknown) {
+      this.linkProviders.push(p);
+      return { dispose: () => void (this.linkProviders = this.linkProviders.filter((x) => x !== p)) };
+    }
     hasSelection() {
       return this.selection.length > 0;
     }
@@ -186,6 +207,12 @@ const h = vi.hoisted(() => {
     }
     /** Simulate typing (what xterm's onData emits). */
     type(d: string) {
+      this.dataCb?.(d);
+    }
+    /** What the program asked for (bracketed paste: Claude Code does). */
+    modes = { bracketedPasteMode: false };
+    /** Input as if typed (the dictation box's text goes this way): onData, as xterm does. */
+    input(d: string) {
       this.dataCb?.(d);
     }
   }
@@ -266,6 +293,28 @@ vi.mock('../../src/web/src/api/terminal-socket.js', () => ({
   },
 }));
 
+// The style every terminal shares (Settings → Theme): the test sets it, a re-render hands it to PtyView.
+// Setting `dictation.marker` too (default on).
+const st = vi.hoisted(() => ({ style: undefined as TerminalStyle | undefined, marker: true }));
+vi.mock('../../src/web/src/state/appearance.js', () => ({ useTerminalStyle: () => st.style!, dictationMarkerOn: () => st.marker }));
+
+// The setup state a "Setting up" refusal waits on, and the events it listens for (captured, called by the test).
+const setup = vi.hoisted(() => ({
+  fetchSetupState: vi.fn(),
+  sse: { url: undefined as string | null | undefined, events: {} as Record<string, (d?: unknown) => void> },
+}));
+vi.mock('../../src/web/src/api/panes.js', async (orig) => ({
+  ...(await orig<typeof import('../../src/web/src/api/panes.js')>()),
+  fetchSetupState: setup.fetchSetupState,
+}));
+vi.mock('../../src/web/src/api/events.js', async (orig) => ({
+  ...(await orig<typeof import('../../src/web/src/api/events.js')>()),
+  useSse: (url: string | null, handlers: { events?: Record<string, (d?: unknown) => void> }) => {
+    setup.sse.url = url;
+    setup.sse.events = handlers.events ?? {};
+  },
+}));
+
 // ---- WebSocket fake ----------------------------------------------------------
 
 type Listener = (e: { data?: unknown }) => void;
@@ -321,12 +370,17 @@ import {
   WRITE_PIECE,
   openLink,
 } from '../../src/web/src/components/Terminal/PtyView.js';
+import { SETTING_UP } from '../../src/core/pty/start-refused.js';
 import { ACK_EVERY } from '../../src/core/pty/flow-control.js';
 import { WEBGL_RETRY_MS } from '../../src/web/src/state/webgl-recovery.js';
 import { requestTerminalReconnect } from '../../src/web/src/state/terminal-reconnect.js';
 import { FIT_MIN_MS } from '../../src/web/src/state/fit-scheduler.js';
+import { TYPING_CLASS, TYPING_QUIET_MS } from '../../src/web/src/state/typing-quiet.js';
 import { WEBGL_RELEASE_MS } from '../../src/web/src/state/webgl-renderer.js';
+import { HIDDEN_PACE_MS } from '../../src/web/src/state/output-pace.js';
 import { FONT_SETTLE_MS } from '../../src/web/src/state/font-settle.js';
+import { FakeRecognition } from './dictation-fake.js';
+import { DEFAULT_TERMINAL_STYLE, TERMINAL_THEMES, type TerminalStyle } from '../../src/core/settings/terminal-style.js';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -345,6 +399,7 @@ beforeEach(() => {
   h.webgls.length = 0;
   h.setWebglThrows(false);
   h.gate.refusal = null;
+  st.style = DEFAULT_TERMINAL_STYLE;
   FakeWebSocket.instances = [];
   (globalThis as { WebSocket: unknown }).WebSocket = FakeWebSocket;
   // These tests drive the view through the xterm.js engine (faked above): picked for this browser, as
@@ -356,6 +411,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   act(() => root.unmount());
   container.remove();
   localStorage.removeItem('work.terminalEngine');
@@ -374,6 +430,12 @@ function mount(sessionId = 's1') {
 }
 
 const key = (init: KeyboardEventInit) => new KeyboardEvent('keydown', init);
+
+// The browser's system, as the terminal reads it when it starts (the Cmd keys are a Mac's).
+const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36';
+const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36';
+const LINUX = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36';
+const asPlatform = (ua: string) => vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua);
 
 describe('PtyView', () => {
   it('connects to the session terminal endpoint', () => {
@@ -676,6 +738,133 @@ describe('PtyView', () => {
     }
   });
 
+  it('a start refused while the setup script runs says so, and connects by itself once it ends (an event, or the 5 s poll)', async () => {
+    vi.useFakeTimers();
+    try {
+      setup.fetchSetupState.mockReset();
+      setup.fetchSetupState.mockResolvedValue({ run: { state: 'running' } });
+      const { ws } = mount();
+      ws.serverOpen();
+      act(() => ws.control({ type: 'error', message: SETTING_UP, final: true }));
+      act(() => ws.serverClose());
+      expect(container.querySelector('.wd-pty-failed')!.textContent).toContain(SETTING_UP);
+      expect(container.querySelector('.wd-pty-failed')!.textContent).toContain('connects by itself');
+      expect(setup.sse.url).toBe('/events');
+      // Another session's setup ending is not ours.
+      await act(async () => setup.sse.events['setup-changed']({ sessionId: 'other' }));
+      expect(setup.fetchSetupState).not.toHaveBeenCalled();
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      // Ours, but still running: it keeps waiting.
+      await act(async () => setup.sse.events['setup-changed']({ sessionId: 's1' }));
+      expect(setup.fetchSetupState).toHaveBeenCalledTimes(1);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      // Ours, and it ended: one reconnect.
+      setup.fetchSetupState.mockResolvedValue({ run: { state: 'ok' } });
+      await act(async () => setup.sse.events['setup-changed']({ sessionId: 's1' }));
+      expect(FakeWebSocket.instances).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('two triggers while a check is outstanding make one request and one reconnect', async () => {
+    vi.useFakeTimers();
+    try {
+      setup.fetchSetupState.mockReset();
+      let answer: (v: unknown) => void = () => {};
+      setup.fetchSetupState.mockReturnValue(new Promise((r) => (answer = r)));
+      const { ws } = mount();
+      ws.serverOpen();
+      act(() => ws.control({ type: 'error', message: SETTING_UP, final: true }));
+      act(() => ws.serverClose());
+      await act(async () => setup.sse.events['setup-changed']({ sessionId: 's1' }));
+      await act(async () => setup.sse.events['sessions-changed']());
+      expect(setup.fetchSetupState).toHaveBeenCalledTimes(1);
+      await act(async () => answer({ run: { state: 'ok' } }));
+      expect(FakeWebSocket.instances).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('an answer that arrives after the session changed does nothing', async () => {
+    vi.useFakeTimers();
+    try {
+      setup.fetchSetupState.mockReset();
+      let answer: (v: unknown) => void = () => {};
+      setup.fetchSetupState.mockReturnValue(new Promise((r) => (answer = r)));
+      const { ws } = mount();
+      ws.serverOpen();
+      act(() => ws.control({ type: 'error', message: SETTING_UP, final: true }));
+      act(() => ws.serverClose());
+      await act(async () => setup.sse.events['setup-changed']({ sessionId: 's1' }));
+      act(() => root.render(createElement(PtyView, { sessionId: 's2' })));
+      const sockets = FakeWebSocket.instances.length;
+      await act(async () => answer({ run: { state: 'ok' } }));
+      expect(FakeWebSocket.instances).toHaveLength(sockets);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a missed setup event does not leave the tab waiting: it looks every 5 s while refused, and stops once it is not', async () => {
+    vi.useFakeTimers();
+    try {
+      setup.fetchSetupState.mockReset();
+      setup.fetchSetupState.mockResolvedValue({ run: { state: 'running' } });
+      const { ws } = mount();
+      ws.serverOpen();
+      act(() => ws.control({ type: 'error', message: SETTING_UP, final: true }));
+      act(() => ws.serverClose());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(setup.fetchSetupState).toHaveBeenCalledTimes(1);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      setup.fetchSetupState.mockResolvedValue({ run: null });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      // Connecting again: no refusal, so no more polling.
+      const calls = setup.fetchSetupState.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(setup.fetchSetupState.mock.calls.length).toBe(calls);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a final failure (its folder is gone, reported: "cwd does not exist", trying again and again) tries again only on a click', () => {
+    vi.useFakeTimers();
+    try {
+      const { ws } = mount();
+      act(() => ws.control({ type: 'error', message: 'its folder is gone (/wt/x); Clean up can forget the session', final: true }));
+      act(() => ws.serverClose());
+      const cover = () => container.querySelector('.wd-pty-failed');
+      expect(cover()!.textContent).toContain("Couldn't start Claude: its folder is gone (/wt/x); Clean up can forget the session.");
+      expect(cover()!.textContent).toContain('Stopped trying on its own.');
+      expect(cover()!.textContent).not.toContain('Trying again');
+      act(() => {
+        vi.advanceTimersByTime(120_000);
+      });
+      expect(FakeWebSocket.instances).toHaveLength(1); // nothing on its own
+      const button = [...container.querySelectorAll('.wd-pty-failed button')].find(
+        (b) => b.textContent === 'Try again',
+      ) as HTMLButtonElement;
+      act(() => button.click());
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      // The next failure is an ordinary one: it tries again by itself as before.
+      const again = FakeWebSocket.instances[1];
+      act(() => again.serverClose());
+      expect(cover()!.textContent).toContain('Trying again in 3 s');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('after the last try it waits for a click; Try now / Try again starts at once', () => {
     vi.useFakeTimers();
     try {
@@ -723,6 +912,57 @@ describe('PtyView', () => {
     expect(term.keyHandler!(key({ key: 'Enter' }))).toBe(true);
   });
 
+  // Asked for: "i want cmd+backspace to delete the whole row, like in other terminals".
+  it('Cmd+Backspace deletes the line being typed (^U, as macOS terminals send) and swallows the key', () => {
+    asPlatform(MAC);
+    const { ws, term } = mount();
+    ws.serverOpen();
+    act(() => ws.control({ type: 'replay', data: '', cols: 0, rows: 0 }));
+    let handled: boolean | undefined;
+    act(() => {
+      handled = term.keyHandler!(key({ key: 'Backspace', metaKey: true }));
+    });
+    expect(handled).toBe(false);
+    expect(ws.sent.at(-1)).toEqual({ type: 'input', data: '\x15' });
+  });
+
+  // Asked for: Cmd+Left/Right too.
+  it('Cmd+← / Cmd+→ go to the start / end of the line being typed (^A / ^E) and swallow the key', () => {
+    asPlatform(MAC);
+    const { ws, term } = mount();
+    ws.serverOpen();
+    act(() => ws.control({ type: 'replay', data: '', cols: 0, rows: 0 }));
+    const handled: boolean[] = [];
+    act(() => {
+      handled.push(term.keyHandler!(key({ key: 'ArrowLeft', metaKey: true })));
+    });
+    expect(ws.sent.at(-1)).toEqual({ type: 'input', data: '\x01' });
+    act(() => {
+      handled.push(term.keyHandler!(key({ key: 'ArrowRight', metaKey: true })));
+    });
+    expect(ws.sent.at(-1)).toEqual({ type: 'input', data: '\x05' });
+    expect(handled).toEqual([false, false]);
+  });
+
+  it('Backspace and arrows without Cmd, with Option, or with Cmd+Shift (select) pass through to xterm', () => {
+    asPlatform(MAC);
+    const { term } = mount();
+    for (const k of ['Backspace', 'ArrowLeft', 'ArrowRight']) {
+      expect(term.keyHandler!(key({ key: k }))).toBe(true);
+      expect(term.keyHandler!(key({ key: k, altKey: true }))).toBe(true);
+      expect(term.keyHandler!(key({ key: k, metaKey: true, shiftKey: true }))).toBe(true);
+    }
+    expect(term.keyHandler!(key({ key: 'ArrowUp', metaKey: true }))).toBe(true);
+  });
+
+  it('off a Mac the Windows / Super key with Backspace or an arrow is left alone', () => {
+    for (const [i, ua] of [WINDOWS, LINUX].entries()) {
+      asPlatform(ua);
+      const { term } = mount(`s-${i}`);
+      for (const k of ['Backspace', 'ArrowLeft', 'ArrowRight']) expect(term.keyHandler!(key({ key: k, metaKey: true }))).toBe(true);
+    }
+  });
+
   it('Ctrl+C with a selection copies instead of interrupting', () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
@@ -760,6 +1000,61 @@ describe('PtyView', () => {
     term.element.dispatchEvent(ev);
     expect(ev.defaultPrevented).toBe(true);
     expect(data.get('text/plain')).toBe(whole);
+    // A table goes as HTML too, said to be UTF-8 (macOS mangled ❯ and · in a paste otherwise).
+    term.selection = ['❯ Here:', '| a · b | ✻ |', '|---|---|', '| 1 | 2 |'].join('\n');
+    term.selectionStart = { x: 0, y: 0 };
+    data.clear();
+    term.element.dispatchEvent(
+      Object.assign(new Event('copy', { bubbles: true, cancelable: true }), {
+        clipboardData: { setData: (t: string, v: string) => data.set(t, v) },
+      }),
+    );
+    expect(data.get('text/html')).toMatch(/^<meta charset="utf-8">/);
+    expect(data.get('text/html')).toContain('a · b');
+  });
+
+  it('a plain drag over Claude Code (its own selection, told by OSC 52): Cmd+C copies it again with the table as HTML, only right after your drag', () => {
+    const { term } = mount();
+    const table = ['┌───┬───┐', '│ a │ b │', '├───┼───┤', '│ 1 │ 2 │', '└───┴───┘'].join('\n');
+    const osc = `c;${Buffer.from(table, 'utf8').toString('base64')}`;
+    const copy = () => {
+      const data = new Map<string, string>();
+      const ev = Object.assign(new Event('copy', { bubbles: true, cancelable: true }), {
+        clipboardData: { setData: (t: string, v: string) => data.set(t, v) },
+      });
+      term.element.dispatchEvent(ev);
+      return { prevented: ev.defaultPrevented, data };
+    };
+    const drag = () => {
+      term.element.dispatchEvent(new MouseEvent('mousedown', { button: 0 }));
+      term.element.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
+    };
+
+    // Sent with no drag of yours: never copied, and the browser's copy is left alone.
+    expect(term.osc(52, osc)).toBe(false);
+    expect(copy().prevented).toBe(false);
+
+    drag();
+    term.osc(52, osc);
+    const got = copy();
+    expect(got.prevented).toBe(true);
+    expect(got.data.get('text/plain')).toBe(table);
+    expect(got.data.get('text/html')).toMatch(/^<meta charset="utf-8">.*<table/s);
+
+    // Typing moves on: the next Cmd+C has nothing of Claude Code's to copy.
+    term.textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }));
+    expect(copy().prevented).toBe(false);
+
+    // Cmd itself (the Cmd+C) keeps it.
+    drag();
+    term.osc(52, osc);
+    term.textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', metaKey: true }));
+    expect(copy().data.get('text/plain')).toBe(table);
+
+    // A selection of the terminal's own still wins.
+    term.selection = 'mine';
+    term.selectionStart = { x: 0, y: 0 };
+    expect(copy().data.get('text/plain')).toBe('mine');
   });
 
   it('leaves Ctrl+V to the browser (it pastes; xterm would have sent ^V and swallowed the key)', () => {
@@ -1000,6 +1295,8 @@ describe('PtyView', () => {
       act(() => listeners.forEach((fn) => fn(done('Cascadia Code'))));
       act(() => void vi.advanceTimersByTime(FONT_SETTLE_MS));
       expect(term.fontFamilies).toEqual(['monospace', family]);
+      // The page's atlas, cleared for every terminal on it together (atlas-heal.ts pageAtlas).
+      act(() => void vi.advanceTimersByTime(COALESCE_MS));
       expect(term.atlasCleared).toBe(1);
       act(() => void vi.advanceTimersByTime(FIT_MIN_MS));
       expect(ws.sent).toContainEqual({ type: 'resize', cols: 96, rows: h.FIT.rows });
@@ -1067,6 +1364,43 @@ describe('PtyView', () => {
     act(() => root.render(createElement('div')));
     expect(ws.closed).toBe(true);
     expect(term.disposed).toBe(true);
+  });
+});
+
+describe('PtyView: while you type, the animations of the page wait (typing-quiet.ts)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    document.documentElement.classList.remove(TYPING_CLASS);
+  });
+  const typing = () => document.documentElement.classList.contains(TYPING_CLASS);
+  const key = (term: InstanceType<typeof h.FakeTerminal>) =>
+    act(() => void term.textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' })));
+
+  it('a key in the terminal pauses them, and they go on a moment after the last', () => {
+    const { term } = mount();
+    expect(typing()).toBe(false);
+    key(term);
+    expect(typing()).toBe(true);
+    act(() => void vi.advanceTimersByTime(TYPING_QUIET_MS - 1));
+    key(term);
+    act(() => void vi.advanceTimersByTime(TYPING_QUIET_MS - 1));
+    expect(typing()).toBe(true);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(typing()).toBe(false);
+  });
+
+  it('they go on at once when the terminal loses focus, and when it is closed', () => {
+    const { term } = mount();
+    key(term);
+    act(() => void term.textarea.dispatchEvent(new FocusEvent('blur')));
+    expect(typing()).toBe(false);
+    key(term);
+    expect(typing()).toBe(true);
+    act(() => root.render(createElement('div')));
+    expect(typing()).toBe(false);
   });
 });
 
@@ -1440,6 +1774,39 @@ describe('PtyView: reconnecting where it left off (terminal-rendering.md, "Reatt
     expect(overlay()).toBeNull();
   });
 
+  it('a restored GPU context on a child canvas clears every terminal once, after xterm handles the event', () => {
+    const { term: first } = mount();
+    const { term: second } = mount();
+    const canvas = document.createElement('canvas');
+    first.element.append(canvas);
+    act(() => {
+      canvas.dispatchEvent(new Event('webglcontextrestored'));
+      second.element.dispatchEvent(new Event('webglcontextrestored'));
+    });
+    expect([first.atlasCleared, second.atlasCleared]).toEqual([0, 0]);
+    act(() => void vi.advanceTimersByTime(COALESCE_MS));
+    expect([first.atlasCleared, second.atlasCleared]).toEqual([1, 1]);
+    act(() => {
+      canvas.dispatchEvent(new Event('webglcontextrestored'));
+    });
+    act(() => void vi.advanceTimersByTime(COALESCE_MS));
+    expect([first.atlasCleared, second.atlasCleared]).toEqual([2, 2]);
+  });
+
+  it('reported (macOS: most characters missing after a host restart): a reconnect draws the glyph atlas again, once; the first screen doesn’t', () => {
+    const { term } = connectedThenDropped(['abc']);
+    act(() => void vi.advanceTimersByTime(1000));
+    expect(term.atlasCleared).toBe(0); // the first screen is drawn on a fresh atlas
+    act(() => void vi.advanceTimersByTime(0));
+    const again = next();
+    again.serverOpen();
+    act(() =>
+      again.control({ type: 'replay', data: 'missed', cols: h.FIT.cols, rows: h.FIT.rows, stream: S, offset: 1009, resumed: true }),
+    );
+    act(() => void vi.advanceTimersByTime(1000));
+    expect(term.atlasCleared).toBe(1);
+  });
+
   it('what it missed, sent mid-session (it fell behind and was caught up from the host’s tail), is drawn on the screen it has: scrollback, scroll position and selection kept', () => {
     const { ws, term } = mount();
     ws.serverOpen();
@@ -1661,5 +2028,659 @@ describe('PtyView: reconnecting where it left off (terminal-rendering.md, "Reatt
     act(() => void vi.advanceTimersByTime(10_000));
     expect(FakeWebSocket.instances).toHaveLength(1);
     expect(term.writes.join('')).toMatch(/connection closed.*press Enter to reconnect/);
+  });
+});
+
+describe('PtyView — paths it prints (terminal-links.ts)', () => {
+  interface LinkLike {
+    text: string;
+    range: unknown;
+    activate: (e: MouseEvent, text: string) => void;
+    hover?: (e: MouseEvent, text: string) => void;
+    leave?: (e: MouseEvent, text: string) => void;
+  }
+  type Provider = { provideLinks: (y: number, cb: (links: LinkLike[] | undefined) => void) => void };
+  type Wire = { raw: string; path: string | null; kind: string; opens: string | null };
+
+  // A buffer line as xterm gives it: one cell per character.
+  const cells = (text: string) => ({
+    isWrapped: false,
+    length: 80,
+    getCell: (x: number) => ({ getChars: () => text[x] ?? '', getWidth: () => 1 }),
+  });
+  const show = (term: InstanceType<typeof h.FakeTerminal>, rows: string[]) => {
+    // Cells, not text: what the link provider reads (the other tests' lines carry text only).
+    term.buffer.active.getLine = ((y: number) => (rows[y] === undefined ? undefined : cells(rows[y]))) as never;
+  };
+  const linksOn = (term: InstanceType<typeof h.FakeTerminal>, lineNumber: number) =>
+    new Promise<LinkLike[] | undefined>((resolve) => (term.linkProviders[0] as Provider).provideLinks(lineNumber, resolve));
+  const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+
+  let answers: Record<string, Wire>;
+  let openStatus: number;
+  let fetchMock: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    answers = {};
+    openStatus = 200;
+    fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { paths?: string[] };
+      if (url.endsWith('/terminal-paths/resolve'))
+        return new Response(
+          JSON.stringify({ results: (body.paths ?? []).map((p) => answers[p] ?? { raw: p, path: null, kind: 'missing', opens: null }) }),
+        );
+      if (url.endsWith('/terminal-paths/open'))
+        return new Response(JSON.stringify(openStatus === 200 ? { ok: true, opened: 'x' } : { error: 'missing' }), { status: openStatus });
+      return new Response('{}');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const opens = () =>
+    fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/terminal-paths/open')).map(([, init]) => JSON.parse(String(init.body)));
+
+  it('a path that exists is a link: a plain click opens it, its right-click menu says where it is', async () => {
+    const { term } = mount('s1');
+    show(term, ['', 'see src/a.ts and gone.ts now']);
+    answers['src/a.ts'] = { raw: 'src/a.ts', path: '/w/src/a.ts', kind: 'file', opens: 'editor' };
+    const links = (await linksOn(term, 2)) ?? [];
+    expect(links.map((l) => [l.text, l.range])).toEqual([['src/a.ts', { start: { x: 5, y: 2 }, end: { x: 12, y: 2 } }]]);
+
+    links[0].activate(new MouseEvent('mouseup', { button: 1 }), 'src/a.ts');
+    links[0].activate(new MouseEvent('mouseup', { button: 0 }), 'src/a.ts');
+    await settle();
+    expect(opens()).toEqual([{ path: 'src/a.ts', how: 'default' }]);
+
+    const host = container.querySelector<HTMLElement>('.wd-pty-host')!;
+    links[0].hover?.(new MouseEvent('mousemove'), 'src/a.ts');
+    expect(host.title).toBe('/w/src/a.ts');
+    const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 20 });
+    act(() => void host.dispatchEvent(menu));
+    expect(menu.defaultPrevented).toBe(true);
+    expect([...document.querySelectorAll('.wd-row-menu-item')].map((b) => b.textContent)).toEqual([
+      'Open',
+      'Open in editor',
+      expect.stringMatching(/^(Reveal in Finder|Show in Explorer|Show in file manager)$/),
+      'Copy path',
+    ]);
+    expect(document.querySelector('.wd-row-menu-footer')?.textContent).toBe('/w/src/a.ts');
+    act(() => document.querySelectorAll<HTMLButtonElement>('.wd-row-menu-item')[1].click());
+    await settle();
+    expect(opens().at(-1)).toEqual({ path: 'src/a.ts', how: 'editor' });
+    expect(document.querySelector('.wd-row-menu')).toBeNull();
+
+    // Off the link: the browser's own menu.
+    links[0].leave?.(new MouseEvent('mouseleave'), 'src/a.ts');
+    expect(host.title).toBe('');
+    const plain = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    act(() => void host.dispatchEvent(plain));
+    expect(plain.defaultPrevented).toBe(false);
+  });
+
+  it('a path that does not exist is no link, nor is anything when the server refuses', async () => {
+    const { term } = mount('s1');
+    show(term, ['see gone.ts here']);
+    expect(await linksOn(term, 1)).toBeUndefined();
+    fetchMock.mockImplementation(async () => new Response('{"error":"unknown session"}', { status: 404 }));
+    show(term, ['see other.ts here']);
+    expect(await linksOn(term, 1)).toBeUndefined();
+  });
+
+  it('a bare name several files have opens the code search with it typed in', async () => {
+    const { term } = mount('s1');
+    show(term, ['in SessionRail.tsx:202']);
+    answers['SessionRail.tsx:202'] = { raw: 'SessionRail.tsx:202', path: null, kind: 'ambiguous', opens: 'search' };
+    const links = (await linksOn(term, 1)) ?? [];
+    const asked = vi.fn();
+    window.addEventListener('work:code-search', asked);
+    try {
+      links[0].activate(new MouseEvent('mouseup', { button: 0 }), links[0].text);
+    } finally {
+      window.removeEventListener('work:code-search', asked);
+    }
+    expect((asked.mock.calls[0][0] as CustomEvent).detail).toEqual({ sessionId: 's1', query: 'SessionRail.tsx' });
+    expect(opens()).toEqual([]);
+  });
+
+  it('a file:// hyperlink opens on the server; a failure says so in a toast', async () => {
+    const { term } = mount('s1');
+    openStatus = 404;
+    const handler = (term.opts as { linkHandler: { activate: (e: MouseEvent, uri: string) => void } }).linkHandler;
+    handler.activate(new MouseEvent('mouseup', { button: 2 }), 'file:///tmp/x.html'); // a right-click's release
+    handler.activate(new MouseEvent('click'), 'file:///tmp/x.html');
+    await settle();
+    expect(opens()).toEqual([{ path: 'file:///tmp/x.html', how: 'default' }]);
+    expect(document.querySelector('.wd-toast')?.textContent).toBe('Couldn’t open file:///tmp/x.html: there is no such file here.');
+  });
+
+  /** Hover the first link and right-click the terminal: the path menu's buttons. */
+  const openMenu = async (found: Wire) => {
+    const { term } = mount('s1');
+    show(term, [`see ${found.raw} now`]);
+    answers[found.raw] = found;
+    const links = (await linksOn(term, 1)) ?? [];
+    links[0].hover?.(new MouseEvent('mousemove'), found.raw);
+    const host = container.querySelector<HTMLElement>('.wd-pty-host')!;
+    act(() => void host.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 20 })));
+    return { term, links, host, items: [...document.querySelectorAll<HTMLButtonElement>('.wd-row-menu-item')] };
+  };
+  const file: Wire = { raw: 'src/a.ts', path: '/w/src/a.ts', kind: 'file', opens: 'editor' };
+
+  it('the menu: Open asks for the default app, Reveal for the file manager', async () => {
+    const { items } = await openMenu(file);
+    act(() => items[0].click());
+    await settle();
+    expect(opens().at(-1)).toEqual({ path: 'src/a.ts', how: 'default' });
+    const again = await openMenu(file);
+    act(() => again.items[2].click());
+    await settle();
+    expect(opens().at(-1)).toEqual({ path: 'src/a.ts', how: 'reveal' });
+  });
+
+  it('Copy path writes the real path to the clipboard and says so', async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const { items } = await openMenu(file);
+    act(() => items[3].click());
+    await settle();
+    expect(writeText).toHaveBeenCalledWith('/w/src/a.ts');
+    expect(document.querySelector('.wd-toast')?.textContent).toBe('Copied /w/src/a.ts');
+  });
+
+  it('Copy path says so when the clipboard refuses', async () => {
+    const writeText = vi.fn(async () => Promise.reject(new Error('denied')));
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const { items } = await openMenu(file);
+    act(() => items[3].click());
+    await settle();
+    expect(document.querySelector('.wd-toast')?.textContent).toBe('Couldn’t copy the path.');
+  });
+
+  it('an ambiguous bare name has one menu item: the code search', async () => {
+    const asked = vi.fn();
+    window.addEventListener('work:code-search', asked);
+    try {
+      const { items } = await openMenu({ raw: 'server.ts:9', path: null, kind: 'ambiguous', opens: 'search' });
+      expect(items.map((b) => b.textContent)).toEqual(['Search the code for “server.ts”']);
+      act(() => items[0].click());
+    } finally {
+      window.removeEventListener('work:code-search', asked);
+    }
+    expect((asked.mock.calls[0][0] as CustomEvent).detail).toEqual({ sessionId: 's1', query: 'server.ts' });
+    expect(opens()).toEqual([]);
+  });
+
+  it('after unmount the link provider is gone and the right-click is the browser’s again', async () => {
+    const { term, links, host } = await openMenu(file);
+    act(() => document.querySelectorAll<HTMLButtonElement>('.wd-row-menu-item')[0].click());
+    await settle();
+    expect(links).toHaveLength(1);
+    expect(term.linkProviders).toHaveLength(1);
+    act(() => root.render(createElement('div')));
+    expect(term.linkProviders).toHaveLength(0);
+    const after = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    act(() => void host.dispatchEvent(after));
+    expect(after.defaultPrevented).toBe(false);
+  });
+
+  it('a lookup that rejects still answers xterm, with no links', async () => {
+    const { term } = mount('s1');
+    show(term, ['see src/a.ts now']);
+    fetchMock.mockImplementation(async () => Promise.reject(new Error('network down')));
+    expect(await linksOn(term, 1)).toBeUndefined();
+  });
+});
+
+describe('PtyView takes Settings → Theme', () => {
+  const tokyo: TerminalStyle = {
+    themeId: 'tokyo-night',
+    theme: { ...TERMINAL_THEMES.find((t) => t.id === 'tokyo-night')!.palette },
+    fontFamily: `"JetBrains Mono", ${DEFAULT_TERMINAL_STYLE.fontFamily}`,
+    fontSize: 16,
+    lineHeight: 1.2,
+  };
+  const render = (active = true) => act(() => root.render(createElement(PtyView, { sessionId: 's1', active })));
+  const resizes = (ws: FakeWebSocket) => ws.sent.filter((m) => (m as { type: string }).type === 'resize');
+  /** Mounted and past the replay: the socket ready, our size sent once. */
+  const ready = () => {
+    render();
+    const ws = FakeWebSocket.instances.at(-1)!;
+    ws.serverOpen();
+    act(() => ws.control({ type: 'replay', data: 'x', cols: 10, rows: 5 }));
+    return { ws, term: h.terms.at(-1)! };
+  };
+
+  it('with nothing set it is built as before: 13 px, the Cascadia stack, #1e1e1e / #d4d4d4', () => {
+    const { term } = mount();
+    expect(term.opts).toMatchObject({ fontSize: 13, lineHeight: 1, fontFamily: DEFAULT_TERMINAL_STYLE.fontFamily });
+    expect(term.opts.fontFamily).toMatch(/^"Cascadia Code"/);
+    expect(term.opts.theme).toMatchObject({ background: '#1e1e1e', foreground: '#d4d4d4' });
+    expect(term.opts.theme).toEqual(DEFAULT_TERMINAL_STYLE.theme);
+  });
+
+  it("is built with the style's font, size, line height and colours (a copy of the theme: xterm keeps it)", () => {
+    st.style = tokyo;
+    const { term } = mount();
+    expect(term.opts).toMatchObject({ fontSize: 16, lineHeight: 1.2, fontFamily: tokyo.fontFamily });
+    expect(term.opts.theme).toEqual(tokyo.theme);
+    expect(term.opts.theme).not.toBe(tokyo.theme);
+  });
+
+  it('a changed style restyles the open terminal: same terminal, same socket, the PTY resized only when the grid changed', () => {
+    const { ws, term } = ready();
+    expect(resizes(ws)).toHaveLength(1);
+    const before = { ...h.FIT };
+    try {
+      // A bigger font: fewer columns and rows fit.
+      h.FIT.cols = 90;
+      h.FIT.rows = 28;
+      st.style = tokyo;
+      render();
+      expect(h.terms).toEqual([term]);
+      expect(FakeWebSocket.instances).toEqual([ws]);
+      expect(ws.closed).toBe(false);
+      expect(term.disposed).toBe(false);
+      expect(term.options).toMatchObject({ fontSize: 16, lineHeight: 1.2, fontFamily: tokyo.fontFamily });
+      expect(term.options.theme).toEqual(tokyo.theme);
+      expect(resizes(ws)).toHaveLength(2);
+      expect(resizes(ws).at(-1)).toEqual({ type: 'resize', cols: 90, rows: 28 });
+
+      // Only the colours: the grid stays, nothing is sent.
+      st.style = { ...tokyo, themeId: 'dracula', theme: { ...TERMINAL_THEMES.find((t) => t.id === 'dracula')!.palette } };
+      render();
+      expect(term.options.theme).toMatchObject({ background: '#282a36' });
+      expect(resizes(ws)).toHaveLength(2);
+      expect(FakeWebSocket.instances).toEqual([ws]);
+    } finally {
+      Object.assign(h.FIT, before);
+    }
+  });
+
+  it('a font change that still fits the same grid restyles without resizing the PTY', () => {
+    const { ws, term } = ready();
+    st.style = { ...DEFAULT_TERMINAL_STYLE, fontSize: 14, fontFamily: tokyo.fontFamily };
+    render();
+    expect(term.options).toMatchObject({ fontSize: 14, fontFamily: tokyo.fontFamily });
+    expect(resizes(ws)).toHaveLength(1);
+  });
+
+  it('a reconnect after a restyle builds the new terminal with the style it has now; the next change goes to it, never the disposed one', () => {
+    const { term: first } = ready();
+    st.style = tokyo;
+    render();
+    act(() => requestTerminalReconnect('s1'));
+    const second = h.terms.at(-1)!;
+    expect(second).not.toBe(first);
+    expect(first.disposed).toBe(true);
+    expect(second.opts).toMatchObject({ fontSize: 16, lineHeight: 1.2, fontFamily: tokyo.fontFamily });
+    expect(second.opts.theme).toEqual(tokyo.theme);
+
+    const firstOptions = { ...first.options };
+    st.style = DEFAULT_TERMINAL_STYLE;
+    render();
+    expect(second.options).toMatchObject({ fontSize: 13, lineHeight: 1, fontFamily: DEFAULT_TERMINAL_STYLE.fontFamily });
+    expect(second.options.theme).toEqual(DEFAULT_TERMINAL_STYLE.theme);
+    expect(first.options).toEqual(firstOptions);
+  });
+
+  it('a re-render with the same style sends nothing', () => {
+    const { ws } = ready();
+    const sent = ws.sent.length;
+    render();
+    render();
+    expect(ws.sent).toHaveLength(sent);
+  });
+
+  it('hidden in the deck it restyles but sends nothing; shown, it refits and sends its size', () => {
+    const { ws, term } = ready();
+    render(false);
+    const before = { ...h.FIT };
+    try {
+      h.FIT.cols = 90;
+      h.FIT.rows = 28;
+      st.style = tokyo;
+      render(false);
+      expect(term.options).toMatchObject({ fontSize: 16 });
+      expect(resizes(ws)).toHaveLength(1);
+
+      render(true);
+      expect(resizes(ws).at(-1)).toEqual({ type: 'resize', cols: 90, rows: 28 });
+      expect(FakeWebSocket.instances).toEqual([ws]);
+    } finally {
+      Object.assign(h.FIT, before);
+    }
+  });
+});
+
+describe('PtyView: the dictation box', () => {
+  const ready = (sessionId = 's1') => {
+    act(() => root.render(createElement(PtyView, { sessionId, dictation: true })));
+    const ws = FakeWebSocket.instances.at(-1)!;
+    const term = h.terms.at(-1)!;
+    ws.serverOpen();
+    act(() => ws.control({ type: 'replay', data: '', cols: h.FIT.cols, rows: h.FIT.rows }));
+    ws.sent.length = 0;
+    return { ws, term };
+  };
+  const box = () => container.querySelector<HTMLTextAreaElement>('.wd-dictation-text');
+  const typeInBox = (text: string) => {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box()!, text);
+      box()!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  it("opens on the Terminal tab's Dictate; Enter types it in as a paste (bracketed, multi-line), then Enter on its own", async () => {
+    const { ws, term } = ready();
+    term.modes.bracketedPasteMode = true;
+    const { requestDictation } = await import('../../src/web/src/state/dictation-request.js');
+    act(() => requestDictation('s1'));
+    expect(box()).not.toBeNull();
+    typeInBox('first line\nsecond line');
+    act(() => {
+      box()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    expect(box()).toBeNull();
+    expect(ws.sent).toEqual([{ type: 'input', data: '\x1b[200~first line\rsecond line\x1b[201~' }]);
+    await act(async () => new Promise((r) => setTimeout(r, 100)));
+    expect(ws.sent.at(-1)).toEqual({ type: 'input', data: '\r' });
+  });
+
+  it("⌘' opens it on a Mac (from the terminal too: caught before xterm); another session's request doesn't", async () => {
+    asPlatform(MAC);
+    ready();
+    const { requestDictation } = await import('../../src/web/src/state/dictation-request.js');
+    act(() => requestDictation('other'));
+    expect(box()).toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Quote', key: "'", metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(box()).not.toBeNull();
+  });
+
+  it('another session shown: the box closes (no listening while hidden); shown again, it is back with its text', async () => {
+    const { ws } = ready();
+    const { requestDictation } = await import('../../src/web/src/state/dictation-request.js');
+    act(() => requestDictation('s1'));
+    typeInBox('half a thought');
+    act(() => root.render(createElement(PtyView, { sessionId: 's1', dictation: true, active: false })));
+    expect(box()).toBeNull();
+    act(() => root.render(createElement(PtyView, { sessionId: 's1', dictation: true, active: true })));
+    expect(box()!.value).toBe('half a thought');
+    // Discarded, it is gone for good: shown again later, no box.
+    act(() => {
+      box()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    act(() => root.render(createElement(PtyView, { sessionId: 's1', dictation: true, active: false })));
+    act(() => root.render(createElement(PtyView, { sessionId: 's1', dictation: true, active: true })));
+    expect(box()).toBeNull();
+    expect(ws.sent.filter((m) => (m as { type: string }).type === 'input')).toEqual([]);
+  });
+
+  it('Send with an empty box types nothing — no Enter alone — and the box stays', async () => {
+    const { ws } = ready();
+    const { requestDictation } = await import('../../src/web/src/state/dictation-request.js');
+    act(() => requestDictation('s1'));
+    act(() => {
+      box()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    await act(async () => new Promise((r) => setTimeout(r, 100)));
+    expect(ws.sent.filter((m) => (m as { type: string }).type === 'input')).toEqual([]);
+    expect(box()).not.toBeNull();
+  });
+
+  const shortcut = () =>
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Quote', key: "'", metaKey: true, bubbles: true, cancelable: true }));
+    });
+
+  it('the shortcut again, while the box is open, turns the mic off and on', async () => {
+    asPlatform(MAC);
+    vi.stubGlobal('webkitSpeechRecognition', FakeRecognition);
+    try {
+      ready();
+      shortcut();
+      await act(async () => new Promise((r) => setTimeout(r, 0)));
+      const first = FakeRecognition.last;
+      expect(first.starts).toBe(1);
+      shortcut();
+      expect(first.aborted).toBe(true);
+      expect(container.querySelector('.wd-dictation-mic')!.getAttribute('aria-pressed')).toBe('false');
+      shortcut();
+      await act(async () => new Promise((r) => setTimeout(r, 0)));
+      expect(FakeRecognition.instances.length).toBe(2);
+      expect(box()).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      FakeRecognition.reset();
+    }
+  });
+
+  it('the shortcut opens nothing on a terminal not shown, or while a dialog is up', () => {
+    asPlatform(MAC);
+    act(() => root.render(createElement(PtyView, { sessionId: 's1', dictation: true, active: false })));
+    shortcut();
+    expect(box()).toBeNull();
+    act(() => root.render(createElement(PtyView, { sessionId: 's1', dictation: true, active: true })));
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    document.body.appendChild(dialog);
+    try {
+      shortcut();
+      expect(box()).toBeNull();
+    } finally {
+      dialog.remove();
+    }
+    shortcut();
+    expect(box()).not.toBeNull();
+  });
+
+  it('into a session that has exited: nothing typed, no Enter (it would start the session again); the box stays with its text and says why', async () => {
+    const { ws } = ready();
+    act(() => ws.control({ type: 'exit', code: 1 }));
+    ws.sent.length = 0;
+    const sockets = FakeWebSocket.instances.length;
+    const { requestDictation } = await import('../../src/web/src/state/dictation-request.js');
+    act(() => requestDictation('s1'));
+    typeInBox('please rerun the tests');
+    act(() => {
+      box()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    await act(async () => new Promise((r) => setTimeout(r, 100)));
+    expect(ws.sent.filter((m) => (m as { type: string }).type === 'input')).toEqual([]);
+    expect(FakeWebSocket.instances.length).toBe(sockets);
+    expect(box()!.value).toBe('please rerun the tests');
+    expect(container.querySelector('.wd-dictation-problem')!.textContent).toMatch(/exited/);
+  });
+
+  it('a terminal without dictation (a login, the assistant) never opens one', async () => {
+    mount();
+    const { requestDictation } = await import('../../src/web/src/state/dictation-request.js');
+    act(() => requestDictation('s1'));
+    expect(box()).toBeNull();
+  });
+});
+
+describe('PtyView: a dictated message to an agent says so (DICTATED_MARKER)', () => {
+  const MARK = '(dictated: may contain speech-to-text errors) ';
+  const box = () => container.querySelector<HTMLTextAreaElement>('.wd-dictation-text');
+  const inputs = (ws: FakeWebSocket) => ws.sent.filter((m) => (m as { type: string }).type === 'input');
+  const open = async (props: { agent?: boolean } = { agent: true }) => {
+    vi.stubGlobal('webkitSpeechRecognition', FakeRecognition);
+    act(() => root.render(createElement(PtyView, { sessionId: 's1', dictation: true, ...props })));
+    const ws = FakeWebSocket.instances.at(-1)!;
+    const term = h.terms.at(-1)!;
+    ws.serverOpen();
+    act(() => ws.control({ type: 'replay', data: '', cols: h.FIT.cols, rows: h.FIT.rows }));
+    ws.sent.length = 0;
+    const { requestDictation } = await import('../../src/web/src/state/dictation-request.js');
+    act(() => requestDictation('s1'));
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    return { ws, term };
+  };
+  const key = (init: KeyboardEventInit) =>
+    act(() => {
+      box()!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+    });
+  afterEach(() => {
+    st.marker = true;
+    vi.unstubAllGlobals();
+    FakeRecognition.reset();
+  });
+
+  it('speech went in, into the agent: the marker first, inside the one bracketed paste; then Enter', async () => {
+    const { ws, term } = await open();
+    term.modes.bracketedPasteMode = true;
+    act(() => FakeRecognition.last.hear('rerun the tests', true));
+    key({ key: 'Enter' });
+    expect(inputs(ws)).toEqual([{ type: 'input', data: `\x1b[200~${MARK}rerun the tests\x1b[201~` }]);
+    await act(async () => new Promise((r) => setTimeout(r, 100)));
+    expect(inputs(ws).at(-1)).toEqual({ type: 'input', data: '\r' });
+  });
+
+  it('Insert gets it too (no Enter)', async () => {
+    const { ws } = await open();
+    act(() => FakeRecognition.last.hear('look at the logs', true));
+    key({ key: 'Enter', altKey: true });
+    await act(async () => new Promise((r) => setTimeout(r, 100)));
+    expect(inputs(ws)).toEqual([{ type: 'input', data: `${MARK}look at the logs` }]);
+  });
+
+  it('typed only: no marker', async () => {
+    const { ws } = await open();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box()!, 'typed by hand');
+      box()!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    key({ key: 'Enter', altKey: true });
+    expect(inputs(ws)).toEqual([{ type: 'input', data: 'typed by hand' }]);
+  });
+
+  it('a terminal not running an agent (a plain shell): no marker, it would break the command', async () => {
+    const { ws } = await open({});
+    act(() => FakeRecognition.last.hear('git status', true));
+    key({ key: 'Enter', altKey: true });
+    expect(inputs(ws)).toEqual([{ type: 'input', data: 'git status' }]);
+  });
+
+  it('the setting off: no marker', async () => {
+    st.marker = false;
+    const { ws } = await open();
+    act(() => FakeRecognition.last.hear('rerun the tests', true));
+    key({ key: 'Enter', altKey: true });
+    expect(inputs(ws)).toEqual([{ type: 'input', data: 'rerun the tests' }]);
+  });
+
+  it('an empty send still does nothing', async () => {
+    const { ws } = await open();
+    act(() => FakeRecognition.last.hear('send it', true));
+    await act(async () => new Promise((r) => setTimeout(r, 100)));
+    expect(inputs(ws)).toEqual([]);
+    expect(box()).not.toBeNull();
+  });
+
+  it('a box kept while another session showed keeps knowing speech went in', async () => {
+    const { ws } = await open();
+    act(() => FakeRecognition.last.hear('half a thought', true));
+    act(() => root.render(createElement(PtyView, { sessionId: 's1', dictation: true, agent: true, active: false })));
+    act(() => root.render(createElement(PtyView, { sessionId: 's1', dictation: true, agent: true, active: true })));
+    expect(box()!.value).toBe('half a thought');
+    key({ key: 'Enter', altKey: true });
+    expect(inputs(ws)).toEqual([{ type: 'input', data: `${MARK}half a thought` }]);
+  });
+});
+
+describe('PtyView: hidden in the deck, it draws its output once a second (output-pace.ts)', () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  /** Connected, its screen drawn, then hidden; what it wrote and sent until then forgotten. */
+  const hiddenTerminal = () => {
+    const { ws, term } = mount();
+    ws.serverOpen();
+    act(() => ws.control({ type: 'replay', data: '', cols: h.FIT.cols, rows: h.FIT.rows }));
+    act(() => root.render(createElement(PtyView, { sessionId: 's1', active: false })));
+    term.writes.length = 0;
+    ws.sent.length = 0;
+    return { ws, term };
+  };
+  const show = () => act(() => root.render(createElement(PtyView, { sessionId: 's1', active: true })));
+
+  it('holds what arrives and writes it as one write a second later; shown, it writes as output comes', () => {
+    const { ws, term } = hiddenTerminal();
+    act(() => ws.binary('one '));
+    act(() => ws.binary('two'));
+    expect(term.writes).toEqual([]);
+    act(() => void vi.advanceTimersByTime(HIDDEN_PACE_MS - 1));
+    expect(term.writes).toEqual([]);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(term.writes).toEqual(['one two']);
+    show();
+    act(() => ws.binary('three'));
+    expect(term.writes).toEqual(['one two', 'three']);
+  });
+
+  it('writes at once output that asks the terminal something: its answer is not kept waiting', () => {
+    const { ws, term } = hiddenTerminal();
+    act(() => ws.binary('drawing'));
+    act(() => ws.binary('\x1b[6n'));
+    expect(term.writes).toEqual(['drawing\x1b[6n']);
+  });
+
+  it('acks what it held only once it is drawn', () => {
+    const { ws } = hiddenTerminal();
+    act(() => ws.binary('a'.repeat(ACK_EVERY)));
+    expect(ws.sent).toEqual([]);
+    act(() => void vi.advanceTimersByTime(HIDDEN_PACE_MS));
+    expect(ws.sent).toEqual([{ type: 'ack', chars: ACK_EVERY }]);
+  });
+
+  it('writes what it held before the line that says the session exited', () => {
+    const { ws, term } = hiddenTerminal();
+    act(() => ws.binary('held'));
+    act(() => ws.control({ type: 'exit', code: 0 }));
+    expect(term.writes[0]).toBe('held');
+    expect(term.writes[1]).toContain('session exited');
+  });
+
+  it('writes what it held before a screen it is sent', () => {
+    const { ws, term } = hiddenTerminal();
+    act(() => ws.binary('held'));
+    act(() => ws.control({ type: 'replay', data: 'SCREEN', cols: h.FIT.cols, rows: h.FIT.rows }));
+    expect(term.writes[0]).toBe('held');
+    expect(term.writes.join('')).toContain('SCREEN');
+    expect(term.writes.join('').indexOf('held')).toBeLessThan(term.writes.join('').indexOf('SCREEN'));
+  });
+
+  it('writes what it held when the connection closes', () => {
+    const { ws, term } = hiddenTerminal();
+    act(() => ws.binary('held'));
+    act(() => ws.serverClose());
+    expect(term.writes[0]).toBe('held');
+  });
+
+  it('shown again, what it held is parsed first, and only then is it fitted and its size sent', () => {
+    const { ws, term } = hiddenTerminal();
+    act(() => ws.binary('held'));
+    term.deferWrites = true;
+    show();
+    expect(term.writes).toEqual(['held']);
+    expect(ws.sent.filter((f) => (f as { type?: string }).type === 'resize')).toEqual([]);
+    act(() => term.parsed());
+    expect(ws.sent).toContainEqual({ type: 'resize', cols: term.cols, rows: term.rows });
+  });
+
+  it('shown again with nothing held, it is fitted at once', () => {
+    const { ws, term } = hiddenTerminal();
+    term.deferWrites = true;
+    show();
+    expect(ws.sent).toContainEqual({ type: 'resize', cols: term.cols, rows: term.rows });
+  });
+
+  it('writes nothing once it is gone', () => {
+    const { ws, term } = hiddenTerminal();
+    act(() => ws.binary('held'));
+    act(() => root.render(null));
+    act(() => void vi.advanceTimersByTime(HIDDEN_PACE_MS * 2));
+    expect(term.writes).toEqual([]);
   });
 });

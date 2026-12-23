@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { CodeFileWire, CodeFilesWire, CodeSearchWire } from '../../src/core/api-types.js';
-import { isSearchKey, matchRange, searchGroups, SHOWN } from '../../src/web/src/state/code-search-view.js';
+import { matchRange, searchGroups, searchKeyRuns, SHOWN } from '../../src/web/src/state/code-search-view.js';
 import { codeEntries, filterEntries } from '../../src/web/src/state/code-tree.js';
 import { demoCodeSearch } from '../../src/server/demo/demo-code.js';
 import { parseGitDiff } from '../../src/core/diff/diff-parse.js';
@@ -120,17 +120,12 @@ const type = (input: HTMLInputElement, value: string) =>
   });
 
 describe('the Ctrl+T box', () => {
-  it('Ctrl+T opens it only in the desktop app (a browser tab keeps it), not for an archived session, not over a dialog', () => {
-    const ctrlT = { ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: 't' };
-    const app = { inApp: true, archived: false, modal: false, searching: false };
-    expect(isSearchKey(ctrlT, app)).toBe(true);
-    expect(isSearchKey({ ...ctrlT, ctrlKey: false, metaKey: true }, app)).toBe(true); // ⌘T
-    expect(isSearchKey(ctrlT, { ...app, inApp: false })).toBe(false);
-    expect(isSearchKey(ctrlT, { ...app, archived: true })).toBe(false);
-    expect(isSearchKey(ctrlT, { ...app, modal: true })).toBe(false);
-    expect(isSearchKey(ctrlT, { ...app, modal: true, searching: true })).toBe(true); // its own: closes it
-    expect(isSearchKey({ ...ctrlT, shiftKey: true }, app)).toBe(false); // reopen a tab
-    expect(isSearchKey({ ...ctrlT, key: 'p' }, app)).toBe(false);
+  it('its key opens it, not for an archived session, not over a dialog (its own excepted: the key closes it)', () => {
+    const at = { archived: false, modal: false, searching: false };
+    expect(searchKeyRuns(at)).toBe(true);
+    expect(searchKeyRuns({ ...at, archived: true })).toBe(false);
+    expect(searchKeyRuns({ ...at, modal: true })).toBe(false);
+    expect(searchKeyRuns({ ...at, modal: true, searching: true })).toBe(true);
   });
 
   it("an earlier search's failure goes once you type on: the files that match show", async () => {
@@ -170,6 +165,18 @@ describe('the Ctrl+T box', () => {
     act(() => void input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
     expect(onClose).toHaveBeenCalled();
     expect(onPick).toHaveBeenCalledWith({ repo: 'api', path: 'src/Keys.cs', line: 2 });
+  });
+
+  it('opened with a query (a bare name clicked in the terminal): the box starts with it, and it is searched for', async () => {
+    vi.useFakeTimers();
+    act(() => root.render(createElement(CodeSearch, { sessionId: 's1', initialQuery: 'keys', onPick: vi.fn(), onClose: vi.fn() })));
+    const input = container.querySelector<HTMLInputElement>('.wd-switcher-input')!;
+    expect(input.value).toBe('keys');
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 4]); // all of it: typing replaces it
+    await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
+    expect(h.search.mock.calls[0].slice(0, 2)).toEqual(['s1', 'keys']);
+    expect(container.textContent).toContain('Keys.cs');
   });
 
   it('↓ before any results is no harm: once they come, Enter opens the first', async () => {

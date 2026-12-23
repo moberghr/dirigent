@@ -3,12 +3,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { SessionSummary } from '../../src/web/src/api/client.js';
-import { sessionMenuItems, type SessionMenuActions } from '../../src/web/src/state/session-menu.js';
+import { DETACH_HINT, sessionMenuItems, type SessionMenuActions } from '../../src/web/src/state/session-menu.js';
 import { SessionRail } from '../../src/web/src/components/Dashboard/SessionRail.js';
 import { Menu } from '../../src/web/src/ui/index.js';
 import { Toast, useToast } from '../../src/web/src/components/Dashboard/Toast.js';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+/** A rail row's card: what its tooltip said (hovered, after the card's wait). */
+function railCardText(row: Element): string {
+  vi.useFakeTimers();
+  try {
+    act(() => {
+      row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      vi.advanceTimersByTime(400);
+    });
+    const text = document.querySelector('.wd-rail-card')?.textContent ?? '';
+    act(() => {
+      row.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+      vi.advanceTimersByTime(400);
+    });
+    return text;
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 const now = new Date().toISOString();
 const session = (id: string, extra: Partial<SessionSummary> = {}): SessionSummary =>
@@ -88,6 +107,21 @@ describe('sessionMenuItems', () => {
     ]);
   });
 
+  it('Move to top level: only on a live session another one started, saying what it costs', () => {
+    const calls: string[] = [];
+    const a = { ...actions(), detach: (x: SessionSummary) => void calls.push(`detach ${x.id}`) };
+    expect(sessionMenuItems(session('top'), a).map((i) => i.label)).not.toContain('Move to top level');
+    expect(sessionMenuItems(session('gone', { startedBy: 'boss', archivedAt: now }), a).map((i) => i.label)).not.toContain(
+      'Move to top level',
+    );
+    expect(sessionMenuItems(session('k', { startedBy: 'boss' }), actions()).map((i) => i.label)).not.toContain('Move to top level');
+    const item = sessionMenuItems(session('k', { startedBy: 'boss' }), a).find((i) => i.label === 'Move to top level');
+    expect(item?.hint).toBe(DETACH_HINT);
+    expect(DETACH_HINT).toContain('can no longer send to it or finish it');
+    item!.run();
+    expect(calls).toEqual(['detach k']);
+  });
+
   it('a snoozed one offers Unsnooze instead', () => {
     const labels = sessionMenuItems(session('z', { snoozed: { until: null } }), actions()).map((i) => i.label);
     expect(labels).toContain('Unsnooze');
@@ -100,6 +134,28 @@ describe('sessionMenuItems', () => {
       'Copy branch name',
       'Delete…',
     ]);
+  });
+});
+
+describe('the rail is handed the accounts', () => {
+  it("a row's card names the default account once there are several, with its organisation", () => {
+    const account = (name: string, identity?: { email: string; organization: string }) => ({
+      name,
+      dir: `~/.claude-${name}`,
+      isDefault: name === 'default',
+      loggedIn: true,
+      ...(identity ? { identity } : {}),
+    });
+    const props = { sessions: [session('a')], activeSessionId: null, onSelect: () => {}, onNewWorktree: () => {} };
+    const title = () => railCardText(container.querySelector<HTMLElement>('.wd-dash-rail-item')!);
+    act(() => root.render(createElement(SessionRail, props)));
+    expect(title()).not.toContain('account');
+    const accounts = { accounts: [account('default', { email: 'ana@example.com', organization: 'Acme' }), account('work')] };
+    act(() => root.render(createElement(SessionRail, { ...props, accounts })));
+    expect(title()).toContain('account default (Acme)');
+    // One account: nothing to tell apart.
+    act(() => root.render(createElement(SessionRail, { ...props, accounts: { accounts: [accounts.accounts[0]!] } })));
+    expect(title()).not.toContain('account');
   });
 });
 

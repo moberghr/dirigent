@@ -7,7 +7,7 @@ import type { WorkConfig } from '../platform/config.js';
 import type { WorktreeSession } from '../sessions/session-types.js';
 import type { SessionAgentWire } from '../api-types.js';
 import { claudeAgent } from './claude/adapter.js';
-import type { AgentAdapter, AgentConversation, LiveAgent } from './types.js';
+import type { AgentAdapter, AgentConversation, LiveAgent, SessionToolOptions } from './types.js';
 import { typeThenEnter } from './typing.js';
 
 export type { AgentAdapter, AgentLaunch, AgentUsageSource, ConversationEntry, LiveAgent, ResumeVia, TurnEdge, WorkHook } from './types.js';
@@ -86,9 +86,24 @@ function plainAgent(id: string): AgentAdapter {
   };
 }
 
-/** Every agent work has an adapter for (whose hooks work web installs, whose running processes it reads). */
+/** Every agent work has an adapter for (whose hooks dirigent web installs, whose running processes it reads). */
 export function knownAgents(): AgentAdapter[] {
   return [...ADAPTERS.values()];
+}
+
+/**
+ * Each known agent learns what its starts must decide at once (`AgentLaunch.warm`), within `capMs`: a host must not
+ * wait long on an agent's CLI before it restores its sessions. Never throws.
+ */
+export async function warmAgents(capMs = 3000, agents: AgentAdapter[] = knownAgents()): Promise<void> {
+  const all = Promise.all(agents.map((a) => a.launch.warm?.().catch((e: unknown) => logSwallowed(`warm ${a.id}`, e))));
+  let timer: NodeJS.Timeout | undefined;
+  const cap = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, capMs);
+    timer.unref?.();
+  });
+  await Promise.race([all.then(() => undefined), cap]);
+  clearTimeout(timer);
 }
 
 /** The newest write any known agent made to its conversations for work in `cwd` (ms; 0: none). */
@@ -149,7 +164,7 @@ export function agentById(id: string): AgentAdapter {
  * by the agent its binary names. One that can't be prepared (its settings file can't be written) starts as it is,
  * without hooks — said in the debug log: a session that doesn't start is worse than one the dashboard sees less of.
  */
-export function sessionToolFor(tool: AiToolSpec, o: { write?: boolean } = {}): AiToolSpec {
+export function sessionToolFor(tool: AiToolSpec, o: SessionToolOptions = {}): AiToolSpec {
   const prepare = agentById(tool.cmd).launch.sessionTool;
   if (!prepare) return tool;
   try {
@@ -157,6 +172,18 @@ export function sessionToolFor(tool: AiToolSpec, o: { write?: boolean } = {}): A
   } catch (e) {
     logSwallowed(`prepare ${tool.cmd}'s hooks`, e);
     return tool;
+  }
+}
+
+/**
+ * Before Dirigent starts a session's agent in `cwd`: the folder trusted on its account (`AgentLaunch.trustFolder`). One that
+ * can't be written is said in the debug log and the agent starts anyway: at worst it asks, as it would have.
+ */
+export function trustAgentFolder(agent: AgentAdapter, session: Pick<WorktreeSession, 'account'> | null, cwd: string): void {
+  try {
+    agent.launch.trustFolder?.(session, cwd);
+  } catch (e) {
+    logSwallowed(`trust ${cwd} for ${agent.id}`, e);
   }
 }
 

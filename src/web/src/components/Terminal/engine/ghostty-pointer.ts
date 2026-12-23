@@ -1,8 +1,9 @@
 import type { RowCells } from '../../../../../core/pty/ghostty/render-state.js';
+import type { LinkCandidate, LinkRow } from '../../../state/terminal-links.js';
 
 /**
  * The pointer over the ghostty engine's canvas, the pure part: which cell a position is in, which mouse button a DOM
- * button is, and the web address under a cell (xterm.js's WebLinksAddon rule). The engine wires these to libghostty's
+ * button is, the web address under a cell (xterm.js's WebLinksAddon rule), and the rows as terminal-links.ts reads them. The engine wires these to libghostty's
  * selection gestures, mouse encoder and OSC 8 links (core/pty/ghostty/pointer.ts, mouse-encoder.ts).
  */
 
@@ -105,3 +106,31 @@ export function linkRun(row: Pick<RowCells, 'cols' | 'link'>, x: number): { x0: 
   while (x1 < row.cols - 1 && row.link[x1 + 1]) x1++;
   return { x0, x1 };
 }
+
+/** View row `y` as terminal-links.ts reads one: its text, whether it goes on from the row above, and each character's cell. */
+export function linkRow(rows: ReadonlyArray<Row | undefined>, y: number): LinkRow | undefined {
+  const row = rows[y];
+  if (!row) return undefined;
+  let text = '';
+  const columns: number[] = [];
+  for (let x = 0; x < row.cols; x++) {
+    if (row.width[x] === 0) continue;
+    const ch = row.text[x] || ' ';
+    text += ch;
+    for (let i = 0; i < ch.length; i++) columns.push(x);
+  }
+  text = text.trimEnd();
+  columns.length = text.length;
+  return { text, wrapped: rows[y - 1]?.wrapped ?? false, columns };
+}
+
+/** The cells of a path link, row by row. */
+export function pathSpan(link: Pick<LinkCandidate, 'raw' | 'range'>, cols: number): LinkSpan {
+  const { start, end } = link.range;
+  const cells: LinkSpan['cells'] = [];
+  for (let y = start.y; y <= end.y; y++) cells.push({ y, x0: y === start.y ? start.x : 0, x1: y === end.y ? end.x : cols - 1 });
+  return { uri: link.raw, cells };
+}
+
+export const covers = (span: LinkSpan, at: { x: number; y: number }): boolean =>
+  span.cells.some((c) => c.y === at.y && at.x >= c.x0 && at.x <= c.x1);

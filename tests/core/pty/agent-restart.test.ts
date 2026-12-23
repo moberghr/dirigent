@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  AUTO_RESTART_QUIET_MS,
+  autoRestartIds,
   busyForRestart,
   createRestarter,
   installedAt,
@@ -43,8 +45,32 @@ describe('which agents run a version from before their tool updated', () => {
       pty('gone', '2026-10-08T09:00:00Z', { exited: true }),
       // An account's login terminal (the Accounts page's) is never restarted: it would resume an old login.
       pty('account-login:work', '2026-10-08T09:00:00Z'),
+      // Nor a connection's (Jira's Sign in): restarting it would run the sign-in again.
+      pty('connection-login:jira', '2026-10-08T09:00:00Z'),
     ];
     expect(outdatedPtys(ptys, (tool) => (tool === 'claude' ? at : null)).map((p) => p.id)).toEqual(['old']);
+  });
+
+  it('asked for: after dirigent updates Claude Code, it moves them on itself — working ones after their turn, idle ones only when their terminal is quiet (you may be typing)', () => {
+    const at = Date.parse('2026-10-11T11:12:00Z');
+    const now = Date.parse('2026-10-11T12:00:00Z');
+    const ptys = [
+      pty('working', '2026-10-08T09:00:00Z'),
+      pty('quiet', '2026-10-08T09:00:00Z'),
+      pty('typing', '2026-10-08T09:00:00Z'),
+      pty('fresh', '2026-10-12T09:00:00Z'),
+      pty('gone', '2026-10-08T09:00:00Z', { exited: true }),
+    ];
+    const last: Record<string, number> = { quiet: now - AUTO_RESTART_QUIET_MS, typing: now - 30_000, working: now - 1000 };
+    expect(
+      autoRestartIds(
+        ptys,
+        () => at,
+        (id) => id === 'working',
+        (id) => last[id] ?? null,
+        now,
+      ),
+    ).toEqual(['working', 'quiet']);
   });
 
   it('installedAt reads the file the command runs (through a link), null when it isn’t there', () => {
@@ -128,7 +154,7 @@ describe('restarting', () => {
         if (id === 'c') throw new Error('host said no');
         restarted.push(id);
       },
-      // Busy as work web reads it: its status, or (not right after its turn) a terminal still printing.
+      // Busy as dirigent web reads it: its status, or (not right after its turn) a terminal still printing.
       busy: (id, opts) => busy.has(id) || (!opts?.turnEnded && printing.has(id)),
       running: (id) => running.has(id),
       report: (batch) => {

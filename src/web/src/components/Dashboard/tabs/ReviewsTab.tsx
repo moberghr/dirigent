@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Button, Input, ListRow, PageHeader, SectionTitle, Segmented, Select, TextArea, Badge } from '../../../ui/index.js';
+import { focusStep, menuStep } from '../../../ui/Menu.js';
+import { stepSection } from '../../../utils/section-step.js';
 import type { PrReviewWire, ReviewEvent, ReviewMode, ReviewSettingsWire, ReviewsWire } from '../../../../../core/api-types.js';
 import type { ParsedFile } from '../../../../../core/diff/diff-parse.js';
 import { hostName } from '../../../../../core/hosts/commands.js';
@@ -13,10 +15,11 @@ import {
   refreshReviewDiscussion,
   ReviewSubmitError,
   saveReviewMode,
+  saveReviewShown,
   settleReviewInDoubt,
   submitReview,
 } from '../../../api/panes.js';
-import { isStaleRunning, nothingToSubmit, shownDoubt, submitBlocked } from '../../../../../core/review/review-submit.js';
+import { isStaleRunning, nothingToSubmit, shownDoubt, submitBlocked, verdictsBarred } from '../../../../../core/review/review-submit.js';
 import { reviewDraftsApi } from '../../../api/review-drafts-api.js';
 import { useSse } from '../../../api/events.js';
 import { timeAgo } from '../../../utils/time.js';
@@ -32,11 +35,11 @@ import {
   notPreparedLine,
   pendingDrafts,
   reviewPages,
+  reviewStep,
   showsReview,
 } from '../../../state/review-view.js';
 import type { ReviewRoute } from '../../../state/dashboard-route.js';
-import { reviewActionFor } from '../../../state/shortcuts.js';
-import { modalOpen } from '../../../state/modal-open.js';
+import { useKeyCommands } from '../../../state/keyboard.js';
 import { marksKey, readMarks, toggled, writeMarks } from '../../../state/review-prefs.js';
 import { FixMyselfDialog } from '../FixMyselfDialog.js';
 import { ReviewOverview } from './review/ReviewOverview.js';
@@ -164,6 +167,45 @@ export function ReviewsTab({ route, onRoute, railFolded, onToggleRail, onShown, 
   // The list is the page while no review is open; with one open it folds away (Reviews ▾ brings it back).
   const showList = !selected || listOpen || showSettings;
 
+  // The keyboard: arriving (Go to Reviews, from a terminal), it is on the open PR's row, else the first; ↓/↑ and j/k
+  // move through the PRs, Enter opens one; Esc in a review (not in a field) shows the list again, on its row.
+  const rowsFocused = useRef(false);
+  const focusRow = useCallback(() => {
+    const rows = layoutRef.current?.querySelector('.wd-reviews-list');
+    (rows?.querySelector<HTMLElement>('.wd-reviews-row[aria-current]') ?? rows?.querySelector<HTMLElement>('.wd-reviews-row'))?.focus();
+  }, []);
+  const hasRows = !!list && list.reviews.length > 0;
+  useEffect(() => {
+    if (!hasRows || rowsFocused.current) return;
+    rowsFocused.current = true;
+    focusRow();
+  }, [hasRows, focusRow]);
+  const onListKey = (e: ReactKeyboardEvent) => {
+    if (!(e.target as HTMLElement).classList.contains('wd-reviews-row')) return;
+    const step = menuStep(e.nativeEvent);
+    if (!step) return;
+    e.preventDefault();
+    focusStep([...(layoutRef.current?.querySelectorAll<HTMLElement>('.wd-reviews-row') ?? [])], step);
+  };
+  // Esc with a PR open, wherever the focus is (a row that opened it is gone with the folded list): not from a field,
+  // a terminal, a dialog or a menu, nor one something else took.
+  const hasSelected = !!selected;
+  useEffect(() => {
+    if (!hasSelected) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
+      const t = (document.activeElement ?? document.body) as HTMLElement;
+      if (t.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], .xterm')) return;
+      if (document.querySelector('.wd-row-menu, [role="dialog"][data-popover]')) return;
+      if (t !== document.body && !layoutRef.current?.contains(t)) return;
+      // The list folds away once a PR is open: bring it back, then its row (after it renders).
+      setListOpen(true);
+      setTimeout(focusRow, 0);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [hasSelected, focusRow]);
+
   return (
     <div
       className={`wd-reviews${showList ? '' : ' wd-reviews-nolist'}${selected ? '' : ' wd-reviews-listonly'}`}
@@ -171,7 +213,7 @@ export function ReviewsTab({ route, onRoute, railFolded, onToggleRail, onShown, 
       style={{ ['--reviews-list-width' as string]: `${listWidth}px` }}
     >
       {showList && (
-        <aside className="wd-reviews-list" aria-label="Pull requests to review">
+        <aside className="wd-reviews-list" aria-label="Pull requests to review" onKeyDown={onListKey}>
           <PageHeader
             compact={!!selected}
             title="Reviews"
@@ -348,32 +390,35 @@ function ReviewView({
     [onRoute, repo, number],
   );
 
-  // The review's keys ([ ] o s m): only on a prepared review, never while typing or with a dialog up.
+  // The review's keys (core/settings/keymap.ts `review.*`: Alt+[ Alt+] Alt+O Alt+S Alt+M Alt+Shift+F by default):
+  // only on a prepared review; never while typing or with a dialog up (the dispatcher's guards).
+  const articleRef = useRef<HTMLElement>(null);
+  const step = (by: 1 | -1) => () => {
+    if (route.mode === 'overview') return stepSection(articleRef.current?.querySelector('.wd-review-overview'), by);
+    const to = reviewStep(route.mode, { story: storyAt, comment: commentAt }, { stories: pages.length, comments: walk.length }, by);
+    if (!to) return false;
+    goMode(to.mode, to.at);
+  };
+  // Opened from the list (or a key): the keyboard goes into the review, so ↑/↓ and PgUp/PgDn scroll it.
+  const loaded = !!r;
   useEffect(() => {
-    if (r?.status !== 'ready') return;
-    const onKey = (e: KeyboardEvent) => {
-      const action = reviewActionFor(e);
-      if (!action) return;
-      const el = document.activeElement as HTMLElement | null;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
-      if (modalOpen()) return;
-      e.preventDefault();
-      if (action === 'overview') return goMode('overview');
-      if (action === 'stories') return goMode('story', route.mode === 'story' ? storyAt : 0);
-      if (action === 'comments') return goMode('comments', route.mode === 'comments' ? commentAt : 0);
-      if (action === 'files') return goMode('files', 0, route.mode === 'files' ? route.file : undefined);
-      const step = action === 'next' ? 1 : -1;
-      if (route.mode === 'comments') {
-        const next = commentAt + step;
-        if (next >= 0 && next < walk.length) goMode('comments', next);
-      } else if (route.mode === 'story') {
-        const next = storyAt + step;
-        if (next >= 0 && next < pages.length) goMode('story', next);
-      } else if (step > 0 && pages.length) goMode('story', 0);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [r?.status, route.mode, route.file, storyAt, commentAt, walk.length, pages.length, goMode]);
+    if (!loaded) return;
+    const at = document.activeElement as HTMLElement | null;
+    if (at && at !== document.body && !at.closest('.wd-reviews-list')) return;
+    articleRef.current?.focus({ preventScroll: true });
+  }, [loaded]);
+  const reviewReady = r?.status === 'ready';
+  useKeyCommands(
+    {
+      'review.overview': () => goMode('overview'),
+      'review.stories': () => goMode('story', route.mode === 'story' ? storyAt : 0),
+      'review.comments': () => goMode('comments', route.mode === 'comments' ? commentAt : 0),
+      'review.files': () => goMode('files', 0, route.mode === 'files' ? route.file : undefined),
+      'review.next': step(1),
+      'review.prev': step(-1),
+    },
+    { enabled: reviewReady },
+  );
 
   if (error) return <p className="wd-modal-error">{error}</p>;
   if (!r) return <p className="wd-start-note">Loading…</p>;
@@ -383,10 +428,10 @@ function ReviewView({
       .then(setR, (e: Error) => setError(e.message))
       .finally(() => setBusy(false));
   };
-  // A review left preparing by a work web that stopped: its button works again.
+  // A review left preparing by a dirigent web that stopped: its button works again.
   const preparing = busy || (r.status === 'running' && !isStaleRunning(r, new Date()));
   const settle = (went: boolean) => settleReviewInDoubt(repo, number, went).then(setR, (e: Error) => setError(e.message));
-  // In doubt: a submit that failed without a clear answer, or one a stopped work web left mid-way (`submitting.stale`).
+  // In doubt: a submit that failed without a clear answer, or one a stopped dirigent web left mid-way (`submitting.stale`).
   const doubt = shownDoubt(r);
   const clearDropped = () => void clearReviewDropped(repo, number).then(setR, (e: Error) => setError(e.message));
   const markViewed = (path: string, on: boolean) =>
@@ -413,7 +458,7 @@ function ReviewView({
   ] as const;
 
   return (
-    <article className="wd-review">
+    <article className="wd-review" ref={articleRef} tabIndex={-1}>
       <header className="wd-review-header">
         <div className="wd-review-crumbs">
           {onToggleRail && (
@@ -656,10 +701,21 @@ function SubmitBar({
   const host = hostName(review.host);
   const inFlight = busy || (!!review.submitting && !review.submitting.stale);
   // One button per verdict, each saying what it sends: Approve needs nothing else, the others a comment or a summary.
+  // Your own PR on GitHub: only Comment (its author can't approve or ask for changes).
+  const barred = verdictsBarred(review);
   const verdicts: Array<{ event: ReviewEvent; label: string; title: string; primary?: boolean }> = [
-    { event: 'comment', label: 'Comment', title: `Post the comments and the summary on ${host}, no verdict` },
-    { event: 'request-changes', label: 'Request changes', title: `Post them on ${host}, asking for changes` },
-    { event: 'approve', label: 'Approve', title: `Approve the PR on ${host}, with whatever comments and summary are here`, primary: true },
+    { event: 'comment', label: 'Comment', title: `Post the comments and the summary on ${host}, no verdict`, primary: barred },
+    ...(barred
+      ? []
+      : [
+          { event: 'request-changes' as const, label: 'Request changes', title: `Post them on ${host}, asking for changes` },
+          {
+            event: 'approve' as const,
+            label: 'Approve',
+            title: `Approve the PR on ${host}, with whatever comments and summary are here`,
+            primary: true,
+          },
+        ]),
   ];
   return (
     <div className="wd-review-submit" aria-label="Submit the review">
@@ -722,12 +778,15 @@ function ReviewSettings() {
     fetchReviewSettings().then(setS, (e: Error) => setError(e.message));
   }, []);
   const set = (project: string, mode: ReviewMode) => saveReviewMode(project, mode).then(setS, (e: Error) => setError(e.message));
+  const setShown = (kind: keyof ReviewSettingsWire['shown'], as: ReviewSettingsWire['shown']['own']) =>
+    saveReviewShown(kind, as).then(setS, (e: Error) => setError(e.message));
   return (
     <section className="wd-review-section wd-review-settings-panel" aria-label="Which PRs are reviewed">
       <h2 className="wd-review-settings-title">Which pull requests get a review prepared</h2>
       <p className="wd-start-note">
-        Every open PR of a project by default (never your own, never drafts); only those asking for your review; or none. A repo&apos;s own
-        setting wins over its group&apos;s. Each review is an AI run on your plan
+        Every open PR of a project by default; only those asking for your review; or none. Your own PRs, drafts, and the PRs not asking for
+        you are each as set below: hidden, listed for you to prepare with a click, or reviewed automatically. A repo&apos;s own setting wins
+        over its group&apos;s. Each review is an AI run on your plan
         {s
           ? `${s.maxPerDay !== null ? `, at most ${s.maxPerDay} a day` : ''}; a PR over ${s.maxLines} changed lines waits for your click.`
           : '.'}
@@ -755,8 +814,31 @@ function ReviewSettings() {
               </td>
             </tr>
           ))}
+          {s &&
+            SHOWN_ROWS.map((row) => (
+              <tr key={row.kind}>
+                <td>{row.label}</td>
+                <td>
+                  <Select
+                    value={s.shown[row.kind]}
+                    onChange={(e) => void setShown(row.kind, e.target.value as ReviewSettingsWire['shown']['own'])}
+                    aria-label={row.label}
+                  >
+                    <option value="hide">hidden</option>
+                    <option value="list">listed, reviewed when I click</option>
+                    <option value="review">reviewed automatically</option>
+                  </Select>
+                </td>
+              </tr>
+            ))}
         </tbody>
       </table>
     </section>
   );
 }
+
+const SHOWN_ROWS: Array<{ kind: keyof ReviewSettingsWire['shown']; label: string }> = [
+  { kind: 'own', label: 'My own PRs' },
+  { kind: 'drafts', label: 'Draft PRs' },
+  { kind: 'notAsked', label: 'PRs not asking for me' },
+];

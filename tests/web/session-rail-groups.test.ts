@@ -5,10 +5,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { SessionSummary } from '../../src/web/src/api/client.js';
 import type { RailLayout, SectionOp } from '../../src/core/rail/rail-layout.js';
 import { SessionRail } from '../../src/web/src/components/Dashboard/SessionRail.js';
+import { withKeyDispatcher } from './keyboard-dispatcher.js';
 import { colorSwatches, railMenuItems, sharedColor } from '../../src/web/src/state/rail-menu.js';
-import { railGroups } from '../../src/web/src/state/session-display.js';
+import { OLDER_GROUP, railGroups } from '../../src/web/src/state/session-display.js';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+withKeyDispatcher();
 
 const now = new Date().toISOString();
 const old = new Date(Date.now() - 60 * 24 * 3600_000).toISOString();
@@ -103,9 +105,9 @@ describe('the rail in groups', () => {
     expect(container.querySelector('.wd-dash-rail-group-empty')?.textContent).toContain('Move to “Waiting”');
   });
 
-  it('nothing placed: no headings at all, as before', () => {
+  it('nothing placed: no headings but Older (the old one, unpinned now, under it), as before', () => {
     render({ layout: { sections: [], places: {} } });
-    expect(shown()).toEqual(['feat/a', 'feat/b', 'feat/c', 'feat/d']);
+    expect(shown()).toEqual(['feat/a', 'feat/b', 'feat/c', 'feat/d', '# Older']);
   });
 
   it('a heading folds its rows away (still showing the open one), remembered in this browser', () => {
@@ -143,16 +145,32 @@ describe('the rail in groups', () => {
     expect(p.onPlace).toHaveBeenLastCalledWith('a', { pinned: false, section: op.id });
   });
 
-  it('a colored row: a bar down its edge (its place in the rail unchanged), its name in the tooltip and for screen readers', () => {
+  it('a colored row: a bar at its left (its place in the rail unchanged), its name in the card and for screen readers', () => {
     render({ layout: { ...LAYOUT, places: { ...LAYOUT.places, a: { color: 'orange' }, b: { section: 'x', color: 'blue' } } } });
     expect(shown()).toEqual(['# Pinned', 'feat/c', 'feat/old', '# Client X', 'feat/b', '# Waiting', '# Other', 'feat/a', 'feat/d']);
     const li = (branch: string) => row(branch).closest('li')!;
-    expect(li('feat/a').className).toContain('wd-dash-rail-colored wd-tag-orange');
+    expect(li('feat/a').className).toContain('wd-rail-own wd-tag-orange');
     expect(li('feat/b').className).toContain('wd-tag-blue');
-    expect(li('feat/d').className).not.toContain('wd-dash-rail-colored');
-    expect(row('feat/a').title).toContain('Color: Orange');
+    expect(li('feat/d').className).not.toContain('wd-rail-own');
     expect(row('feat/a').querySelector('.wd-visually-hidden')?.textContent).toBe('Color: Orange');
-    expect(row('feat/d').title).not.toContain('Color:');
+    const cardOf = (branch: string) => {
+      vi.useFakeTimers();
+      try {
+        act(() => {
+          row(branch).dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+          vi.advanceTimersByTime(400);
+        });
+        return document.querySelector('.wd-rail-card')!.textContent!;
+      } finally {
+        act(() => {
+          row(branch).dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+          vi.advanceTimersByTime(400);
+        });
+        vi.useRealTimers();
+      }
+    };
+    expect(cardOf('feat/a')).toContain('Color: Orange');
+    expect(cardOf('feat/d')).not.toContain('Color:');
   });
 
   it('right-click → Color: a swatch colors the row, No color takes it off', () => {
@@ -224,6 +242,15 @@ describe('the rail in groups', () => {
     expect(container.textContent).toContain('Drag a session here to unpin it or take it out of its section.');
   });
 
+  it('a section being renamed keeps the top of its panel', () => {
+    render();
+    rightClick(heading('Client X'));
+    act(() => menuItem('Rename section')!.click());
+    const li = container.querySelector('input[aria-label="Section name"]')!.closest('li')!;
+    expect(li.className).toBe('wd-rail-panel wd-rail-panel-head');
+    expect(li.nextElementSibling!.className).toContain('wd-rail-panel-end');
+  });
+
   it("a section's menu: rename, reorder, remove (its sessions stay, in the rest)", () => {
     const p = render();
     rightClick(heading('Client X'));
@@ -264,17 +291,89 @@ describe('the rail in groups', () => {
 });
 
 describe('the rows as shown (j/k walk them)', () => {
-  it('reported on every change: older ones unfolded, a heading folded', () => {
+  it('reported on every change: Older unfolded, a heading folded', () => {
     const more = [...SESSIONS, session('old2', old)];
     const onShownChange = vi.fn();
     render({ sessions: more, onShownChange });
     expect(onShownChange).toHaveBeenLastCalledWith(['c', 'old', 'b', 'a', 'd']);
-    act(() =>
-      [...container.querySelectorAll<HTMLButtonElement>('.wd-dash-rail-older')].find((b) => b.textContent?.includes('older'))!.click(),
-    );
+    act(() => heading('Older').click());
     expect(onShownChange).toHaveBeenLastCalledWith(['c', 'old', 'b', 'a', 'd', 'old2']);
     act(() => heading('Client X').click());
     expect(onShownChange).toHaveBeenLastCalledWith(['c', 'old', 'a', 'd', 'old2']);
+  });
+});
+
+describe('older sessions: a heading at the bottom, folded at first', () => {
+  const more = [...SESSIONS, session('old2', old), session('old3', old)];
+
+  it('Older with its count, last and folded; it unfolds like any heading; no "+N older" or "Hide older"', () => {
+    render({ sessions: more });
+    expect(shown()).toEqual([
+      '# Pinned',
+      'feat/c',
+      'feat/old',
+      '# Client X',
+      'feat/b',
+      '# Waiting',
+      '# Other',
+      'feat/a',
+      'feat/d',
+      '# Older',
+    ]);
+    expect(heading('Older').getAttribute('aria-expanded')).toBe('false');
+    expect(heading('Older').querySelector('.wd-dash-rail-group-count')?.textContent).toBe('2');
+    act(() => heading('Older').click());
+    expect(shown().slice(-3)).toEqual(['# Older', 'feat/old2', 'feat/old3']);
+    expect(heading('Older').getAttribute('aria-expanded')).toBe('true');
+    expect(container.textContent).not.toMatch(/\+\d+ older|Hide older/);
+  });
+
+  it('opened, it stays open in this browser; folded again, it stays folded', () => {
+    render({ sessions: more });
+    act(() => heading('Older').click());
+    act(() => root.unmount());
+    root = createRoot(container);
+    render({ sessions: more });
+    expect(shown().slice(-3)).toEqual(['# Older', 'feat/old2', 'feat/old3']);
+    act(() => heading('Older').click());
+    act(() => root.unmount());
+    root = createRoot(container);
+    render({ sessions: more });
+    expect(shown().at(-1)).toBe('# Older');
+  });
+
+  it('with nothing placed: the rows, then Older (the selected older one stays in the list, as before)', () => {
+    render({ sessions: more, layout: { sections: [], places: {} }, activeSessionId: 'old2' });
+    expect(shown()).toEqual(['feat/a', 'feat/b', 'feat/c', 'feat/d', 'feat/old2', '# Older']);
+    expect(heading('Older').querySelector('.wd-dash-rail-group-count')?.textContent).toBe('2'); // old, old3
+  });
+
+  it('not a section: a drag onto its heading or its rows, or from them to another group, places nothing', () => {
+    const p = render({ sessions: more });
+    act(() => heading('Older').click());
+    // Onto the Older heading: no drop there.
+    drag(row('feat/a').parentElement!, 'dragstart');
+    const h = heading('Older').parentElement!;
+    drag(h, 'dragover');
+    expect(h.className).not.toContain('wd-dash-rail-group-drop');
+    drag(h, 'drop');
+    // An older row onto a heading, or onto a row of another group.
+    drag(row('feat/old2').parentElement!, 'dragstart');
+    drag(heading('Client X').parentElement!, 'dragover');
+    drag(heading('Client X').parentElement!, 'drop');
+    const target = row('feat/b').parentElement!;
+    vi.spyOn(target, 'getBoundingClientRect').mockReturnValue({ top: 0, height: 40 } as DOMRect);
+    for (const type of ['dragover', 'drop']) {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(e, 'dataTransfer', { value: { setData: () => {}, effectAllowed: '' } });
+      Object.defineProperty(e, 'clientY', { value: 5 });
+      act(() => {
+        target.dispatchEvent(e);
+      });
+    }
+    expect(target.className).not.toContain('wd-dash-rail-drop');
+    expect(p.onPlace).not.toHaveBeenCalled();
+    expect(p.onReorder).not.toHaveBeenCalled();
   });
 });
 
@@ -319,10 +418,28 @@ describe('the pure parts', () => {
     expect(sharedColor(['a', 'c'], { places })).toBeUndefined();
   });
 
-  it('railGroups (j/k walk this): pinned older ones and the open one are kept; the rest of the older ones are counted', () => {
+  it('railGroups (j/k walk this): pinned older ones and the open one stay in their groups; the rest are the Older group, last', () => {
     const more = [...SESSIONS, session('old2', old), session('old3', old)];
-    const { groups, hidden } = railGroups(more, { layout: LAYOUT, activeId: 'old2' });
-    expect(groups.flatMap((g) => g.sessions.map((s) => s.id))).toEqual(['c', 'old', 'b', 'a', 'd', 'old2']);
-    expect(hidden).toBe(1);
+    const { groups } = railGroups(more, { layout: LAYOUT, activeId: 'old2' });
+    expect(groups.filter((g) => g.key !== OLDER_GROUP).flatMap((g) => g.sessions.map((s) => s.id))).toEqual([
+      'c',
+      'old',
+      'b',
+      'a',
+      'd',
+      'old2',
+    ]);
+    expect(groups.at(-1)).toMatchObject({ key: OLDER_GROUP, title: 'Older' });
+    expect(groups.at(-1)!.sessions.map((s) => s.id)).toEqual(['old3']);
+    // None older but the kept ones: no Older group at all.
+    expect(railGroups(SESSIONS, { layout: LAYOUT }).groups.map((g) => g.key)).not.toContain(OLDER_GROUP);
+  });
+
+  it('railGroups: only older sessions and nothing placed is Older alone, not under an empty Other', () => {
+    const none: RailLayout = { sections: [], places: {} };
+    expect(railGroups([session('old2', old), session('old3', old)], { layout: none }).groups.map((g) => g.key)).toEqual([OLDER_GROUP]);
+    // A section of yours stays, with its place to drag to.
+    const mine: RailLayout = { sections: [{ id: 's1', name: 'Mine' }], places: {} };
+    expect(railGroups([session('old2', old)], { layout: mine }).groups.map((g) => g.key)).toEqual(['section:s1', 'rest', OLDER_GROUP]);
   });
 });

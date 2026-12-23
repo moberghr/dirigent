@@ -4,6 +4,7 @@ import { githubCommands } from './commands.js';
 import { githubRepoId, onGithub, parseGithubPrUrl } from './origin.js';
 import { defaultPrListDeps, githubPrList } from './pr-list.js';
 import {
+  githubComment,
   githubCreatePr,
   githubMergedPr,
   githubMergePr,
@@ -31,7 +32,7 @@ export const github: GitHost = {
     label: 'GitHub CLI',
     checkArgs: ['auth', 'status'],
     missing: 'Optional: install gh to see your pull requests, CI and review comments.',
-    failing: 'Optional: run `gh auth login` so work can see your pull requests.',
+    failing: 'Optional: run `gh auth login` so Dirigent can see your pull requests.',
   },
   matches: onGithub,
   repoId: githubRepoId,
@@ -50,6 +51,7 @@ export const github: GitHost = {
   mergedPr: githubMergedPr,
   openPrs: githubOpenPrs,
   submitReview: githubSubmitReview,
+  comment: githubComment,
   reviewFeedback: (run, cwd, n) => githubReviewFeedback(run, cwd, n),
   discussion: (run, cwd, n) => githubDiscussion(run, cwd, n),
 

@@ -1,4 +1,5 @@
 import chalk from 'chalk';
+import { CARRY_ON_FRESH_MS, interruptedWaiting } from '../core/pty/restart-carry-on.js';
 import type { CommandModule } from 'yargs';
 import { startPtyHost } from '../core/pty/pty-host.js';
 import { ensureHost, findHost, PtyHostBusyError, PtyHostClient, PtyHostVersionError } from '../core/pty/pty-host-client.js';
@@ -45,7 +46,7 @@ async function printStatus(): Promise<void> {
 
 export const ptyHostCommand: CommandModule = {
   command: 'pty-host',
-  describe: false, // internal — started on demand by `work web` / `work attach`
+  describe: false, // internal — started on demand by `dirigent web` / `dirigent attach`
   builder: (yargs) =>
     yargs
       .option('stop', { type: 'boolean', default: false, describe: 'Stop the PTY host (sessions restore on next start).' })
@@ -54,7 +55,7 @@ export const ptyHostCommand: CommandModule = {
       .option('force', {
         type: 'boolean',
         default: false,
-        describe: "With --stop/--restart: also stop a host that doesn't answer (hung), once it proves to be work's PTY host.",
+        describe: "With --stop/--restart: also stop a host that doesn't answer (hung), once it proves to be Dirigent's PTY host.",
       }),
   handler: async (argv) => {
     if (argv.status) {
@@ -70,7 +71,7 @@ export const ptyHostCommand: CommandModule = {
             'not-running': 'No PTY host running.',
             'stale-file': 'No PTY host running (removed a stale discovery file; nothing was killed).',
             unresponsive: argv.force
-              ? "The PTY host is not responding, and its process doesn't look like work's PTY host: nothing was stopped."
+              ? "The PTY host is not responding, and its process doesn't look like Dirigent's PTY host: nothing was stopped."
               : 'The PTY host is not responding (busy, or hung). Nothing was stopped — try again in a moment, or add --force to stop a hung one.',
             failed: 'Could not stop the PTY host.',
           }[outcome],
@@ -80,6 +81,17 @@ export const ptyHostCommand: CommandModule = {
         process.exitCode = 1;
         return; // never --restart on top of a host we couldn't stop
       }
+      // The turns that stop cut off (restart-carry-on.ts): the next host tells them to continue.
+      // Only after a stop that happened, and only a record still fresh enough to be acted on.
+      const cut = outcome === 'stopped' ? interruptedWaiting() : 0;
+      if (cut)
+        info(
+          chalk.gray(
+            argv.stop
+              ? `${cut} session${cut === 1 ? ' was' : 's were'} mid-turn: the next PTY host tells ${cut === 1 ? 'it' : 'them'} to continue (within ${CARRY_ON_FRESH_MS / 60_000} min).`
+              : `${cut} session${cut === 1 ? ' was' : 's were'} mid-turn: ${cut === 1 ? "it's" : "they're"} told to continue once ${cut === 1 ? "it's" : "they're"} up.`,
+          ),
+        );
       if (argv.stop) return;
       await new Promise((r) => setTimeout(r, 500));
       const host = await ensureHost(resolveWorkBinPath(process.argv[1]));
@@ -106,7 +118,7 @@ export const ptyHostCommand: CommandModule = {
       // the discovery file and reads the saved list in the same tick,
       // before any request is served — so a client spawning a session
       // can't overwrite the list first (which lost every other saved
-      // session), and a racing `work remove` waits for the restore.
+      // session), and a racing `dirigent remove` waits for the restore.
       return startPtyHost();
     });
     if (!handle) {

@@ -16,18 +16,26 @@ import { translateReplies } from '../../../../../core/pty/ghostty/replies.js';
 import { VIEW_SCROLLBACK } from '../../../../../core/pty/scrollback.js';
 import { themeRgb } from '../../../../../core/pty/terminal-colors.js';
 import { onFontsSettled } from '../../../state/font-settle.js';
-import { writeRich } from '../../../state/rich-copy.js';
+import { clipboardHtml, writeRich } from '../../../state/rich-copy.js';
+import { Osc52Reader, osc52Text } from '../../../state/agent-copy.js';
+import { pickLinks, rowLinkCandidates, type PickedLink } from '../../../state/terminal-links.js';
+import type { TerminalStyle } from '../../../../../core/settings/terminal-style.js';
 import { markedOr, markedVt, terminalCopy } from '../../../state/terminal-copy.js';
 import { boxShape, keyInput, rowRuns } from './ghostty-draw.js';
-import { gridCell, heldButton, linkRun, mouseButton, urlAt, wheelButton, type LinkSpan } from './ghostty-pointer.js';
 import {
-  openLink,
-  TERMINAL_FONT,
-  TERMINAL_FONT_SIZE,
-  type Disposable,
-  type EngineOptions,
-  type TerminalEngine,
-} from './terminal-engine.js';
+  covers,
+  gridCell,
+  heldButton,
+  linkRow,
+  linkRun,
+  mouseButton,
+  pathSpan,
+  urlAt,
+  wheelButton,
+  type LinkSpan,
+} from './ghostty-pointer.js';
+import { followAgentCopy } from './agent-copy-events.js';
+import { lineKey, openLink, type Disposable, type EngineOptions, type TerminalEngine } from './terminal-engine.js';
 
 /**
  * libghostty-vt in the Terminal tab (terminal-rendering.md, "The Terminal tab's engines"): the same binding as the PTY
@@ -47,8 +55,6 @@ const HOLD_MAX_MS = 1000;
 const BLINK_MS = 600;
 /** The width FitAddon keeps for xterm.js's scrollbar: kept here too, so both engines fit the same grid (and the thumb is drawn in it). */
 const SCROLLBAR_CSS = 14;
-/** xterm.js's default selection: white at 30% over the cells' backgrounds, under their text. */
-const SELECTION = 'rgba(255,255,255,0.3)';
 /** How often a drag past the top or bottom edge scrolls the view a row. */
 const AUTOSCROLL_MS = 50;
 
@@ -95,17 +101,18 @@ interface Metrics {
   light: number;
 }
 
-function measureFont(dpr: number): Metrics {
+function measureFont(dpr: number, style: TerminalStyle): Metrics {
   const ctx = document.createElement('canvas').getContext('2d');
-  const fontPx = TERMINAL_FONT_SIZE * dpr;
+  const fontPx = style.fontSize * dpr;
   if (!ctx) throw new Error('no 2D canvas');
-  ctx.font = `${fontPx}px ${TERMINAL_FONT}`;
+  ctx.font = `${fontPx}px ${style.fontFamily}`;
   const m = ctx.measureText('W');
   const ascent = m.fontBoundingBoxAscent || fontPx * 0.8;
   const descent = m.fontBoundingBoxDescent || fontPx * 0.2;
   // Whole device pixels, as xterm.js's renderers make a cell: the same grid fits the pane.
   const cw = Math.max(1, Math.floor(m.width));
-  const ch = Math.max(1, Math.ceil(ascent + descent));
+  // The line height stretches the cell, its text in the middle.
+  const ch = Math.max(1, Math.floor(Math.ceil(ascent + descent) * style.lineHeight));
   return {
     dpr,
     cw,
@@ -149,9 +156,9 @@ const sameCursor = (a: CursorState | null, b: CursorState) =>
   !!a && a.x === b.x && a.y === b.y && a.visible === b.visible && a.style === b.style && a.blinking === b.blinking;
 
 /** The engine, once its module is compiled and its terminal made (80 × 24 until PtyView sizes it). Rejects if it can't be. */
-export async function createGhosttyEngine({ host, label, refit }: EngineOptions): Promise<TerminalEngine> {
+export async function createGhosttyEngine({ host, style: firstStyle, label, refit, links }: EngineOptions): Promise<TerminalEngine> {
   const instance = await instantiateGhosttyAsync(await ghosttyModule());
-  const theme = themeRgb();
+  let style = firstStyle;
   // Replies (DA, DSR, colours…) as xterm.js would give them, sent after the write that asked (replies.ts).
   let replies: string[] = [];
   let held = false;
@@ -162,7 +169,7 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
     24,
     // Grapheme clusters (2027) on, also after a reset: an emoji sequence is one character of two columns, as xterm.js's
     // Unicode 11 widths make it, and the PTY host's mirror has it.
-    { scrollback: VIEW_SCROLLBACK, colors: theme, cursorBlink: true, graphemeClusters: true },
+    { scrollback: VIEW_SCROLLBACK, colors: themeRgb(style.theme), cursorBlink: true, graphemeClusters: true },
     {
       reply: (data) => replies.push(data),
       renderHold: (on) => {
@@ -204,7 +211,7 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
   }
   label('ghostty');
 
-  let m = measureFont(window.devicePixelRatio || 1);
+  let m = measureFont(window.devicePixelRatio || 1, style);
   let colors: ColorState = rs.colors().colors;
   let snaps: RowCells[] = [];
   let cursor: CursorState | null = null;
@@ -252,7 +259,7 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
     const key = (bold ? 1 : 0) | (italic ? 2 : 0);
     let f = fonts.get(key);
     if (!f) {
-      f = `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}${m.fontPx}px ${TERMINAL_FONT}`;
+      f = `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}${m.fontPx}px ${style.fontFamily}`;
       fonts.set(key, f);
     }
     return f;
@@ -287,7 +294,8 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
       ctx.fillRect(b.x * cw, top, b.cells * cw, ch);
     }
     if (row.selStart >= 0) {
-      ctx.fillStyle = SELECTION;
+      // Over the cells' backgrounds, under their text, as xterm.js draws it.
+      ctx.fillStyle = style.theme.selectionBackground;
       ctx.fillRect(row.selStart * cw, top, (row.selEnd - row.selStart + 1) * cw, ch);
     }
     for (const g of runs.boxes) {
@@ -392,10 +400,10 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
     else if (c.style === 'underline') ctx.fillRect(x, top + m.ch - m.light * 2, w, m.light * 2);
     else {
       ctx.fillRect(x, top, w, m.ch);
-      // The character under a block cursor, in the background's colour.
+      // The character under a block cursor, in the theme's colour for it.
       const text = row?.text[c.wideTail ? c.x - 1 : c.x];
       if (text) {
-        ctx.fillStyle = css(colors.background);
+        ctx.fillStyle = style.theme.cursorAccent;
         ctx.font = font(false, false);
         ctx.fillText(text, x, top + m.baseline);
       }
@@ -469,6 +477,7 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
     const top = `${(next.y * m.ch) / m.dpr}px`;
     if (textarea.style.left !== left) textarea.style.left = left;
     if (textarea.style.top !== top) textarea.style.top = top;
+    if (path && (all || path.span.cells.some((c) => repaint.has(c.y))) && !stillThere(path)) clearPath();
     if (all || repaint.size) for (const l of renderListeners) l();
   };
 
@@ -510,6 +519,13 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
       if (copy) void writeRich(copy).catch(() => {});
       clearSelection(t);
       schedule();
+      return;
+    }
+    // A Mac's line-editing keys (⌘⌫, ⌘←, ⌘→), before the ⌘ shortcuts left to the browser.
+    const line = lineKey(e, mac);
+    if (line) {
+      e.preventDefault();
+      typed(line);
       return;
     }
     // Paste: left to the browser, whose paste event comes here (Ctrl+V, Shift+Insert, and ⌘ shortcuts on a Mac).
@@ -556,14 +572,27 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
     e.preventDefault();
     typed(encodePaste(t, text));
   };
+  const agents = followAgentCopy(box, textarea);
+  const osc52 = new Osc52Reader();
+  const latin1 = new TextDecoder('latin1');
+  /** libghostty doesn't say an OSC 52 came: looked for in the output, in the seconds after your drag only. */
+  const hearAgentCopy = (data: string | Uint8Array) => {
+    if (!agents.copy.listening(Date.now())) return osc52.clear();
+    for (const payload of osc52.read(typeof data === 'string' ? data : latin1.decode(data))) {
+      const text = osc52Text(payload);
+      if (text) agents.copy.received(text, Date.now());
+    }
+  };
   const onCopy = (ev: ClipboardEvent) => {
-    if (!ev.clipboardData || !hasSelection(t)) return;
-    const copy = selected();
+    if (!ev.clipboardData) return;
+    // Nothing selected here: what the agent copied when you dragged over it, if you just did (agent-copy.ts).
+    const kept = hasSelection(t) ? null : agents.copy.current(Date.now());
+    const copy = kept === null ? selected() : terminalCopy(kept, t.cols);
     if (!copy) return;
     ev.preventDefault();
     ev.stopImmediatePropagation();
     ev.clipboardData.setData('text/plain', copy.text);
-    if (copy.html) ev.clipboardData.setData('text/html', copy.html);
+    if (copy.html) ev.clipboardData.setData('text/html', clipboardHtml(copy.html));
   };
   const onFocus = () => {
     focused = true;
@@ -664,6 +693,50 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
     const url = urlAt(snaps, cell);
     return url ? { span: url, osc8: false } : null;
   };
+  /** The path under the pointer the server says exists (terminal-links.ts), and the cell last asked about. */
+  let path: { link: PickedLink; span: LinkSpan } | null = null;
+  let askedAt = '';
+  const viewRow = (y: number) => linkRow(snaps, y);
+  const setPath = (next: typeof path) => {
+    if (next?.link.raw === path?.link.raw && next?.span.cells[0]?.y === path?.span.cells[0]?.y) return;
+    path = next;
+    links.hover(next?.link ?? null);
+  };
+  /** Whether the screen still shows the path where it was found. */
+  const stillThere = (p: NonNullable<typeof path>) =>
+    rowLinkCandidates(viewRow, p.span.cells[0]!.y, t.cols).some((c) => c.raw === p.link.raw && c.range.start.x === p.link.range.start.x);
+  const clearPath = () => {
+    if (!path) return;
+    setPath(null);
+    setHover(null, '');
+    box.style.cursor = 'text';
+  };
+  /** Ask about the paths of the row under the pointer; the one at `cell` is shown as a link once the server says it exists. */
+  const askPaths = (cell: { x: number; y: number }) => {
+    const at = `${cell.x},${cell.y}`;
+    if (path && covers(path.span, cell) && stillThere(path)) return;
+    clearPath();
+    if (at === askedAt) return;
+    askedAt = at;
+    const candidates = rowLinkCandidates(viewRow, cell.y, t.cols);
+    if (!candidates.length) return;
+    links.lookup(candidates.map((c) => c.raw)).then(
+      (results) => {
+        // The pointer went on, or the screen changed meanwhile: only what is there now counts.
+        if (disposed || askedAt !== at) return;
+        for (const link of pickLinks(rowLinkCandidates(viewRow, cell.y, t.cols), results)) {
+          const span = pathSpan(link, t.cols);
+          if (!covers(span, cell)) continue;
+          setPath({ link, span });
+          // Its title is PtyView's (the whole path): `hover` below keeps it.
+          setHover(span, link.result.path ?? link.raw);
+          box.style.cursor = 'pointer';
+          return;
+        }
+      },
+      () => {},
+    );
+  };
   const reportsMouse = (e: MouseEvent) => t.mouseTracking() && !e.shiftKey;
   const onPointerDown = (e: PointerEvent) => {
     const p = pointerAt(e);
@@ -690,6 +763,8 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
     const p = pointerAt(e);
     last = p;
     if (pressed === 'report' || (!pressed && reportsMouse(e))) {
+      clearPath();
+      askedAt = '';
       box.style.cursor = 'default';
       setHover(null, '');
       emit(mouse.encode(mouseInput(e, 'motion', heldButton(e.buttons)), e.buttons !== 0));
@@ -707,8 +782,18 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
       return;
     }
     const link = linkAt(p.cell);
-    setHover(link?.span ?? null, link?.osc8 ? link.span.uri : '');
-    box.style.cursor = link ? 'pointer' : 'text';
+    if (!link) {
+      if (!path) {
+        setHover(null, '');
+        box.style.cursor = 'text';
+      }
+      askPaths(p.cell);
+      return;
+    }
+    setPath(null);
+    askedAt = '';
+    setHover(link.span, link.osc8 ? link.span.uri : '');
+    box.style.cursor = 'pointer';
   };
   const onPointerUp = (e: PointerEvent) => {
     const p = pointerAt(e);
@@ -725,12 +810,17 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
     // A click (no drag) on a link opens it, as xterm.js's links do.
     if (e.type === 'pointerup' && !gesture.dragged() && gesture.clicks() === 1) {
       const link = linkAt(p.cell);
-      if (link) openLink(link.span.uri);
+      if (link?.osc8 && /^file:\/\//i.test(link.span.uri)) links.openFile(link.span.uri);
+      else if (link) openLink(link.span.uri);
+      else if (path && covers(path.span, p.cell) && stillThere(path)) links.activate(path.link);
     }
     schedule();
   };
   const onPointerLeave = () => {
-    if (!pressed) setHover(null, '');
+    askedAt = '';
+    if (pressed) return;
+    clearPath();
+    setHover(null, '');
   };
   textarea.addEventListener('keydown', onKeyDown);
   textarea.addEventListener('keyup', onKeyUp);
@@ -763,14 +853,14 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
 
   // A font of the stack that arrives later: the cell measured again, everything redrawn, the grid fitted.
   const remeasure = () => {
-    m = measureFont(window.devicePixelRatio || 1);
+    m = measureFont(window.devicePixelRatio || 1, style);
     fonts.clear();
     sizeCanvas();
     schedule();
   };
   const stopFonts = onFontsSettled(
     document.fonts,
-    () => TERMINAL_FONT,
+    () => style.fontFamily,
     () => {
       remeasure();
       refit();
@@ -781,6 +871,7 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
 
   const write = (data: string | Uint8Array, done?: () => void) => {
     if (disposed) return;
+    hearAgentCopy(data);
     if (typeof data === 'string') t.write(data);
     else t.writeBytes(data);
     flushReplies();
@@ -817,6 +908,17 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
       if (!(width > 0) || !(height > 0)) return undefined;
       return { cols: Math.max(2, Math.floor((width * m.dpr) / m.cw)), rows: Math.max(1, Math.floor((height * m.dpr) / m.ch)) };
     },
+    restyle(next) {
+      style = next;
+      t.setColors(themeRgb(style.theme));
+      remeasure();
+    },
+    input: typed,
+    get bracketedPaste() {
+      return t.mode(2004);
+    },
+    // Nothing kept between frames but the canvas: a new screen redraws it whole.
+    screenSent() {},
     focus: () => textarea.focus({ preventScroll: true }),
     scrollToBottom() {
       t.scrollViewport('bottom');
@@ -866,6 +968,7 @@ export async function createGhosttyEngine({ host, label, refit }: EngineOptions)
       box.removeEventListener('pointercancel', onPointerUp);
       box.removeEventListener('pointerleave', onPointerLeave);
       box.removeEventListener('copy', onCopy, true);
+      agents.dispose();
       box.remove();
       dataListeners.clear();
       renderListeners.clear();

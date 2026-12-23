@@ -1,10 +1,11 @@
 import type { StreamSignal } from './stream-status.js';
 import type { TerminalColors } from './terminal-colors.js';
+import type { PromptScreen } from '../agents/types.js';
 
 /** Which snapshot: with the scrollback (the default), or the screen only (`scrollback: false`). */
 export interface SnapshotOptions {
   /**
-   * False: the screen only, no lines above it — a catch-up screen for a native terminal (`work attach`), whose own
+   * False: the screen only, no lines above it — a catch-up screen for a native terminal (`dirigent attach`), whose own
    * scrollback holds your shell's history and, already, the agent's. The state after it is the same either way.
    */
   scrollback?: boolean;
@@ -36,8 +37,12 @@ export interface TerminalMirror {
   snapshot(opts?: SnapshotOptions): string | null;
   /** snapshot(), once everything written so far is parsed. */
   snapshotSettled(opts?: SnapshotOptions): Promise<string | null>;
+  /** Resolves once everything written so far is parsed. */
+  settled(): Promise<void>;
   /** The visible screen as plain text, one line per row. */
   screenText(): string;
+  /** The visible screen for an agent to read its prompt from (`PromptScreen`, agents/types.ts); null when it can't be read. */
+  promptScreen(): PromptScreen | null;
   /** What the agent last said about itself in-band (stream-status.ts). */
   streamSignal(): StreamSignal | null;
   dispose(): void;

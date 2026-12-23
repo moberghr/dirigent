@@ -40,6 +40,8 @@ export interface ReviewMeta {
   host?: string;
   /** From a fork (its branch isn't on origin). */
   fork?: true;
+  /** Your own PR (shown by `reviews.own`). */
+  mine?: true;
 }
 
 /** What git said beyond the diff: files whose change is whitespace only, files .gitattributes marks generated. */
@@ -365,7 +367,7 @@ function describeDiscussion(d: PrDiscussionWire | undefined): string[] {
   if (!c.threads && !c.comments && !d.reviews.length) return ['Nothing is discussed on the PR on its host yet.'];
   const names = (xs: string[]) => xs.map((x) => `@${asData(x, 60)}`).join(', ');
   return [
-    `Already discussed on the PR (read ${d.at}; read only — work never answers or resolves these): ${c.threads} thread(s), ${c.open} open, ${c.resolved} resolved, ${c.outdated} outdated; ${c.comments} conversation comment(s).` +
+    `Already discussed on the PR (read ${d.at}; read only — Dirigent never answers or resolves these): ${c.threads} thread(s), ${c.open} open, ${c.resolved} resolved, ${c.outdated} outdated; ${c.comments} conversation comment(s).` +
       (c.approved.length ? ` Approved by ${names(c.approved)}.` : '') +
       (c.changes.length ? ` Changes requested by ${names(c.changes)}.` : ''),
     ...threadOrder(d.threads)

@@ -289,6 +289,54 @@ describe('ScreenMirror snapshot round trip', () => {
   });
 });
 
+describe('ScreenMirror keeps its last snapshot until the screen changes (terminal-rendering.md, "Scrollback")', () => {
+  /** How often the serialize addon ran for this mirror. */
+  const serializes = (m: ScreenMirror) => {
+    const addon = (m as unknown as { serializer: { serialize(o?: unknown): string } }).serializer;
+    return vi.spyOn(addon, 'serialize');
+  };
+
+  it('a second attach to a session that printed nothing is sent the same text without serializing again', async () => {
+    const m = mirror(40, 5);
+    m.write('one\r\ntwo');
+    const spy = serializes(m);
+    const first = await m.snapshotSettled();
+    expect(await m.snapshotSettled()).toBe(first);
+    expect(m.snapshot()).toBe(first);
+    expect(spy).toHaveBeenCalledTimes(1);
+    // The screen-only snapshot is its own text, kept the same way.
+    const screen = m.snapshot({ scrollback: false });
+    expect(m.snapshot({ scrollback: false })).toBe(screen);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('output and a resize each make the next snapshot a new one', async () => {
+    const m = mirror(40, 5);
+    m.write('one');
+    const first = await m.snapshotSettled();
+    m.write('\r\ntwo');
+    const second = await m.snapshotSettled();
+    expect(second).not.toBe(first);
+    expect(second).toContain('two');
+    m.resize(30, 5);
+    const spy = serializes(m);
+    await m.snapshotSettled();
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('a snapshot taken while output is still queued is never kept: the screen is still changing', async () => {
+    const m = mirror(40, 5);
+    m.write('one');
+    await m.snapshotSettled();
+    m.write('\r\ntwo'); // queued: xterm parses it later
+    const early = m.snapshot();
+    expect(early).not.toContain('two');
+    const settled = await m.snapshotSettled();
+    expect(settled).toContain('two');
+    expect(m.snapshot()).toBe(settled);
+  });
+});
+
 describe('ScreenMirror resize, in order with the output (terminal-rendering.md, "Resizing and attaching at a size")', () => {
   /** An agent's frame for a 40-column grid: a full row, then the cursor put on the next row by position. */
   const frameFor40 = `${'x'.repeat(40)}${CSI}2;1Hnext`;
@@ -347,11 +395,11 @@ describe('ScreenMirror resize, in order with the output (terminal-rendering.md, 
   });
 });
 
-describe('a screen-only snapshot (scrollback: false): the catch-up screen work attach is sent', () => {
+describe('a screen-only snapshot (scrollback: false): the catch-up screen dirigent attach is sent', () => {
   const history = Array.from({ length: 300 }, (_, i) => `${CSI}38;5;${i % 256}mline ${i}${CSI}0m`).join('\r\n');
   /**
    * Its screen-only snapshot written to a fresh terminal, and over a terminal with your shell's history in it and a
-   * stale screen on the alternate one (as `work attach` writes it: the screen cleared first, never the scrollback).
+   * stale screen on the alternate one (as `dirigent attach` writes it: the screen cleared first, never the scrollback).
    */
   async function screenOnly(input: string | string[], cols = 30, rows = 8) {
     const source = mirror(cols, rows);

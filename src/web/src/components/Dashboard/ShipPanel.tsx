@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  announceWarnings,
   fetchShipPreflight,
   ship,
   type MergeMethod,
@@ -136,6 +137,8 @@ export function ShipPanel({ session, onClose, onMerged }: Props) {
         setBusy(null);
         setConfirming(false);
         setResults(res.results);
+        // The archive that followed a merge may have warned (an archive script): toast it before the panel goes.
+        if (res.warnings?.length) announceWarnings('Merged', res.warnings);
         if (res.archived) {
           onMerged();
           return;
@@ -167,7 +170,7 @@ export function ShipPanel({ session, onClose, onMerged }: Props) {
 
   return (
     <div className="wd-modal-backdrop" onMouseDown={backdrop.onMouseDown} onClick={backdrop.onClick}>
-      <div className="wd-modal wd-ship-panel" role="dialog" aria-label="Ship session" aria-busy={loading || busy !== null}>
+      <div className="wd-modal wd-modal-lg wd-ship-panel" role="dialog" aria-label="Ship session" aria-busy={loading || busy !== null}>
         <div className="wd-modal-header">
           <h2>
             Ship {session.target} · {session.branch}

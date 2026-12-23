@@ -1,3 +1,5 @@
+import { withKey } from '../../../state/keyboard.js';
+import { TempoSetup } from './TempoSetup.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TimeDaysWire, TimeDayWire, TimeEntryWire, TimeGraphWire, TimePostWire } from '../../../../../core/api-types.js';
 import {
@@ -269,7 +271,7 @@ export function TimeTab({
                   type="button"
                   className="wd-btn-secondary"
                   onClick={onAsk}
-                  title="Talk the day over with the assistant (Ctrl+K): it sees the rows and why"
+                  title={`${withKey('Talk the day over with the assistant', 'ask')}: it sees the rows and why`}
                 >
                   Ask about this day
                 </button>
@@ -407,7 +409,7 @@ export function TimeTab({
                       : day.status === 'posted'
                         ? 'Tempo has the day as it is'
                         : !day.entries.length
-                          ? 'Remove what work posted for this day from Tempo: worklogs you made by hand are left alone'
+                          ? 'Remove what Dirigent posted for this day from Tempo: worklogs you made by hand are left alone'
                           : 'Make the day in Tempo what you see here: worklogs you made by hand are left alone'
                 }
               >
@@ -419,7 +421,7 @@ export function TimeTab({
                 </span>
               )}
             </div>
-            {day.posting && !day.posting.ready && <p className="wd-time-note">{day.posting.why}</p>}
+            <TempoSetup posting={day.posting} />
             {day.posted && (
               <p className="wd-time-note">
                 Posted {new Date(day.posted.at).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}
@@ -447,7 +449,7 @@ function Evidence({ day, onOpenSession }: { day: TimeDayWire; onOpenSession: (id
   if (!ev.sessions.length && !ev.commits.length && !ev.jira.length && !meetings.length && !chats.length)
     return (
       <p className="wd-time-note">
-        {day.builtAt ? 'Nothing found for this day.' : 'Not gathered yet: work does it in the background, or Gather again.'}
+        {day.builtAt ? 'Nothing found for this day.' : 'Not gathered yet: Dirigent does it in the background, or Gather again.'}
       </p>
     );
   const ticket = (key: string | null | undefined, guessed?: true, none = 'no ticket') => (

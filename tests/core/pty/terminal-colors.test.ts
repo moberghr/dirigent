@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { TerminalColors } from '../../../src/core/pty/terminal-colors.js';
+import { TerminalColors, themeRgb } from '../../../src/core/pty/terminal-colors.js';
 
 describe('TerminalColors', () => {
   it("answers with the Terminal tab's colours as xterm.js says them, until a terminal answered", () => {
@@ -42,5 +42,18 @@ describe('TerminalColors', () => {
       c.remember(reply);
     expect(c.value('11')).toBe('rgb:1e1e/1e1e/1e1e');
     expect(c.value('4;255')).toBe('rgb:eeee/eeee/eeee');
+  });
+});
+
+describe('themeRgb', () => {
+  it('takes the theme’s own colours, the default ones where it has none, and keeps the cube', () => {
+    const plain = themeRgb();
+    const own = themeRgb({ background: '#102030', brightRed: '#fff', cursor: '#01020380' });
+    expect(own.background).toEqual([16, 32, 48]);
+    expect(own.cursor).toEqual([1, 2, 3]);
+    expect(own.palette[9]).toEqual([255, 255, 255]);
+    expect(own.foreground).toEqual(plain.foreground);
+    expect(own.palette[1]).toEqual(plain.palette[1]);
+    expect(own.palette.slice(16)).toEqual(plain.palette.slice(16));
   });
 });

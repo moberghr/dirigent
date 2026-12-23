@@ -17,6 +17,8 @@ import {
   lastTurnEntryMs,
   withLiveClaude,
   markAgentStopped,
+  markAgentEnded,
+  markReported,
   markSeen,
   notifyKindForTransition,
   oneLine,
@@ -25,7 +27,18 @@ import {
   type SessionStatus,
 } from '../../../src/core/status/session-status.js';
 import { claudeEntries } from '../../../src/core/agents/claude/entries.js';
-import { attentionRank, compareAttention, compareInbox, inboxRank, needsAttention, wantsYou } from '../../../src/core/status/attention.js';
+import {
+  attentionRank,
+  compareAttention,
+  compareInbox,
+  inboxRank,
+  needsAttention,
+  owedInInbox,
+  owedToYou,
+  planWantsYou,
+  wantsYou,
+} from '../../../src/core/status/attention.js';
+import { OWED_LONG, OWED_SHORT, owedBadge } from '../../../src/core/sessions/session-view.js';
 
 const T0 = new Date('2026-09-28T10:00:00Z');
 const at = (sec: number) => new Date(T0.getTime() + sec * 1000);
@@ -45,6 +58,27 @@ describe('applyStatusEvent', () => {
     const working = applyStatusEvent(null, { kind: 'prompt', prompt: 'x' }, T0);
     const done = applyStatusEvent(working, { kind: 'stop', lastMessage: '## Done\n\nAdded the endpoint.' }, at(60));
     expect(done).toMatchObject({ state: 'idle', seen: false, summary: 'Done', since: at(60).toISOString() });
+  });
+
+  it("asked for: a child that reported to its coordinator this turn ends it seen (the coordinator's, not yours) and isn't notified; the next prompt forgets it", async () => {
+    await recordStatusEvent('kid', { kind: 'prompt', prompt: 'do your part' }, T0);
+    await markReported('kid', at(30));
+    // A permission prompt and its answer in between keep it.
+    await recordStatusEvent('kid', { kind: 'answered', answer: 'allow' }, at(35));
+    await recordStatusEvent('kid', { kind: 'stop', lastMessage: 'Reported.' }, at(40));
+    const done = readStatus('kid')!;
+    expect(done).toMatchObject({ state: 'idle', seen: true });
+    expect(done.reportedAt).toBe(at(30).toISOString()); // the route reads it to skip the notification
+    expect(needsAttention(done)).toBe(false);
+    await recordStatusEvent('kid', { kind: 'prompt', prompt: 'follow-up' }, at(50));
+    await recordStatusEvent('kid', { kind: 'stop', lastMessage: 'Done, no report.' }, at(60));
+    expect(readStatus('kid')).toMatchObject({ state: 'idle', seen: false });
+    expect(readStatus('kid')!.reportedAt).toBeUndefined();
+    // Review: a decision it asks for is yours, reported or not.
+    await markReported('kid', at(70));
+    await recordStatusEvent('kid', { kind: 'stop', lastMessage: 'DECISION NEEDED: v1 or v2?' }, at(80));
+    expect(readStatus('kid')).toMatchObject({ state: 'needs_input', seen: false });
+    expect(readStatus('kid')!.reportedAt).toBeUndefined();
   });
 
   it('a finished turn that asks for a decision → needs_input with the question', () => {
@@ -123,6 +157,37 @@ describe('applyStatusEvent', () => {
     ); // typed: not the text
     // No type (an older Claude Code): the message decides, now also "needs your input".
     expect(applyStatusEvent(working, { kind: 'notification', message: 'Claude needs your input' }, at(1)).state).toBe('needs_input');
+  });
+});
+
+// A switch to another account carries on a turn an API error stopped, only while nothing newer happened (account-switch.ts).
+describe('a turn that ended on an API error (failedTurn)', () => {
+  const failed = () =>
+    applyStatusEvent(
+      applyStatusEvent(null, { kind: 'prompt', prompt: 'x' }, T0),
+      { kind: 'stop', lastMessage: 'Stopped on an API error (rate limit).', failed: 'rate_limit' },
+      at(10),
+    );
+  it('the stop records its kind; a plain stop records none', () => {
+    expect(failed()).toMatchObject({ state: 'idle', failedTurn: 'rate_limit' });
+    expect(applyStatusEvent(null, { kind: 'stop', lastMessage: 'Done' }, T0).failedTurn).toBeUndefined();
+  });
+  it('kept through the idle nudge; dropped by a prompt, a later stop, a dialog, a continue', () => {
+    expect(applyStatusEvent(failed(), { kind: 'notification', type: 'idle_prompt' }, at(70)).failedTurn).toBe('rate_limit');
+    expect(applyStatusEvent(failed(), { kind: 'prompt', prompt: 'continue' }, at(70)).failedTurn).toBeUndefined();
+    expect(applyStatusEvent(failed(), { kind: 'stop', lastMessage: 'Done' }, at(70)).failedTurn).toBeUndefined();
+    expect(
+      applyStatusEvent(failed(), { kind: 'notification', type: 'permission_prompt', message: 'x' }, at(70)).failedTurn,
+    ).toBeUndefined();
+    expect(applyStatusEvent(failed(), { kind: 'continue' }, at(70)).failedTurn).toBeUndefined();
+  });
+  it('kept when its agent is stopped or exits (asleep): a switch reads it at its next start', async () => {
+    await recordStatusEvent('s1', { kind: 'prompt', prompt: 'x' }, T0);
+    await recordStatusEvent('s1', { kind: 'stop', lastMessage: 'Stopped', failed: 'rate_limit' }, at(10));
+    await markAgentStopped('s1', at(20));
+    await markAgentEnded('s1', at(21));
+    await markSeen('s1');
+    expect(readStatus('s1')?.failedTurn).toBe('rate_limit');
   });
 });
 
@@ -314,6 +379,50 @@ describe('attention ordering', () => {
     ).toEqual(['blocked', 'done', 'reply', 'review-quiet', 'review-untracked', 'working']);
     expect(inboxRank({ attention: null })).toBe(5);
   });
+
+  it('SC8: a plan in review is owed to you until you act on it — first after a finished turn — and ranks the session in "Needs you"', () => {
+    const quiet = s('idle', true, 10);
+    const plan = { status: 'review' as const, seen: false };
+    expect(planWantsYou({ plan })).toBe(true);
+    // Looking is not acting: it still holds the agent.
+    expect(planWantsYou({ plan: { ...plan, seen: true } })).toBe(true);
+    for (const status of ['none', 'changes', 'approved'] as const) {
+      expect(planWantsYou({ plan: { status, seen: false } })).toBe(false);
+      expect(inboxRank({ attention: quiet, plan: { status, seen: false } })).toBe(4);
+    }
+    expect(planWantsYou({ plan: null })).toBe(false);
+    expect(planWantsYou({})).toBe(false);
+
+    expect(owedToYou({ attention: quiet, plan })).toEqual([{ kind: 'plan', count: 1 }]);
+    expect(owedInInbox({ attention: quiet, plan: { ...plan, seen: true } })).toBe(true);
+    expect(inboxRank({ attention: quiet, plan })).toBe(2);
+    expect(inboxRank({ attention: s('working', true, 10), plan })).toBe(2);
+    expect(inboxRank({ attention: null, plan })).toBe(2);
+    expect(wantsYou({ attention: quiet, plan })).toBe(true);
+    // Its agent asking you something, or a turn you haven't seen, still come first.
+    expect(inboxRank({ attention: s('needs_input', false, 0), plan })).toBe(0);
+    expect(inboxRank({ attention: s('idle', false, 0), plan })).toBe(1);
+
+    // A plan holds an agent: it leads what is owed, after a finished turn and before anything on its PRs or a ready review.
+    const all = owedToYou({
+      attention: s('idle', false, 0),
+      plan,
+      replyDrafts: 1,
+      openReviewThreads: 2,
+      localReview: { status: 'ready', seen: false },
+      prStage: { kind: 'ready' },
+    });
+    expect(all.map((o) => o.kind)).toEqual(['turn', 'plan', 'reply', 'thread', 'review', 'merge']);
+    expect(owedToYou({ attention: quiet, plan, localReview: { status: 'ready', seen: false } }).map((o) => o.kind)).toEqual([
+      'plan',
+      'review',
+    ]);
+
+    expect(OWED_SHORT.plan(1)).toBe('plan to review');
+    expect(OWED_LONG.plan(1)).toContain('Plan tab');
+    const badge = owedBadge({ lastAccessedAt: at(0).toISOString(), attention: null, plan } as Parameters<typeof owedBadge>[0]);
+    expect(badge).toMatchObject({ kind: 'plan', text: 'plan to review' });
+  });
 });
 
 describe('notifyKindForTransition', () => {
@@ -333,7 +442,7 @@ describe('notifyKindForTransition', () => {
     expect(notifyKindForTransition({ state: 'needs_input' }, { state: 'idle' })).toBe('idle');
   });
 
-  it('markAgentStopped: work stopped its Claude (idle sleep, `work stop`) is kept on the record, and nothing else moves', async () => {
+  it('markAgentStopped: work stopped its Claude (idle sleep, `dirigent stop`) is kept on the record, and nothing else moves', async () => {
     await recordStatusEvent('p9', { kind: 'stop', lastMessage: 'done' }, T0);
     const before = readStatus('p9')!;
     await markAgentStopped('p9', at(600));
@@ -507,5 +616,38 @@ describe("withLiveClaude (Claude Code's own state over the hooks, when newer)", 
     expect(withLiveClaude(rec('working'), null, { known: true, hosted: true }).state).toBe('working');
     expect(withLiveClaude(rec('working'), null, { known: false, hosted: false }).state).toBe('working');
     expect(withLiveClaude({ ...rec('idle'), seen: false }, null, known)).toMatchObject({ state: 'idle', seen: false });
+  });
+});
+
+describe('a question menu (AskUserQuestion)', () => {
+  const colour = { question: 'Pick a colour', multiSelect: false, options: [{ label: 'Red' }, { label: 'Green' }] };
+  const working = () => applyStatusEvent(null, { kind: 'prompt', prompt: 'go' }, at(0));
+
+  it('waits on you with what it asks — told by the "idle at its prompt" nudge too, never read as an interrupted turn', () => {
+    // Reported: a child's question sat an hour as "Idle (quiet)" — the nudge was taken for an Esc.
+    const asked = applyStatusEvent(
+      working(),
+      { kind: 'notification', type: 'question', message: 'Pick a colour', questions: [colour] },
+      at(60),
+    );
+    expect(asked).toMatchObject({ state: 'needs_input', seen: false, summary: 'Pick a colour', questions: [colour] });
+  });
+
+  it('answered from outside: working again, seen; its questions dropped', () => {
+    const asked = applyStatusEvent(working(), { kind: 'notification', type: 'question', questions: [colour] }, at(5));
+    const answered = applyStatusEvent(asked, { kind: 'answered', answer: 'question' }, at(9));
+    expect(answered).toMatchObject({ state: 'working', seen: true, summary: 'Answered: Pick a colour' });
+    expect(answered.questions).toBeUndefined();
+  });
+
+  it("one its coordinator answers for you: waiting, but seen and marked the coordinator's", () => {
+    const bash = { tool: 'Bash', detail: 'npm test' };
+    const blocked = applyStatusEvent(
+      working(),
+      { kind: 'notification', type: 'permission_prompt', request: bash, forCoordinator: true },
+      at(5),
+    );
+    expect(blocked).toMatchObject({ state: 'needs_input', seen: true, forCoordinator: true, request: bash });
+    expect(applyStatusEvent(blocked, { kind: 'answered', answer: 'allow' }, at(9)).forCoordinator).toBeUndefined();
   });
 });

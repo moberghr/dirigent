@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { test, expect, type Page } from '@playwright/test';
 
 /**
- * `work web --demo` end to end: the built binary, the real SPA, the
+ * `dirigent web --demo` end to end: the built binary, the real SPA, the
  * simulated API. Run under an EMPTY home and assert afterwards that it
  * created no state there — the demo touches no repos, agents or ~/.work.
  */
@@ -17,6 +17,17 @@ let child: ChildProcess;
 let url: string;
 
 /** Ship lives in the session header's ⋯ menu. */
+/** Runs a command from the palette (Ctrl+Shift+P): the way to one with no key by default (only the leader's). */
+// A `Mod+` key (core/settings/keymap.ts) is ⌘ on a Mac, where Ctrl is a key of its own: press it as ControlOrMeta.
+async function runCommand(page: Page, title: string) {
+  await page.keyboard.press('ControlOrMeta+Shift+KeyP');
+  const palette = page.getByRole('dialog', { name: 'Run a command' });
+  await palette.getByRole('combobox').fill(`>${title}`);
+  await expect(palette.getByRole('option').first()).toContainText(title);
+  await page.keyboard.press('Enter');
+  await expect(palette).toHaveCount(0);
+}
+
 async function shipFromMenu(page: Page) {
   await page.getByRole('button', { name: 'More actions' }).click();
   await page.getByRole('menuitem', { name: /^Ship/ }).click();
@@ -52,7 +63,7 @@ test.afterEach(async () => {
 test('the real dashboard runs on simulated data, and nothing real is touched', async ({ page }) => {
   await page.goto(`${url}#/inbox`);
   await expect(page.locator('.wd-inbox-rank-0 .wd-inbox-row')).toContainText('feat/invoice-export');
-  await expect(page).toHaveTitle(/\(\d+\) work/);
+  await expect(page).toHaveTitle(/\(\d+\) Dirigent/);
 
   // Answer the blocked agent in its (simulated) terminal.
   await page.locator('.wd-inbox-rank-0 .wd-inbox-row', { hasText: 'feat/invoice-export' }).click();
@@ -80,7 +91,8 @@ test('the real dashboard runs on simulated data, and nothing real is touched', a
   await expect(panel).toContainText('✓ merged');
 
   // Nothing but the startup debug log was written into this HOME.
-  const created = fs.existsSync(path.join(home, '.work')) ? fs.readdirSync(path.join(home, '.work')) : [];
+  // (A first install's folder is ~/.dirigent; ~/.work is looked at too, so neither name hides a write.)
+  const created = ['.dirigent', '.work'].flatMap((d) => (fs.existsSync(path.join(home, d)) ? fs.readdirSync(path.join(home, d)) : []));
   expect(created.filter((f) => !f.startsWith('debug.log'))).toEqual([]);
   expect(fs.existsSync(path.join(home, '.claude'))).toBe(false);
 });
@@ -227,21 +239,21 @@ test('j/k never navigate while the Ship dialog is open, and a session switch clo
   await expect(page.getByRole('dialog', { name: 'Ship session' })).toHaveCount(0);
 });
 
-test('j/k walk the rail in the order it shows', async ({ page }) => {
+test('Alt+J/K walk the rail in the order it shows', async ({ page }) => {
   await page.goto(url);
   const rail = page.locator('.wd-dash-rail-item .wd-dash-rail-name');
   await expect(rail.first()).toBeVisible();
   const order = await rail.allTextContents();
   await page.locator('.wd-dash-rail-item').first().click();
   await expect(page.locator('.wd-session-detail-branch')).toHaveText(order[0]);
-  // On the terminal, j/k are Claude's; walk from the diff (which j/k keep).
+  // From the diff (which Alt+J/K keep).
   await page.getByRole('tab', { name: /^Diff/ }).click();
   await page.locator('body').click({ position: { x: 5, y: 5 } }); // keys go to the page, not a field
   for (const expected of order.slice(1, 4)) {
-    await page.keyboard.press('j');
+    await page.keyboard.press('Alt+j');
     await expect(page.locator('.wd-session-detail-branch')).toHaveText(expected);
   }
-  await page.keyboard.press('k');
+  await page.keyboard.press('Alt+k');
   await expect(page.locator('.wd-session-detail-branch')).toHaveText(order[2]);
 });
 
@@ -253,13 +265,12 @@ test('a permission prompt is answered from the inbox, showing the command it all
   // It leaves the Inbox (working is the rail's), which says what was allowed.
   await expect(page.locator('.wd-inbox-rank-0', { hasText: 'feat/invoice-export' })).toHaveCount(0);
   await expect(page.locator('.wd-inbox-rest')).toContainText(/\d+ working/);
-  await expect(page.locator('.wd-dash-rail-item', { hasText: 'feat/invoice-export' })).toHaveAttribute(
-    'title',
+  await expect(page.locator('.wd-dash-rail-item', { hasText: 'feat/invoice-export' })).toHaveAccessibleDescription(
     /Allowed Bash: npm test -- invoices/,
   );
 });
 
-test('"Review all" walks the finished sessions, each on its last turn, and n moves on', async ({ page }) => {
+test('"Review all" walks the finished sessions, each on its last turn, and Alt+I moves on', async ({ page }) => {
   await page.goto(`${url}#/inbox`);
   const done = page.locator('.wd-inbox-rank-1 .wd-inbox-item');
   await expect(done.first()).toBeVisible();
@@ -271,7 +282,7 @@ test('"Review all" walks the finished sessions, each on its last turn, and n mov
   for (let i = 1; i <= total; i++) {
     await expect(bar).toContainText(`${i} of ${total}`);
     await expect(page.locator('.wd-history-btn')).toContainText('Last turn');
-    await page.locator('body').press('n');
+    await page.locator('body').press('Alt+i');
   }
   // Past the last one: back to the inbox, nothing left unseen.
   await expect(page).toHaveURL(/#\/inbox$/);
@@ -299,6 +310,9 @@ test('a Jira issue on Start starts a session with a first prompt, opened on its 
   await expect(prompt).toHaveValue(/^Work on [A-Z]+-\d+: /);
   // A pick that names its branch fills the field (the suggestion is only an empty field's placeholder).
   await expect(dialog.locator('input[name="branch"]')).toHaveValue(/^feat\/[A-Z]+-\d+$/);
+  // More than one project: it is yours to pick (none is guessed for you).
+  await dialog.getByPlaceholder('Type to find a project…').click();
+  await dialog.getByRole('option').first().click();
   await prompt.fill('Work on it: add the export button');
   await dialog.getByRole('button', { name: 'Create and start' }).click();
   await expect(page).toHaveURL(/\/term$/);
@@ -318,12 +332,11 @@ test('a saved prompt is sent to a session from its ⋯ menu, and shows in its co
   await expect(page.locator('.wd-comments-panel')).toContainText('Add tests for what changed on this branch');
 });
 
-test('Today lists what each session did, and g d gets there', async ({ page }) => {
+test('Today lists what each session did, and the palette gets there', async ({ page }) => {
   await page.goto(`${url}#/inbox`);
   // The keys are the dashboard's: once it's on screen (pressed while it loads, nothing hears them).
   await expect(page.getByRole('heading', { name: /^Inbox/ })).toBeVisible();
-  await page.locator('body').press('g');
-  await page.locator('body').press('d');
+  await runCommand(page, 'Go to Today');
   await expect(page).toHaveURL(/#\/today$/);
   const card = page.locator('.wd-today-card', { hasText: 'feat/invoice-export' });
   await expect(card).toContainText('Add CSV export to the invoices endpoint');
@@ -345,12 +358,10 @@ test('Today is a view of Sessions, and Tasks is a panel in the top bar', async (
   await expect(panel).toContainText('Rate-limit the public invoices API');
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
-  // g t opens it, and g t closes it again (a popover leaves the shortcuts working).
-  await page.locator('body').press('g');
-  await page.locator('body').press('t');
+  // The palette's Tasks opens it, and again closes it (a popover leaves the keys working).
+  await runCommand(page, 'Tasks (open / close)');
   await expect(panel).toBeVisible();
-  await page.locator('body').press('g');
-  await page.locator('body').press('t');
+  await runCommand(page, 'Tasks (open / close)');
   await expect(panel).toHaveCount(0);
 });
 
@@ -393,8 +404,11 @@ test('an approved, green PR comes back to the Inbox as ready to merge, and leave
   await expect(page.locator('.wd-inbox-rest')).toContainText('in review');
   await ready.getByRole('button', { name: 'Open' }).click();
   await expect(page.locator('.wd-session-strip .wd-pr-stage')).toHaveText('#209 · ready to merge');
-  // Its row on the left carries the PR as a pill.
-  await expect(page.locator('.wd-dash-rail-item', { hasText: 'feat/order-history' }).locator('.wd-pr-chip')).toHaveText('#209');
+  // Its row on the left carries the PR (its pill when there is room, else a dot), named for a screen reader; the row's
+  // card says which on hover.
+  await expect(
+    page.locator('.wd-dash-rail-item', { hasText: 'feat/order-history' }).locator('.wd-rail-pr-marks > [role="link"]'),
+  ).toHaveAttribute('aria-label', /#209 · ready to merge/);
   await page.goto(`${url}#/inbox`);
   await expect(page.locator('.wd-inbox-item', { hasText: 'feat/order-history' })).toHaveCount(0);
   // Seen: out of the Inbox, but the rail still says it's yours to merge (the badge), and the waiting one says in review.
@@ -404,37 +418,40 @@ test('an approved, green PR comes back to the Inbox as ready to merge, and leave
 
 test('Welcome walks the first run: folders, repos inline, the tools, then New worktree', async ({ page }) => {
   await page.goto(`${url}#/welcome`);
-  await expect(page.getByRole('heading', { name: 'Welcome to work' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Welcome to Dirigent' })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Your repos' }).locator('.wd-repos-row').first()).toBeVisible();
   await expect(page.getByRole('region', { name: 'Tools' })).toContainText('Claude Code');
   await page.getByRole('region', { name: 'Start' }).getByRole('button', { name: 'New worktree' }).click();
   await expect(page.locator('.wd-modal')).toBeVisible();
 });
 
-test('keyboard: ? lists the shortcuts, c opens New worktree, and an open session takes 2, . and e', async ({ page }) => {
+test('keyboard: Ctrl+/ lists the shortcuts, Alt+N opens New worktree, and an open session takes Alt+Shift+2, its menu and Archive', async ({
+  page,
+}) => {
   await page.goto(`${url}#/sessions`);
-  await page.locator('body').press('?');
+  await page.locator('body').press('ControlOrMeta+Slash');
   await expect(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toContainText('Ship (push, PR, merge)…');
   await page.keyboard.press('Escape');
-  await page.keyboard.press('c');
+  await page.keyboard.press('Alt+n');
   await expect(page.locator('.wd-modal')).toBeVisible();
-  // Esc closes the project field's list first, then the dialog.
+  // Esc closes the project field's list first, then the dialog. (The list opens a moment after the dialog: an Esc before it is lost.)
+  await expect(page.locator('.wd-modal').getByRole('combobox')).toHaveAttribute('aria-expanded', 'true');
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await expect(page.locator('.wd-modal')).toHaveCount(0);
 
   await page.locator('.wd-dash-rail-item', { hasText: 'feat/tax-report' }).click();
   await page.locator('.wd-session-detail-header h1').click(); // out of the terminal
-  await page.keyboard.press('2');
+  await page.keyboard.press('Alt+Shift+Digit2');
   await expect(page).toHaveURL(/\/diff$/);
-  await page.keyboard.press('.');
+  await runCommand(page, 'Its ⋯ menu');
   await expect(page.getByRole('menuitem', { name: /Catch me up/ })).toBeVisible();
   await page.keyboard.press('Escape');
-  // e asks first ("Archive …?", in the page), and archives on yes.
-  await page.keyboard.press('e');
+  // Archive asks first ("Archive …?", in the page), and archives on yes.
+  await runCommand(page, 'Archive / Restore');
   const ask = page.getByRole('alertdialog');
   await expect(ask).toContainText(/^Archive “.+”\?/);
-  await ask.getByRole('button', { name: 'OK' }).click();
+  await ask.getByRole('button', { name: 'Archive' }).click();
   await expect(page.locator('.wd-archived-pill')).toBeVisible();
 });
 
@@ -456,16 +473,16 @@ test('Issues has its own tab; Repos goes back to Start; the pages scroll when th
   await expect(page).toHaveURL(/#\/start$/);
 });
 
-test("Help in the top bar says which work runs, checks for updates, and opens What's new", async ({ page }) => {
+test("Help in the top bar says which Dirigent runs, checks for updates, and opens What's new", async ({ page }) => {
   await page.goto(`${url}#/sessions`);
-  await page.getByRole('button', { name: /^Help: work v2\.1\.0/ }).click();
+  await page.getByRole('button', { name: /^Help: Dirigent v2\.1\.0/ }).click();
   const panel = page.getByRole('dialog', { name: 'Help' });
-  await expect(panel).toContainText('work v2.1.0');
+  await expect(panel).toContainText('Dirigent v2.1.0');
   await panel.getByRole('button', { name: 'Check for updates' }).click();
-  await expect(panel).toContainText('You have the newest work (2.1.0).');
+  await expect(panel).toContainText('You have the newest Dirigent (2.1.0).');
   await panel.getByRole('button', { name: "What's new" }).click();
   const notes = page.getByRole('dialog', { name: "What's new" });
-  await expect(notes.getByRole('heading', { name: /work 2\.1\.0/ })).toBeVisible();
+  await expect(notes.getByRole('heading', { name: /Dirigent 2\.1\.0/ })).toBeVisible();
   await expect(notes).toContainText('Jira has its own tab again');
   await notes.getByRole('button', { name: 'Close' }).click();
   await expect(notes).toHaveCount(0);
@@ -533,7 +550,7 @@ test('Ctrl+K opens the assistant, which knows the tab you are on', async ({ page
   await page.goto(`${url}#/sessions`);
   const panel = page.locator('.wd-assistant');
   await expect(panel).toBeHidden();
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await expect(panel).toBeVisible();
   await expect(panel.locator('.wd-assistant-seeing')).toHaveText('sees: the Sessions tab');
   // It tells the server what is on screen (the prompt hook reads that), and
@@ -547,7 +564,7 @@ test('Ctrl+K opens the assistant, which knows the tab you are on', async ({ page
   await expect(panel.locator('.wd-assistant-seeing')).toHaveText('sees: the Inbox tab');
   await panel.locator('.wd-terminal').click();
   // Ctrl+K again closes it — even with focus inside its terminal.
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await expect(panel).toBeHidden();
 });
 
@@ -619,4 +636,70 @@ test("Code tab: the session's files, a changed one read with its highlighting; T
   await page.getByRole('menuitem', { name: /^Timeline/ }).click();
   await expect(page).toHaveURL(/\/timeline$/);
   await expect(page.locator('.wd-timeline-title')).toHaveText('Timeline');
+});
+
+test('Plan review (SC15): a plan to review from the Inbox, its defaults accepted, approved; an approved one set against its result', async ({
+  page,
+}) => {
+  await page.goto(`${url}#/inbox`);
+  const row = page.locator('.wd-inbox-rank-2 .wd-inbox-item', { hasText: 'feat/invoice-pdf' });
+  await expect(row.locator('.wd-inbox-owed')).toHaveText(/^Plan to review · .*2 decisions to answer$/);
+  await row.locator('.wd-inbox-row').click();
+  await expect(page).toHaveURL(/#\/s\/demo-api-feat-invoice-pdf\/plan$/);
+
+  const tab = page.locator('.plan-tab');
+  await expect(tab.getByRole('heading', { name: 'Scheduled sends from the composer' })).toBeVisible();
+  // The data model: its diagram (SVG built from the plan), and each field with the id a check brings into view.
+  const diagram = tab.locator('.plan-diagram svg');
+  await expect(
+    diagram
+      .locator('text')
+      .filter({ hasText: /^ScheduledMessage$/ })
+      .first(),
+  ).toBeVisible();
+  await expect(
+    diagram
+      .locator('text')
+      .filter({ hasText: /^Message$/ })
+      .first(),
+  ).toBeVisible();
+  await expect(tab.locator('#plan-el-field_3a_ScheduledMessage_2e_sendAt')).toContainText('sendAt');
+  // Two decisions unanswered: Approve waits for them.
+  const approve = tab.getByRole('button', { name: 'Approve', exact: true });
+  await expect(approve).toBeDisabled();
+  await tab.locator('.plan-section-decisions .plan-section-toggle').click();
+  await expect(tab.locator('.plan-decision-open').first().locator('.plan-decision-q')).not.toBeEmpty();
+  await expect(tab.locator('.plan-decision-needs')).toHaveCount(2);
+
+  await tab.getByRole('button', { name: 'Accept all defaults' }).click();
+  await tab.getByRole('group', { name: 'Accept all defaults' }).getByRole('button', { name: 'Yes' }).click();
+  await expect(tab.locator('.plan-decision-needs')).toHaveCount(0);
+  await expect(approve).toBeEnabled();
+  await approve.click();
+  await expect(tab.locator('.plan-approved-line')).toHaveText(/^Approved · revision \d+/);
+  await expect(approve).toHaveCount(0);
+  await expect(tab.getByRole('button', { name: 'Reopen with changes…' })).toBeVisible();
+
+  // An approved plan with changes made: its Result section sets the plan against them.
+  await page.evaluate(() => (location.hash = '#/s/demo-api-feat-tax-report/plan'));
+  await expect(tab.getByRole('heading', { name: 'Monthly tax report' })).toBeVisible();
+  await tab.locator('.plan-section-result .plan-section-toggle').click();
+  await expect(tab.locator('.plan-result-summary')).toHaveText(/\d+ of \d+ planned files touched/);
+  await expect(tab.locator('.plan-result-file-dm .plan-result-path')).toHaveText('src/Api/Migrations/AppDbContextModelSnapshot.cs');
+});
+
+test('Settings starts with Connections: a card for each service, and the filter finds one by name', async ({ page }) => {
+  await page.goto(`${url}#/settings`);
+  const section = page.getByRole('region', { name: 'Connections' });
+  await expect(section.getByRole('heading', { name: 'Connections' })).toBeVisible();
+  // Before config.json's settings.
+  await expect(page.locator('.wd-settings-section').first()).toHaveAttribute('aria-label', 'Connections');
+  const jira = section.locator('[data-connection="jira"]');
+  await expect(jira).toContainText('connected');
+  await expect(jira).toContainText('you@acme.example at acme.atlassian.net');
+  await expect(section.locator('[data-connection="tempo"]')).toContainText('set up');
+  // Nothing is down in the demo: no Sign in anywhere.
+  await expect(section.getByRole('button', { name: 'Sign in' })).toHaveCount(0);
+  await page.getByRole('searchbox', { name: 'Find a setting' }).fill('jira');
+  await expect(section.locator('[data-connection]')).toHaveCount(1);
 });

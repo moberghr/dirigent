@@ -163,7 +163,7 @@ describe('archiveSession', () => {
     expect(readArchive(sessionIdFor(session), root)?.keptBecause).toBe('3 uncommitted files');
   });
 
-  it('every archive that went through is told to its listeners (work web: stacked sessions move onto main); one that failed is not', async () => {
+  it('every archive that went through is told to its listeners (dirigent web: stacked sessions move onto main); one that failed is not', async () => {
     const { onArchived } = await import('../../../src/core/archive/session-archive.js');
     const seen: string[] = [];
     const off = onArchived((s) => void seen.push(s.branch));
@@ -394,13 +394,21 @@ describe('archiveSession: what it does around the copy', () => {
 
   it('stops the dev server, records the branch tips, and tidies a removed worktree', async () => {
     const stopDev = vi.fn();
-    const tidy = vi.fn(async () => ['api']);
+    const branch = { repo: 'api', branch: 'feat/x', tip: 'abc123', pr: { number: 12, url: 'u' }, ref: 'refs/work/archive/s/api/branch/1' };
+    const tidy = vi.fn(async () => ({ deleted: ['api'], branches: [branch] }));
     const clearBuildFolders = vi.fn(async () => ({ folders: 1, bytes: 10 }));
-    await archiveSession(session, deps({ stopDev, tips: async () => ({ api: 'abc123' }), tidy, clearBuildFolders }));
+    const out = await archiveSession(session, deps({ stopDev, tips: async () => ({ api: 'abc123' }), tidy, clearBuildFolders }));
     expect(stopDev).toHaveBeenCalledWith(sessionIdFor(session));
     expect(tidy).toHaveBeenCalled();
     expect(clearBuildFolders).not.toHaveBeenCalled(); // the folder is gone anyway
-    expect(readArchive(sessionIdFor(session), root)).toMatchObject({ tips: { api: 'abc123' }, branchesDeleted: ['api'] });
+    expect(readArchive(sessionIdFor(session), root)).toMatchObject({
+      tips: { api: 'abc123' },
+      branchesDeleted: ['api'],
+      deletedBranches: [branch],
+    });
+    // Which branch went, and why.
+    expect(out.branches).toBe('feat/x in api (merged via PR #12)');
+    expect(out.message).toContain('; deleted the local branch feat/x in api (merged via PR #12)');
   });
 
   it('unasked (the PR watch): something you run from the worktree keeps it — nothing is stopped', async () => {
@@ -465,7 +473,7 @@ describe('archiveSession: what it does around the copy', () => {
 
   it('a kept worktree gets its build output cleared, not a repo’s own checkout', async () => {
     const clear = vi.fn(async () => ({ folders: 2, bytes: 3_000_000 }));
-    const tidy = vi.fn(async () => []);
+    const tidy = vi.fn(async () => ({ deleted: [], branches: [] }));
     await archiveSession(
       session,
       deps({ removable: async () => ({ ok: false, reason: '2 uncommitted files' }), clearBuildFolders: clear, tidy }),
@@ -502,5 +510,117 @@ describe('archiveSession: what it does around the copy', () => {
     fs.rmSync(transcript);
     expect(restoreArchivedTranscripts(session, root, claudeDirIn(projects))).toBe(1);
     expect(fs.readFileSync(transcript, 'utf8')).toBe(text);
+  });
+});
+
+describe('archiveSession: setup and archive scripts (SC11)', () => {
+  const failed = 'The archive script of api exited with code 3 — see /x/archive.log';
+  /** Every step that touches the folder, in order, with a script that ran and failed. */
+  const scripted = (over: Partial<ArchiveDeps> = {}): ArchiveDeps & { calls: string[] } => {
+    const d = deps();
+    const calls = d.calls; // the same list stopClaude, removeWorktree and setArchived write to
+    const steps: Partial<ArchiveDeps> = {
+      cancelSetup: (id) => void calls.push(`cancel ${id}`),
+      runArchiveScript: async () => {
+        calls.push('script');
+        return { ran: true, warnings: [failed] };
+      },
+      removable: async () => {
+        calls.push('verdict');
+        return { ok: true, reason: 'merged' };
+      },
+      saveIgnored: async () => {
+        calls.push('saveIgnored');
+        return {};
+      },
+      stopRunningFrom: async () => {
+        calls.push('stopRunningFrom');
+        return [];
+      },
+    };
+    return Object.assign(d, steps, over);
+  };
+
+  it('cancels a setup run first, runs the script after the verdict and before saveIgnored, and archives anyway with its warning', async () => {
+    const d = scripted();
+    const out = await archiveSession(session, d);
+    const id = sessionIdFor(session);
+    expect(d.calls).toEqual([`stop ${id}`, `cancel ${id}`, 'verdict', 'script', 'stopRunningFrom', 'saveIgnored', 'remove', 'archived']);
+    expect(out).toMatchObject({ ok: true, worktreeRemoved: true, warnings: [failed] });
+    // What Archive saves does not change: the warning is the answer's, not the record's.
+    expect(readArchive(id, root)).not.toHaveProperty('warnings');
+  });
+
+  it("waits for the setup script's tree to be gone (the cancel's promise) before anything touches the folder", async () => {
+    const d = scripted({
+      cancelSetup: (id) => {
+        d.calls.push(`cancel ${id}`);
+        return new Promise<void>((r) =>
+          setTimeout(() => {
+            d.calls.push('setup gone');
+            r();
+          }, 150),
+        );
+      },
+    });
+    const out = await archiveSession(session, d);
+    const id = sessionIdFor(session);
+    expect(d.calls.slice(0, 4)).toEqual([`stop ${id}`, `cancel ${id}`, 'setup gone', 'verdict']);
+    expect(d.calls.indexOf('setup gone')).toBeLessThan(d.calls.indexOf('script'));
+    expect(out).toMatchObject({ ok: true, worktreeRemoved: true });
+    // One that rejects is not the archive's failure either.
+    const rejects = scripted({ cancelSetup: () => Promise.reject(new Error('database is locked')) });
+    expect(await archiveSession(session, rejects)).toMatchObject({ ok: true, worktreeRemoved: true });
+  });
+
+  it('a worktree that stays runs no script; a running setup is still cancelled', async () => {
+    const kept = scripted({ removable: async () => ({ ok: false, reason: '2 unpushed commits' }) });
+    const out = await archiveSession(session, kept);
+    expect(kept.calls).not.toContain('script');
+    expect(kept.calls).toContain(`cancel ${sessionIdFor(session)}`);
+    expect(out.warnings).toBeUndefined();
+    // Unattended with something running from it: kept, no script.
+    const busy = scripted({ runningFrom: async () => ['node server.js (PID 9)'] });
+    await archiveSession(session, busy, { merged: true, unattended: true });
+    expect(busy.calls).not.toContain('script');
+  });
+
+  it('unattended (the PR watch) with nothing running there: the script runs too, and its failure never fails the archive', async () => {
+    const d = scripted({ runningFrom: async () => [] });
+    const out = await archiveSession(session, d, { merged: true, unattended: true, by: 'pr-merged' });
+    expect(d.calls).toContain('script');
+    expect(out).toMatchObject({ ok: true, worktreeRemoved: true, warnings: [failed] });
+  });
+
+  it('a script dep or a cancel that throws is a warning (or nothing), never the archive’s failure', async () => {
+    const d = scripted({
+      cancelSetup: () => {
+        throw new Error('database is locked');
+      },
+      runArchiveScript: async () => {
+        throw new Error('no config');
+      },
+    });
+    const out = await archiveSession(session, d);
+    expect(out).toMatchObject({ ok: true, worktreeRemoved: true, warnings: ['The archive script could not run: no config'] });
+  });
+
+  it('git refusing the removal after the script ran: kept as before, and the warning says the script already ran', async () => {
+    const refused = scripted({ removeWorktree: async () => false });
+    const out = await archiveSession(session, refused);
+    expect(out).toMatchObject({ ok: true, worktreeRemoved: false, keptBecause: 'git refused to remove the worktree' });
+    expect(out.warnings).toEqual([
+      failed,
+      'Its archive script already ran, but the worktree was kept (git refused to remove the worktree)',
+    ]);
+    // No script configured (none ran): nothing to say.
+    const none = scripted({ removeWorktree: async () => false, runArchiveScript: async () => ({ ran: false, warnings: [] }) });
+    expect((await archiveSession(session, none)).warnings).toBeUndefined();
+  });
+
+  it('a script that ran clean adds nothing to the answer', async () => {
+    const out = await archiveSession(session, scripted({ runArchiveScript: async () => ({ ran: true, warnings: [] }) }));
+    expect(out.ok).toBe(true);
+    expect(out).not.toHaveProperty('warnings');
   });
 });

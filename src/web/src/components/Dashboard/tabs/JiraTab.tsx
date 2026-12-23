@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { columnOrder } from '../../../../../core/jira/jira-board.js';
 import {
   dismissJiraIssue,
@@ -6,6 +6,7 @@ import {
   fetchIssueList,
   setJiraWatch,
   startJiraIssue,
+  type DownSource,
   type JiraDecision,
   type JiraIssue,
   type JiraWatchState,
@@ -16,6 +17,7 @@ import { isArchived } from '../../../state/session-display.js';
 import { sessionIsForIssue } from '../../../../../core/jira/jira-prompt.js';
 import { timeAgo } from '../../../utils/time.js';
 import { Button, PageHeader, Select } from '../../../ui/index.js';
+import { ConnectionNotice } from '../ConnectionNotice.js';
 
 interface Props {
   sessions: SessionSummary[];
@@ -44,6 +46,12 @@ export function JiraTab({ sessions, onPickIssue, onOpenSession, loadJira = fetch
   const [from, setFrom] = useState<string[]>(['Jira']);
   /** A connector that couldn't be asked while others could. */
   const [partNote, setPartNote] = useState<string | null>(null);
+  /** The connectors that couldn't be asked when none could: each with which way it is down and its fix. */
+  const [down, setDown] = useState<DownSource[]>([]);
+  /** Bumped to read the list again now (a connection was checked again, or the server says one changed). */
+  const [again, setAgain] = useState(0);
+  const reload = useCallback(() => setAgain((n) => n + 1), []);
+  useSse('/events', { events: { 'connections-changed': reload } });
 
   useEffect(() => {
     let live = true;
@@ -56,6 +64,7 @@ export function JiraTab({ sessions, onPickIssue, onOpenSession, loadJira = fetch
           // None could be asked: say why in place of the list. Some could: the list, with the note above it.
           setJiraNote(r.available === false ? (r.error ?? 'acli isn’t available or logged in.') : null);
           setPartNote(r.available === false ? null : (r.error ?? null));
+          setDown(r.available === false ? (r.down ?? []) : []);
         },
         (err: Error) => live && setJiraNote(err.message),
       );
@@ -66,7 +75,7 @@ export function JiraTab({ sessions, onPickIssue, onOpenSession, loadJira = fetch
       live = false;
       clearInterval(t);
     };
-  }, [loadJira]);
+  }, [loadJira, again]);
 
   // The Jira watch: its switch, and what it did with each issue.
   const [watch, setWatch] = useState<JiraWatchState | null>(null);
@@ -117,7 +126,17 @@ export function JiraTab({ sessions, onPickIssue, onOpenSession, loadJira = fetch
       />
 
       <section className="wd-start-section" aria-label="Jira issues assigned to you">
-        {jiraNote && <p className="wd-start-note">{jiraNote}</p>}
+        {jiraNote && down.length === 0 && <p className="wd-start-note">{jiraNote}</p>}
+        {down.length > 0 && (
+          <div className="wd-issues-down">
+            {down.map((d) => (
+              <ConnectionNotice key={d.id} connection={d} onChecked={reload} />
+            ))}
+            <p className="wd-web-muted">
+              Everything Dirigent is connected to is in <a href="#/settings">Settings → Connections</a>.
+            </p>
+          </div>
+        )}
         {partNote && <p className="wd-start-note">{partNote}</p>}
         {!jiraNote && issues === null && <p className="wd-start-note">Loading…</p>}
         {!jiraNote && issues !== null && ordered.length === 0 && <p className="wd-start-note">Nothing assigned to you.</p>}
@@ -161,7 +180,7 @@ export function JiraTab({ sessions, onPickIssue, onOpenSession, loadJira = fetch
         <div className="wd-start-watch">
           <label
             className="wd-jira-watch-switch"
-            title="When an issue is assigned to you and one of your rules for it says (auto) (Settings → Issues → Issues start in), work starts a session on it (feat/<KEY>) in that rule's project. Any other new issue is listed here with the project it would go in, for you to start. Issues assigned before you turned it on are left alone."
+            title="When an issue is assigned to you and one of your rules for it says (auto) (Settings → Issues → Issues start in), Dirigent starts a session on it (feat/<KEY>) in that rule's project. Any other new issue is listed here with the project it would go in, for you to start. Issues assigned before you turned it on are left alone."
           >
             <input type="checkbox" checked={watch.settings.enabled} disabled={switching} onChange={(e) => toggle(e.target.checked)} /> Start
             newly assigned Jira issues by themselves

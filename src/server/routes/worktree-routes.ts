@@ -1,13 +1,12 @@
+import { agentOf } from '../../core/agents/index.js';
 import fs from 'node:fs';
 import { forgetCatchUp } from '../../core/conversations/catch-up.js';
-import { archiveWaiting } from '../../core/archive/session-archive-deps.js';
+import { archiveScriptsBeforeRemoval, archiveWaiting, cancelSetupBeforeRemoval } from '../../core/archive/session-archive-deps.js';
+import { keptAfterArchiveScript } from '../../core/archive/session-archive.js';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
-import crossSpawn from '../../core/platform/spawn.js';
-import { programPath } from '../../core/platform/program-path.js';
-import { whenStarted } from '../../core/platform/started.js';
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
+import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { loadConfig } from '../../core/platform/config.js';
 import { teardownWorktree, wouldRefuseRemoval } from '../../core/worktree/worktree.js';
@@ -15,24 +14,40 @@ import { removeSession } from '../../core/sessions/history.js';
 import { disposeSessionWatcher, findSession, sessionIdFor } from '../../core/sessions/web-state.js';
 import { disposePty, getWorkBin, spawnSpecFor } from '../../core/pty/pty-pool.js';
 import { git } from '../../core/git/git.js';
-import { detectParentBranch } from '../../core/diff/diff-scope.js';
+import { fetchAndPull, rebaseOnParent } from '../../core/worktree/session-pull.js';
 import { toBaseSpec } from '../../core/git/base-spec.js';
 import { createInProcess, type CreateWorktree } from '../../core/worktree/setup-child.js';
 import { startSessionWithPrompt, type StartOutcome } from '../../core/sessions/session-start.js';
-import { childBrief, childrenOf, coordinatorSince, newBranchCheck, setParent, spawnCheck } from '../../core/sessions/session-children.js';
+import { isSettingUp } from '../../core/worktree/repo-scripts.js';
+import {
+  childBrief,
+  childrenOf,
+  mayCoordinate,
+  newBranchCheck,
+  setCoordinator,
+  setParent,
+  spawnCheck,
+} from '../../core/sessions/session-children.js';
 import { resolvePrToStart, type PrStartResult } from '../../core/pr/pr-start.js';
 import type { PrStartWire } from '../../core/api-types.js';
 import { codeFilePath } from '../../core/worktree/code-browse.js';
-import { editorArgs } from '../../core/platform/launch.js';
-import { detachHere } from '../../core/platform/process.js';
+import { startEditor } from '../../core/platform/launch.js';
+import { openTerminal } from '../../core/platform/terminal-launch.js';
+import {
+  MAX_PASTED_IMAGE_BYTES,
+  MAX_PASTED_IMAGES,
+  pastedImagePath,
+  removePastedImages,
+  savePastedImage,
+} from '../../core/sessions/pasted-images.js';
 
 export interface WorktreeMutOptions {
   broadcast: (event: string, data: unknown) => void;
   /** Start the new session's Claude with a first prompt (tests inject). */
-  startSession?: (sessionId: string, prompt: string) => Promise<StartOutcome>;
+  startSession?: (sessionId: string, prompt: string, opts?: { images?: string[] }) => Promise<StartOutcome>;
   /** Drop the session's diff scope (its watch and bookkeeping) before deleting it. */
   releaseScope?: (paths: string[]) => void;
-  /** How a worktree is made: work web runs it in a child process (setup-child.ts), so its git doesn't hold up the server. */
+  /** How a worktree is made: dirigent web runs it in a child process (setup-child.ts), so its git doesn't hold up the server. */
   create?: CreateWorktree;
   /** Look a PR up for "start on someone's PR" (tests inject; default: gh pr view). */
   resolvePr?: (ref: string, target: string | undefined) => Promise<PrStartResult>;
@@ -47,8 +62,8 @@ export interface WorktreeMutOptions {
  *   POST   /api/sessions/:id/sync     — git fetch (+ pull where safe)
  *   POST   /api/sessions/:id/rebase   — rebase on detected/recorded parent
  *   POST   /api/sessions/:id/open-editor — spawn `code <path>` ({repo, path, line}: that file, at that line)
- *   POST   /api/sessions/:id/open-terminal — Windows Terminal tab running
- *                                           `work attach` for the session
+ *   POST   /api/sessions/:id/open-terminal — a terminal window/tab running
+ *                                           `dirigent attach` for the session
  *
  * All mutations broadcast `sessions-changed` so the SPA refetches and
  * the sidebar updates without a manual refresh.
@@ -70,18 +85,25 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
   // -- Create ------------------------------------------------------------
   const createSchema = z.object({
     target: z.string().min(1),
-    /** Empty or left out: the repo's own checkout, on the branch it has (`work tree <repo>`). */
+    /** Empty or left out: the repo's own checkout, on the branch it has (`dirigent tree <repo>`). */
     branch: z.string().optional(),
     base: z.string().optional(),
     issueKey: z.string().optional(),
     /** Start Claude with this as its first message. */
     prompt: z.string().max(20_000).optional(),
+    /** Images pasted with the prompt (ids from `POST /api/pasted-images`), in order: pasted in before it is typed. */
+    images: z.array(z.string()).max(MAX_PASTED_IMAGES).optional(),
     /** Name the session (its title); the branch stays its identity. */
     name: z.string().max(120).optional(),
-    /** The Claude account a new session runs on (a name from `work account list`); empty: the configured default. */
+    /** The Claude account a new session runs on (a name from `dirigent account list`); empty: the configured default. */
     account: z.string().max(64).optional(),
-    /** Started by this session (`work child spawn`): a new branch, its first prompt the task (session-children.ts). */
+    /** Started by this session (`dirigent child spawn`): a new branch, its first prompt the task (session-children.ts). */
     parentId: z.string().optional(),
+    /**
+     * It may coordinate sessions of its own (`dirigent child`) without asking: the New session dialog's tick, which is your
+     * grant (`dirigent coordinate --on`). Never with `parentId`: a session doesn't grant the one it starts.
+     */
+    coordinate: z.boolean().optional(),
   });
   const startSession = opts.startSession ?? startSessionWithPrompt;
   const create = opts.create ?? createInProcess;
@@ -97,8 +119,28 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
     const r = await resolvePr(ref, c.req.query('target') || undefined);
     return r.ok ? c.json<PrStartWire>({ pr: r.pr }) : c.json<PrStartWire>({ error: r.error }, 400);
   });
+  // An image pasted into New worktree's prompt: kept as a file until its session's agent starts (pasted-images.ts).
+  // The body is the image itself; what it is is judged from its bytes.
+  app.post(
+    '/api/pasted-images',
+    bodyLimit({ maxSize: MAX_PASTED_IMAGE_BYTES, onError: (c) => c.json({ error: 'image is too large' }, 413) }),
+    async (c) => {
+      const r = savePastedImage(new Uint8Array(await c.req.arrayBuffer()));
+      return r.ok ? c.json({ id: r.id }) : c.json({ error: r.error }, 400);
+    },
+  );
+  // Removed from the prompt, or the dialog closed without creating.
+  app.delete('/api/pasted-images/:id', (c) => {
+    removePastedImages([c.req.param('id')]);
+    return c.json({ ok: true });
+  });
   app.post('/api/worktrees', zValidator('json', createSchema), async (c) => {
     const { target, base, issueKey, prompt, name } = c.req.valid('json');
+    // Your pastes in the dialog, as their files; one gone (swept, removed in another window) refuses before anything is made.
+    const imageIds = c.req.valid('json').images ?? [];
+    const imageFiles = imageIds.map(pastedImagePath);
+    if (imageFiles.some((f) => f === null)) return c.json({ error: 'a pasted image is gone: paste it again' }, 400);
+    const images = imageFiles as string[];
     const account = c.req.valid('json').account?.trim() || undefined;
     const loaded = loadConfig();
     if (!loaded) return c.json({ error: 'no config' }, 400);
@@ -107,6 +149,8 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
     if (!wanted && base?.trim())
       return c.json({ error: 'a base needs a branch to fork (leave both empty to open the repo as it is)' }, 400);
     const parentId = c.req.valid('json').parentId;
+    const coordinate = c.req.valid('json').coordinate === true;
+    if (coordinate && parentId) return c.json({ error: 'a session started by another one is not granted coordinating' }, 400);
     // A coordinator's spawns one at a time: its count of children holds until the new one is linked (MAX_CHILDREN).
     if (parentId) return oneAtATime(parentId, () => createOne());
     return createOne();
@@ -127,7 +171,7 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
         );
         if (!fresh.ok) return c.json({ error: fresh.error }, 409);
         const may = spawnCheck(parentId, {
-          coordinator: (id) => coordinatorSince(id) !== null,
+          coordinator: (id) => mayCoordinate(id, parent, config),
           liveChildren: (id) =>
             childrenOf(id).filter((k) => {
               const s = findSession(k.id);
@@ -138,7 +182,7 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
       }
 
       try {
-        // No branch: the repo's own checkout, as `work tree <repo>` opens it.
+        // No branch: the repo's own checkout, as `dirigent tree <repo>` opens it.
         // A failure says why (core's reports, or the child run's errors).
         const made = await create(
           { target, branch: wanted || undefined, base: base?.trim() ? toBaseSpec(base.trim()) : undefined, issueKey, name, account },
@@ -152,21 +196,36 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
         // immediately (it's just sha1(target:branch)).
         const id = sessionIdFor({ target, branch });
         if (parentId && parent) setParent(id, parentId);
+        // Before its agent starts, so its first turn may already start sessions.
+        if (coordinate) setCoordinator(id, true);
         // The worktree exists either way; a failed start is reported, not
-        // fatal (the Terminal tab can still start it by hand).
+        // fatal (the Terminal tab can still start it by hand). While its setup
+        // script runs (started by `create`, in this process), the start waits
+        // on it ('after-setup'): nothing here waits on the script.
         let started: StartOutcome | undefined;
         let startError: string | undefined;
         if (prompt?.trim()) {
           try {
             started = await startSession(
               id,
-              parent ? childBrief(parent.title?.trim() || `${parent.target} · ${parent.branch}`, prompt) : prompt.trim(),
+              parent
+                ? childBrief(
+                    parent.title?.trim() || `${parent.target} · ${parent.branch}`,
+                    prompt,
+                    agentOf(parent).tempFolders?.(parent) ?? [],
+                  )
+                : prompt.trim(),
+              // Your pastes in the dialog only: a child's task (dirigent child spawn) is text.
+              ...(images.length && !parent ? [{ images }] : []),
             );
           } catch (err) {
             startError = (err as Error).message;
+            removePastedImages(images);
           }
           opts.broadcast('sessions-changed', { ts: Date.now() });
         }
+        // Its setup script runs now: the session page shows it, and its agent starts when it ends.
+        const settingUp = isSettingUp(id);
         return c.json({
           sessionId: id,
           launchDir: result.launchDir,
@@ -174,6 +233,7 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
           ...(made.warnings?.length ? { warnings: made.warnings } : {}),
           ...(started ? { started } : {}),
           ...(startError ? { startError } : {}),
+          ...(settingUp ? { setup: 'running' as const } : {}),
         });
       } catch (err) {
         return c.json({ error: (err as Error).message }, 500);
@@ -235,11 +295,13 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
       const onDisk = session.paths.some((p) => fs.existsSync(p));
       // A removal that will be refused (uncommitted or unpushed work,
       // no force) must leave the agent working in there alone — decide
-      // BEFORE stopping anything, as `work remove` does.
+      // BEFORE stopping anything, as `dirigent remove` does.
       if (!sessionOnly && onDisk && session.paths.some((p) => wouldRefuseRemoval(p, force ?? false))) {
         return { body: { error: REFUSED }, status: 409 };
       }
 
+      // A setup script still running in it stops (the agent start that waited on it is dropped).
+      await cancelSetupBeforeRemoval(id);
       // Release our own handles on the tree first — a live Claude PTY
       // (cwd inside the worktree) or an open directory watch blocks the
       // delete on Windows.
@@ -248,15 +310,24 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
       opts.releaseScope?.(session.paths);
 
       let worktreeRemoved = false;
+      let warnings: string[] = [];
       if (!sessionOnly && onDisk) {
-        const ok = teardownWorktree(session.target, session.isGroup, session.branch, config, force ?? false);
-        if (!ok) return { body: { error: REFUSED }, status: 409 };
+        // Its repos' archive scripts, once, before the folder goes: one that fails is a warning, not a refusal. Every
+        // repo passed the check above; the session and its log go after, so the warning carries the end of its output.
+        const script = await archiveScriptsBeforeRemoval(session, config, { logGoes: true });
+        warnings = script.warnings;
+        // By its folders: the worktree is the one there, whatever branch is checked out in it now.
+        const ok = teardownWorktree(session.target, session.isGroup, session.branch, config, force ?? false, session.paths);
+        if (!ok) {
+          const ran = script.ran ? [keptAfterArchiveScript('git refused to remove it')] : [];
+          return { body: { error: REFUSED, ...(warnings.length + ran.length ? { warnings: [...warnings, ...ran] } : {}) }, status: 409 };
+        }
         worktreeRemoved = true;
       }
       await removeSession(session.target, session.branch);
       forgetCatchUp(id);
       opts.broadcast('sessions-changed', { ts: Date.now() });
-      return { body: { ok: true, worktreeRemoved }, status: 200 };
+      return { body: { ok: true, worktreeRemoved, ...(warnings.length ? { warnings } : {}) }, status: 200 };
     } catch (err) {
       return { body: { error: (err as Error).message }, status: 500 };
     }
@@ -264,41 +335,18 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
 
   // -- Sync (fetch + try to pull) ---------------------------------------
   app.post('/api/sessions/:id/sync', (c) => {
-    const id = c.req.param('id');
-    const session = findSession(id);
+    const session = findSession(c.req.param('id'));
     if (!session) return c.json({ error: 'unknown session' }, 404);
-    const results = session.paths.map((p) => {
-      const fetch = git(['fetch', '--all', '--prune', '--quiet'], p);
-      const pull = git(['pull', '--ff-only', '--quiet'], p);
-      return {
-        path: p,
-        fetched: fetch.exitCode === 0,
-        pulled: pull.exitCode === 0,
-        pullError: pull.exitCode === 0 ? undefined : pull.stderr.trim(),
-      };
-    });
+    const results = fetchAndPull(session);
     opts.broadcast('sessions-changed', { ts: Date.now() });
     return c.json({ results });
   });
 
   // -- Rebase on parent --------------------------------------------------
   app.post('/api/sessions/:id/rebase', (c) => {
-    const id = c.req.param('id');
-    const session = findSession(id);
+    const session = findSession(c.req.param('id'));
     if (!session) return c.json({ error: 'unknown session' }, 404);
-    const results = session.paths.map((p) => {
-      const parent = session.baseBranch ?? detectParentBranch(p);
-      if (!parent) {
-        return { path: p, ok: false, error: 'no parent branch detected' };
-      }
-      const r = git(['rebase', parent], p);
-      return {
-        path: p,
-        ok: r.exitCode === 0,
-        parent,
-        error: r.exitCode === 0 ? undefined : r.stderr.trim(),
-      };
-    });
+    const results = rebaseOnParent(session);
     opts.broadcast('sessions-changed', { ts: Date.now() });
     return c.json({ results });
   });
@@ -331,77 +379,25 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
       file = { path: at.real, line: asked.data.line };
     }
     const target = file?.path ?? folder;
-    // cross-spawn, not node's spawn: the editor is usually a `.cmd` shim on
-    // Windows (code.cmd), which node refuses to run without a shell since
-    // the BatBadBut fix (EINVAL) — and a shell would interpret `&` etc. in
-    // the path. cross-spawn escapes the argument for cmd.exe instead.
-    const editor = loadConfig()?.editor?.trim() || 'code';
-    const failed = await new Promise<string | null>((resolve) => {
-      try {
-        // Not detached on Windows: cmd.exe running code.cmd would then flash a console window (process.ts).
-        // keepCwdLookup: the editor is no tool run — its own terminals and tasks would inherit shellEnv's switch (spawn.ts).
-        const child = crossSpawn(editor, editorArgs(editor, folder, file), {
-          detached: detachHere(),
-          stdio: 'ignore',
-          windowsHide: true,
-          keepCwdLookup: true,
-        });
-        // A missing editor surfaces as 'error' — on Windows only when the
-        // cmd.exe wrapper exits (cross-spawn turns that exit into ENOENT) —
-        // so wait for an error, an exit, or a moment of it running.
-        const settle = setTimeout(() => resolve(null), 1500);
-        child.once('error', (err) => {
-          clearTimeout(settle);
-          resolve(err.message);
-        });
-        child.once('exit', () => {
-          clearTimeout(settle);
-          resolve(null); // `code` hands off to the running editor and exits
-        });
-        child.unref();
-      } catch (err) {
-        resolve((err as Error).message);
-      }
-    });
-    if (failed) return c.json({ error: `could not start ${editor}: ${failed}` }, 500);
+    // The configured editor, its spawn and its failure (launch.ts `startEditor`): `could not start <editor>: <why>`.
+    const failed = await startEditor(folder, file);
+    if (failed) return c.json({ error: failed }, 500);
     return c.json({ ok: true, opened: target });
   });
 
   // -- Open in a real terminal -------------------------------------------
-  // A new Windows Terminal tab (in the most recent window) running
-  // `work attach` from the session's launch dir — attach resolves the
-  // session from its cwd, so no branch name ever reaches wt's parser.
-  // argv array, no shell (§1.1). wt splits its OWN command line on `;`,
-  // so a path or title containing one is refused/stripped rather than
-  // escaped.
+  // A new terminal window or tab (`openTerminal`: Windows Terminal, Terminal.app, the Linux desktop's, or config
+  // `terminalApp`) running `dirigent attach` from the session's launch dir — attach resolves the session from its cwd, so no
+  // branch name ever reaches the terminal's parser. argv array, no shell (§1.1).
   app.post('/api/sessions/:id/open-terminal', async (c) => {
     const id = c.req.param('id');
     const session = findSession(id);
     const spec = session ? spawnSpecFor(session) : null;
     if (!session || !spec) return c.json({ error: 'unknown session' }, 404);
-    if (process.platform !== 'win32') {
-      return c.json({ error: 'Only Windows Terminal is supported so far — run `work attach` in the worktree.' }, 501);
-    }
-    if (spec.cwd.includes(';')) {
-      return c.json({ error: 'worktree path contains ";", which wt.exe cannot take' }, 400);
-    }
+    // `;` stripped: wt splits its own command line on it.
     const title = `${session.target} · ${session.branch || '(base)'}`.replace(/;/g, ' ');
-    let child: ReturnType<typeof spawn>;
-    try {
-      child = spawn(programPath('wt.exe'), ['-w', '0', 'nt', '--title', title, '-d', spec.cwd, process.execPath, getWorkBin(), 'attach'], {
-        stdio: 'ignore',
-        shell: false,
-        windowsHide: false, // a Windows Terminal tab: the window is what was asked for
-        // node's spawn, not work's wrapper: no shellEnv — the shell in the tab is the user's (shell-env.ts).
-      });
-    } catch (err) {
-      return c.json({ error: (err as Error).message }, 500);
-    }
-    // A missing wt.exe fails after spawn() returns: wait for it to start (or not) and answer that, never "ok" for a
-    // window that didn't open. Its later errors are swallowed so they can't crash the server.
-    const why = await whenStarted(child);
-    child.unref();
-    if (why) return c.json({ error: `Windows Terminal didn't start: ${why}` }, 500);
+    const failed = await openTerminal({ cwd: spec.cwd, title, argv: [process.execPath, getWorkBin(), 'attach'] });
+    if (failed) return c.json({ error: failed }, 500);
     return c.json({ ok: true });
   });
 }

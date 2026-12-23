@@ -1,9 +1,11 @@
 import type { RepoSettingsWire, SettingsWire } from '../api-types.js';
 
-/** Where the settings routes read and write: work web's is config.json (settings-admin.ts); the demo's, its own in memory. */
+/** Where the settings routes read and write: dirigent web's is config.json (settings-admin.ts); the demo's, its own in memory. */
 export interface SettingsSource {
   read(): SettingsWire;
   write(path: string, value: unknown): Promise<SettingsWire>;
+  /** Replace config.json's `keys` (null: the defaults, the key taken out). Refused when any of it doesn't fit. */
+  writeKeys(value: unknown): Promise<SettingsWire>;
   readRepo(alias: string): RepoSettingsWire;
   writeRepo(alias: string, key: string, value: unknown): Promise<RepoSettingsWire>;
 }

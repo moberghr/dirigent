@@ -129,7 +129,47 @@ export function claudeReadOnlyAvailable(io: VersionIo = realIo): Promise<{ ok: b
   return asked;
 }
 
+/**
+ * The installed Claude Code's version, for what must decide without waiting (a session's start: session-plugin.ts):
+ * the last one read in this process, at once. Null: not known — the caller takes the current Claude Code's behaviour.
+ * A process that starts many agents over a long time (the PTY host, dirigent web) asks once with `warmClaudeVersion`;
+ * from then on it is asked again in the background when the answer is older than VERSION_TTL_MS (Claude Code updated
+ * under it). A start never waits for `claude --version`, and a one-launch command (`dirigent tree`) never runs it.
+ */
+let known: { at: number; version: [number, number, number] | null } | null = null;
+let warming: Promise<void> | null = null;
+
+export function warmClaudeVersion(io: VersionIo = realIo): Promise<void> {
+  if (warming) return warming;
+  const file = io.find();
+  const now = io.now ?? Date.now;
+  if (!file) {
+    known = { at: now(), version: null };
+    return Promise.resolve();
+  }
+  warming = io
+    .version(file)
+    .then((text) => {
+      known = { at: now(), version: text ? parseClaudeVersion(text) : null };
+    })
+    .catch(() => {
+      known = { at: now(), version: null };
+    })
+    .finally(() => {
+      warming = null;
+    });
+  return warming;
+}
+
+export function knownClaudeVersion(io: VersionIo = realIo): [number, number, number] | null {
+  const now = io.now ?? Date.now;
+  if (known && now() - known.at >= VERSION_TTL_MS) void warmClaudeVersion(io);
+  return known?.version ?? null;
+}
+
 /** For tests: forget what was asked. */
 export function forgetClaudeVersions(): void {
   cache.clear();
+  known = null;
+  warming = null;
 }

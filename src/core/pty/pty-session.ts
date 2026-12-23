@@ -1,4 +1,5 @@
 import pty, { type IPty } from 'node-pty';
+import { checkAnswerScreen, type AnswerOutcome, type AnswerSpec } from './answer-keys.js';
 import { agentById } from '../agents/index.js';
 import crossSpawn from 'cross-spawn';
 import { debug } from '../platform/logger.js';
@@ -18,6 +19,8 @@ import type { StreamSignal } from './stream-status.js';
 import { windowsPtyFor, type WindowsPty } from './terminal-size.js';
 import { SyncScanner, cutAtFrameEnds } from './sync-output.js';
 import type { TerminalColors } from './terminal-colors.js';
+import { removePastedImages } from '../sessions/pasted-images.js';
+import { PromptGate, type TypeOutcome } from './prompt-gate.js';
 
 type Fork = typeof childProcess.fork;
 const HIDDEN = Symbol.for('work.forkHidesConsole');
@@ -76,11 +79,14 @@ export interface PtyAiOptions {
   /** Initial prompt: on the command line as an argument of its own; for a batch-file agent on Windows that cmd.exe
    *  would parse (its `&`, `%`, quotes, line breaks), typed in once the agent is up instead (resolvePtyCommand). */
   initialPrompt?: string;
+  /** Images pasted with the first prompt (their files, pasted-images.ts): pasted in once the agent is up, then the
+   *  prompt typed (`pasteImagesThenType`); the files removed after. Only with `initialPrompt`. */
+  pasteImages?: string[];
   /** Dev-server port exposed to the launched process as $PORT. */
   port?: number;
   /** Environment for the process instead of this process's own — the PTY
    *  host passes the launching shell's env so PATH, AWS_PROFILE, venvs,
-   *  WT_SESSION etc. match where the user ran `work tree`. */
+   *  WT_SESSION etc. match where the user ran `dirigent tree`. */
   env?: Record<string, string>;
 }
 
@@ -108,7 +114,7 @@ export function startsAsBatch(
  * would start for it (`C:\npm\claude` is `claude.cmd` beside it: that is what's started, and judged). A real .exe is spawned
  * directly with normal argv quoting. A batch file that starts a Node script — npm's `claude.cmd` — or a Python
  * module is skipped: its interpreter is spawned on the script, the arguments as argv, no cmd.exe. Any other batch
- * file goes through `cmd.exe /d /s /c "…"` (cross-spawn's escaping, a verbatim command line), and only with
+ * file goes through `cmd.exe /d /e:on /v:off /s /c "…"` (cross-spawn's escaping: each argument quoted, a verbatim command line), and only with
  * arguments free of cmd's special characters: cmd.exe parses them twice, so `"&echo X&"` would run and a line break
  * cut the rest; such arguments throw (the caller types a prompt in after the start instead). Never a bare
  * `cmd.exe /c cmd args` (§1.1). Elsewhere: as given.
@@ -139,15 +145,50 @@ export function resolvePtyCommand(
  * of the screen) shows 24-bit colour, so `COLORTERM=truecolor` unless the environment says something itself. Without
  * it Claude Code, under `TERM=xterm-256color`, draws its truecolor theme in 256 colours (and suggests setting it).
  * The launching terminal's identity (TERM_PROGRAM, WT_SESSION …) is kept: terminal-rendering.md, "Terminal identity".
+ * And a UTF-8 encoding when none is named (`utf8Locale`).
  */
-export function terminalEnv(env: Record<string, string>): Record<string, string> {
-  return env.COLORTERM ? env : { ...env, COLORTERM: 'truecolor' };
+export function terminalEnv(env: Record<string, string>, platform: NodeJS.Platform = process.platform): Record<string, string> {
+  const withColour = env.COLORTERM ? env : { ...env, COLORTERM: 'truecolor' };
+  return { ...withColour, ...utf8Locale(withColour, platform) };
+}
+
+/**
+ * What a session's PTY starts with: its environment (the host's own without one) as `cleanEnv` and `terminalEnv` leave
+ * it, plus what the agent needs set to draw its best here (`terminalDefaults`) where the environment doesn't say. Only
+ * for the agent itself: a PTY running another command (a login terminal; no `aiOptions`) isn't one.
+ */
+export function sessionEnv(aiOptions?: { tool: { cmd: string }; env?: Record<string, string | undefined> }): Record<string, string> {
+  const launch = agentById(aiOptions?.tool.cmd ?? 'claude').launch;
+  const own = Object.entries(launch.cleanEnv(aiOptions?.env ?? process.env)).filter((e): e is [string, string] => e[1] != null);
+  return { ...(aiOptions ? launch.terminalDefaults : undefined), ...terminalEnv(Object.fromEntries(own)) };
+}
+
+/**
+ * A UTF-8 character encoding for a terminal whose environment names no locale (reported: a table copied from a
+ * session pasted as `‚îå‚îÄ Bygg√∞ab√≥l` — the desktop app starts the PTY host from launchd, which sets no `LANG`, and
+ * Claude Code copies with `pbcopy`, which then reads its UTF-8 input as Mac Roman; measured: `env -i pbcopy` mangles,
+ * `env -i LC_CTYPE=UTF-8 pbcopy` doesn't). Only the encoding (`LC_CTYPE`), so dates, numbers and messages stay the
+ * system's; `UTF-8` on macOS (what Terminal sets), `C.UTF-8` on Linux. Any locale already set wins; Windows has none.
+ */
+export function utf8Locale(env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): Record<string, string> {
+  if (platform === 'win32' || env.LC_ALL || env.LC_CTYPE || env.LANG) return {};
+  return { LC_CTYPE: platform === 'darwin' ? 'UTF-8' : 'C.UTF-8' };
 }
 
 /** How long a terminal must have been quiet after its first output before a prompt is typed into it. */
 export const PROMPT_SETTLE_MS = 800;
+/** A first prompt that couldn't be typed (you are typing, a draft, a question on screen) is tried again this often. */
+export const PROMPT_RETRY_MS = 500;
 /** The longest a prompt waits for that quiet before it is typed anyway. */
 export const PROMPT_WAIT_MS = 20_000;
+
+/** After an image's path is pasted, the longest the next step waits for the agent to show it before going on anyway. */
+export const IMAGE_WAIT_MS = 5_000;
+/** How long the pasted images' files are kept after the prompt went in: the agent has read them by then. */
+export const IMAGE_KEEP_MS = 60_000;
+
+/** A bracketed paste of `text`: what a terminal sends for a paste, so the agent takes it as one (an image's path → the image). */
+export const bracketedPaste = (text: string): string => `\x1b[200~${text}\x1b[201~`;
 
 /** What `typeWhenSettled` watches: a terminal's output and its end (node-pty's `IPty`, or a stand-in in tests). */
 export interface SettleTarget {
@@ -189,6 +230,48 @@ export function typeWhenSettled(
   target.onExit(() => {
     if (!typed) stop();
   });
+}
+
+/**
+ * The New worktree dialog's pasted images, then its prompt: each image's file pasted as its path (bracketed), which
+ * Claude Code takes in as `[Image #N]` as it does a file dragged onto the terminal; after each, the agent's redraw and
+ * quiet (at most `waitMs`) before the next; then `text`, submitted. `done` once the text went in (or nothing will).
+ */
+export function pasteImagesThenType(
+  target: SettleTarget,
+  files: readonly string[],
+  text: string,
+  opts: {
+    exited: () => boolean;
+    write: (data: string) => void;
+    submit: (text: string) => Promise<unknown>;
+    done?: () => void;
+    settleMs?: number;
+    waitMs?: number;
+  },
+): void {
+  const [file, ...rest] = files;
+  if (opts.exited()) return opts.done?.();
+  if (file === undefined) {
+    opts.submit(text).then(
+      () => opts.done?.(),
+      () => opts.done?.(),
+    );
+    return;
+  }
+  opts.write(bracketedPaste(file));
+  // Its first output after the paste is the image (or its error): the next waits for that, then quiet.
+  typeWhenSettled(target, '', {
+    exited: opts.exited,
+    submit: () => {
+      pasteImagesThenType(target, rest, text, opts);
+      return Promise.resolve();
+    },
+    settleMs: opts.settleMs,
+    waitMs: opts.waitMs ?? IMAGE_WAIT_MS,
+  });
+  // A terminal that ends before the next step: nothing more will be typed.
+  target.onExit(() => opts.done?.());
 }
 
 /** Config `useBundledConpty`, read at each start (off when config can't be read). */
@@ -300,6 +383,11 @@ export class PtySession {
   private readonly frames = new SyncScanner();
   readonly cwd: string;
   private outputHandler?: (data: string) => void;
+  /** Its agent (a custom command's: Claude's adapter, whose reader finds no prompt box there). */
+  private readonly agent: ReturnType<typeof agentById>;
+  /** Dirigent's own typing into its prompt, and your keys (prompt-gate.ts). */
+  readonly gate: PromptGate;
+  private lastOutputAt = Date.now();
   private _exited = false;
   private _outputBuffer = '';
   private _loggedOutput = false;
@@ -319,7 +407,7 @@ export class PtySession {
     let typeLater: string | undefined;
 
     if (command) {
-      // Custom command (e.g. work tree)
+      // Custom command (e.g. dirigent tree)
       rawCmd = command.cmd;
       rawArgs = command.args;
     } else if (aiOptions) {
@@ -328,10 +416,11 @@ export class PtySession {
       ({ cmd: rawCmd, args: rawArgs } = buildAiLaunchArgs(aiOptions.tool, { ...launchOpts, initialPrompt: aiOptions.initialPrompt }));
       // A batch-file agent (not a Node or Python shim) on Windows: cmd.exe would parse the prompt — its `&` runs,
       // a line break cuts it. Never on its command line: typed in once it's up, as any note to a session is.
+      // With pasted images the same: they go in once the agent is up, so the text must follow them.
       if (
         aiOptions.initialPrompt &&
-        batchArgProblem([aiOptions.initialPrompt]) &&
-        startsAsBatch(aiOptions.tool.cmd, aiOptions.env, process.platform, cwd)
+        (aiOptions.pasteImages?.length ||
+          (batchArgProblem([aiOptions.initialPrompt]) && startsAsBatch(aiOptions.tool.cmd, aiOptions.env, process.platform, cwd)))
       ) {
         ({ cmd: rawCmd, args: rawArgs } = buildAiLaunchArgs(aiOptions.tool, launchOpts));
         typeLater = aiOptions.initialPrompt;
@@ -341,13 +430,7 @@ export class PtySession {
     }
 
     // A session of its own: never another agent's child (its adapter knows what a parent sets).
-    const env: Record<string, string> = terminalEnv(
-      Object.fromEntries(
-        Object.entries(agentById(aiOptions?.tool.cmd ?? 'claude').launch.cleanEnv(aiOptions?.env ?? process.env)).filter(
-          (e): e is [string, string] => e[1] != null,
-        ),
-      ),
-    );
+    const env = sessionEnv(aiOptions);
     if (aiOptions?.port !== undefined) {
       env.PORT = String(aiOptions.port);
     }
@@ -402,7 +485,25 @@ export class PtySession {
       };
     }
 
+    this.agent = agentById(aiOptions?.tool.cmd ?? command?.cmd ?? 'claude');
+    const read = this.agent.input.promptState;
+    this.gate = new PromptGate({
+      write: (d) => this.rawWrite(d),
+      exited: () => this._exited,
+      ...(read && aiOptions
+        ? {
+            read: () => {
+              const screen = this.mirror.promptScreen();
+              return screen ? read(screen) : null;
+            },
+          }
+        : {}),
+      settled: () => this.mirror.settled(),
+      lastOutputAt: () => this.lastOutputAt,
+    });
+
     this.pty.onData((data) => {
+      this.lastOutputAt = Date.now();
       // Cut at each synchronized frame's end, the screen copy written and the output passed on piece by piece: a client
       // joining (or caught up) at a frame's end is sent a screen of exactly what came before it (pty-registry.ts).
       for (const piece of cutAtFrameEnds(this.frames, data)) {
@@ -421,15 +522,37 @@ export class PtySession {
     });
 
     if (typeLater !== undefined) {
-      const agent = agentById(aiOptions?.tool.cmd ?? 'claude');
+      const exited = () => this._exited;
+      const images = aiOptions?.pasteImages ?? [];
+      // Once the prompt went in (or never will), the images' files go: the agent has read them in by then.
+      let removing = false;
+      const removeImages = () => {
+        if (removing || !images.length) return;
+        removing = true;
+        setTimeout(() => removePastedImages(images), IMAGE_KEEP_MS).unref?.();
+      };
+      // Through the gate (prompt-gate.ts): never over what you started typing meanwhile, your keys held while it types.
+      // The images and the text are one step: nothing of yours between them.
       typeWhenSettled(this.pty, typeLater, {
-        exited: () => this._exited,
+        exited,
         submit: (text) =>
-          agent.input.submit((d) => {
-            this.write(d);
-            return Promise.resolve(!this._exited);
-          }, text),
+          this.typeWhenFree((w) =>
+            images.length
+              ? new Promise<boolean>((resolve) =>
+                  pasteImagesThenType(this.pty, images, text, {
+                    exited,
+                    write: (d) => void w(d),
+                    submit: (t) => this.agent.input.submit(w, t),
+                    done: () => {
+                      removeImages();
+                      resolve(!this._exited);
+                    },
+                  }),
+                )
+              : this.agent.input.submit(w, text),
+          ),
       });
+      if (images.length) this.pty.onExit(removeImages);
     }
 
     this.pty.onExit(({ exitCode }) => {
@@ -447,7 +570,56 @@ export class PtySession {
     return this._exited;
   }
 
+  /** Something for the PTY that isn't someone typing (a reply, dirigent web's `/write`): behind Dirigent's typing, if it types now. */
   write(data: string) {
+    this.gate.write(data);
+  }
+
+  /** Someone's input from an attached terminal (prompt-gate.ts: counted as typing, held while Dirigent types). */
+  input(data: string) {
+    this.gate.input(data);
+  }
+
+  /** Type `text` into its prompt and submit it, unless you are typing or a draft is there (prompt-gate.ts). */
+  typeIn(text: string): Promise<TypeOutcome> {
+    return this.gate.type((w) => this.agent.input.submit(w, text));
+  }
+
+  /**
+   * Answer its permission prompt or question menu (answer-keys.ts): the screen checked and the keys typed as one step,
+   * your keys held meanwhile; refused while you type in it.
+   */
+  async answer(spec: AnswerSpec): Promise<AnswerOutcome> {
+    const r = await this.gate.act(async (write): Promise<AnswerOutcome> => {
+      // Before any await: the screen as it is at the hold.
+      const check = checkAnswerScreen(this.agent.input, this.mirror.screenText(), spec);
+      if (!check.answered) return check;
+      for (const [i, k] of spec.keys.entries()) {
+        if (i && spec.gapMs) await new Promise((res) => setTimeout(res, spec.gapMs));
+        if (!(await write(k))) return { answered: false, why: 'gone' };
+      }
+      return { answered: true };
+    });
+    return r.acted ? r.value : { answered: false, why: r.why };
+  }
+
+  /**
+   * A first prompt: typed once its prompt is free, looked at again every `PROMPT_RETRY_MS` until then, never after it
+   * ended. A screen the agent can't read counts as free while you never typed (an agent's prompt it doesn't know), not
+   * while it asks its startup question (Enter would answer it).
+   */
+  private async typeWhenFree(submit: (write: (data: string) => Promise<boolean>) => Promise<boolean>): Promise<boolean> {
+    while (!this._exited) {
+      const asking = this.agent.input.startupQuestion?.(this.mirror.screenText()) ?? null;
+      const r = await this.gate.type(submit, { unreadableOk: asking === null });
+      if (r.typed) return r.done;
+      if (r.why === 'gone') return false;
+      await new Promise((res) => setTimeout(res, PROMPT_RETRY_MS));
+    }
+    return false;
+  }
+
+  private rawWrite(data: string) {
     if (!this._exited) {
       try {
         this.pty.write(data);
