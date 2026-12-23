@@ -73,6 +73,9 @@ export const claudeAgent: AgentAdapter = {
       hasClaudeConversation(cwd, via?.env ? via.env.CLAUDE_CONFIG_DIR : configDirEnv(sessionAccount(via?.session)).CLAUDE_CONFIG_DIR),
     resumeLaunch: (s) => resolveResumeLaunch(s),
     cleanEnv: (env) => withoutParentSession(env),
+    // Whole frames (DEC 2026): Claude Code writes them only to terminals it knows, and ours isn't one by itself
+    // (terminal-rendering.md, "Synchronized output"). A documented setting of Claude Code's.
+    terminalDefaults: { CLAUDE_CODE_FORCE_SYNC_OUTPUT: '1' },
     // The session's account (null: work's own runs, on the configured default).
     env: (session) => accountEnv(session ? sessionAccount(session) : defaultAccountName()),
     // `--settings ~/.work/claude-settings.json`: work's hooks and status line for this Claude alone.
