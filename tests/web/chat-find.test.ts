@@ -136,6 +136,7 @@ describe('ChatFind — what it went to can be seen', () => {
     vi.spyOn(Element.prototype, 'scrollTop', 'set').mockImplementation(function (this: Element, to: number) {
       if (this === list()) top = to;
     });
+    page.toItem.mockImplementation((_key, on) => (on?.(), true));
     find('probe', [text(`the probe\n\n${'more of it\n\n'.repeat(40)}`)]);
     expect(top).toBe(1000 + 10 - 200);
     // It is in view: nothing moves for it.

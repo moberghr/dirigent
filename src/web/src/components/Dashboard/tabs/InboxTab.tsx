@@ -16,7 +16,7 @@ import { AllowDenyButtons, usePermissionAnswer } from '../PermissionAnswer.js';
 import { CueSoundSwitch } from '../CueSoundSwitch.js';
 import { snoozeLabel } from '../../../../../core/rail/snooze.js';
 import { isArchived, lastActiveAt, canAnswerPrompt, displayStatus, waitingOnOthers } from '../../../state/session-display.js';
-import { asWritten } from '../../../state/chat.js';
+import { commandAsWritten } from '../../../state/chat.js';
 import { prNeedsLine } from '../../../state/pr-tab.js';
 import { StatusIcon } from '../StatusIcon.js';
 import { InboxFollowUp } from '../InboxFollowUp.js';
@@ -322,8 +322,8 @@ export function InboxTab({
                         ) : sec.rank === 2 ? (
                           <span className="wd-inbox-owed">{prNeedsLine(s) ?? s.prStage?.text}</span>
                         ) : request ? (
-                          <code className="wd-inbox-request" title={`${request.tool}: ${asWritten(request.detail)}`}>
-                            <span className="wd-inbox-request-tool">{request.tool}</span> {asWritten(request.detail)}
+                          <code className="wd-inbox-request" title={`${request.tool}: ${commandAsWritten(request.detail)}`}>
+                            <span className="wd-inbox-request-tool">{request.tool}</span> {commandAsWritten(request.detail)}
                           </code>
                         ) : (
                           (s.attention!.summary ?? '')

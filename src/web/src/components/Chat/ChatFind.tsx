@@ -27,14 +27,19 @@ export function ChatFind({ onClose }: { onClose: () => void }) {
     // Its code gets its colours, and its files their links, a moment after it is shown: other elements, to be marked again.
     const changed = new MutationObserver(() => mark(itemIn(page, key), words));
     const go = (): void => {
-      const is = showItem(page, key, toItem);
-      if (is !== 'there') {
-        timer = setTimeout(go, is === 'opened' ? 0 : NOT_YET_MS);
-        return;
-      }
+      const line = lineOf(page, key);
       const item = itemIn(page, key);
       const [first] = mark(item, words);
-      if (first) bringIntoView(first);
+      const isDrawn = toItem(line?.dataset.key ?? key, () => {
+        if (item !== line) item?.scrollIntoView?.({ block: 'center' });
+        if (first) bringIntoView(first);
+      });
+      if (!isDrawn || unfolds(line, item)) {
+        timer = setTimeout(go, isDrawn ? 0 : NOT_YET_MS);
+        return;
+      }
+      // As your click on it: a call stays a line of its own while its agent goes on (ChatMessages, `onTouch`).
+      line?.click();
       if (item) changed.observe(item, { childList: true, subtree: true });
     };
     go();
@@ -98,21 +103,15 @@ const itemIn = (page: Element | null | undefined, key: string): HTMLElement | nu
   return (line?.dataset.holds && line.querySelector<HTMLElement>(`[data-key="${key}"]`)) || line || null;
 };
 
-/** `opened`: it is in a run, or it is what was thought. That unfolds first, and is shown the next time. */
-function showItem(page: Element | null | undefined, key: string, toItem: (key: string) => boolean): 'there' | 'opened' | 'not yet' {
-  const line = lineOf(page, key);
-  if (!toItem(line?.dataset.key ?? key)) return 'not yet';
-  const item = itemIn(page, key);
+/** True: it is in a run, or it is what was thought. That unfolds first, and is shown the next time. */
+function unfolds(line: HTMLElement | undefined, item: HTMLElement | null): boolean {
   for (const folded of [line?.dataset.holds ? line : null, item?.querySelector('.wd-chat-thinking')]) {
     const fold = folded?.querySelector<HTMLElement>('[aria-expanded]');
     if (fold?.getAttribute('aria-expanded') !== 'false') continue;
     fold.click();
-    return 'opened';
+    return true;
   }
-  if (item !== line) item?.scrollIntoView?.({ block: 'center' });
-  // As your click on it: a call stays a line of its own while its agent goes on (ChatMessages, `onTouch`).
-  line?.click();
-  return 'there';
+  return false;
 }
 
 /**

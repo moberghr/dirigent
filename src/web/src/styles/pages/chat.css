@@ -166,8 +166,9 @@
 .wd-chat-dock > .wd-chat-asks[hidden] {
   display: none;
 }
-/* Narrow, its title and its answers take more than a row each. */
-@media (max-width: 480px) {
+/* Narrow, its title and its answers take more than a row each. Only in a low window: elsewhere there is room for them, and a short
+   prompt would have a gap under it. */
+@media (max-width: 480px) and (max-height: 720px) {
   .wd-chat-dock > .wd-chat-asks {
     min-height: 232px;
   }

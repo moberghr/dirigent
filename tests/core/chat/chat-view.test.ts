@@ -144,6 +144,8 @@ describe('UNSEEN', () => {
     // Where they shape nothing, the ones that join or say what an emoji looks like are nothing too.
     expect(unseen('a\u200db \u0444\u200d\u0439 \u200c x\ufe0f 8\ufe0f')).toEqual(['200d', '200d', '200c', 'fe0f', 'fe0f']);
     expect(unseen('\u0645\u200d\u200d\u0645')).toEqual(['200d', '200d']);
+    // Between two that join, not after one: a sign of several scripts, a Persian letter before a Latin one.
+    expect(unseen('\u02bc\u200db \u0645\u200cb')).toEqual(['200d', '200c']);
     // Letters no script joins, and emoji held apart.
     expect(unseen('か\u200dな 가\u200c나 א\u200dב \u{1f600}\u200c\u{1f600}')).toEqual(['200d', '200c', '200d', '200c']);
   });

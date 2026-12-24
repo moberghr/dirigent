@@ -1027,6 +1027,10 @@ test('a low or narrow window shows all of Chat: that a prompt goes on, its answe
   );
   for (const answer of answers) expect(answer).toEqual({ right: expect.any(Number), cut: 0 });
   expect(Math.max(...answers.map((a) => a.right))).toBeLessThan(card.right);
+  // Where there is room for more, the place of a short prompt is no higher than the prompt.
+  await prompt.evaluate((el) => (el.style.width = ''));
+  await page.setViewportSize({ width: 470, height: 800 });
+  await expect.poll(() => prompt.evaluate((el) => el.parentElement!.clientHeight - el.getBoundingClientRect().height)).toBeLessThan(2);
 
   // What has no ring of its own has the accent's, not the browser's, which is black on a dark theme.
   await prompt.getByRole('button', { name: 'Allow', exact: true }).click();
@@ -1042,7 +1046,7 @@ test('a low or narrow window shows all of Chat: that a prompt goes on, its answe
   expect(ring).toBe(accent);
 });
 
-test('the terminal’s menus open over the box in Chat:MCP servers, another conversation, files put back, and the pills in its foot', async ({
+test('the terminal’s menus open over the box in Chat: MCP servers, another conversation, files put back, and the pills in its foot', async ({
   page,
 }) => {
   const { log, box, say, yours, idle } = await openChat(page);

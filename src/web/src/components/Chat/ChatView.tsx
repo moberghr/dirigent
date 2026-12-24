@@ -461,7 +461,7 @@ interface ListPlace {
   scrolled: () => boolean;
   holdFor: (e: MouseEvent) => void;
   toEnd: () => void;
-  toItem: (key: string) => boolean;
+  toItem: (key: string, on?: () => void) => boolean;
   /** What `toItem` went to needn't stay in its place any more. */
   letGo: () => void;
   fits: () => boolean;
@@ -498,6 +498,8 @@ function usePlace(newest: string | undefined): ListPlace {
   const folded = useRef(false);
   /** You were at the end when you did. */
   const wasAtEnd = useRef(false);
+  /** You are where `toItem` went, until you scroll or it is let go: that isn't left for the end, whatever goes under the list. */
+  const isAtItem = useRef(false);
   /** How high the window and what is in it were when `settle` looked last. */
   const heights = useRef({ window: 0, content: 0 });
   /** The last item there is, and the last one there was while you were at the end. */
@@ -553,7 +555,7 @@ function usePlace(newest: string | undefined): ListPlace {
         if (up > 0) el.scrollTop += up;
         wanted.current = el.scrollTop;
       }
-      if (line || folded.current || !read.length || isWindowHigher) stays.current = leftBelow(el) < 2;
+      if (line || folded.current || !read.length || (isWindowHigher && !isAtItem.current)) stays.current = leftBelow(el) < 2;
       folded.current = false;
     }
     isHere(el);
@@ -576,6 +578,7 @@ function usePlace(newest: string | undefined): ListPlace {
     const by = el.scrollTop - lastTop.current;
     if (by) {
       unfolded.current = null;
+      isAtItem.current = false;
       wanted.current = el.scrollTop;
     }
     // Any way up leaves the end: text that is being written would else pull you back at each step. (Safari's way back from past
@@ -595,6 +598,7 @@ function usePlace(newest: string | undefined): ListPlace {
     if (!item) return;
     wasAtEnd.current = stays.current || leftBelow(e.currentTarget as Element) < 2;
     stays.current = false;
+    isAtItem.current = false;
     folded.current = true;
     reading.current = placesOf([item], content.current);
     unfolded.current = button?.matches('.wd-chat-fold[aria-expanded="false"]') ? (button.parentElement?.parentElement ?? null) : null;
@@ -602,20 +606,26 @@ function usePlace(newest: string | undefined): ListPlace {
 
   const toEnd = useCallback(() => {
     unfolded.current = null;
+    isAtItem.current = false;
     stays.current = true;
     settle();
   }, [settle]);
 
-  /** One of its items to the middle, and it stays there, also where that is the end. */
+  /**
+   * One of its items to the middle, and it stays there, also where that is the end. `on` scrolls on from there, to a place in it:
+   * done afterwards that would be you, going down to the end.
+   */
   const toItem = useCallback(
-    (key: string): boolean => {
+    (key: string, on?: () => void): boolean => {
       const el = box.current;
       const item = el && [...itemsIn(el)].find((i) => (i as HTMLElement).dataset.key === key);
       if (!el || !item) return false;
       unfolded.current = null;
       folded.current = false;
       stays.current = false;
+      isAtItem.current = true;
       item.scrollIntoView?.({ block: 'center' });
+      on?.();
       wanted.current = el.scrollTop;
       reading.current = placesOf([item], content.current);
       isHere(el);
@@ -625,6 +635,7 @@ function usePlace(newest: string | undefined): ListPlace {
   );
 
   const letGo = useCallback(() => {
+    isAtItem.current = false;
     if (box.current?.clientHeight && leftBelow(box.current) < 2) stays.current = true;
   }, []);
 

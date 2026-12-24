@@ -93,8 +93,14 @@ export const together = (message: ChatDraft, box: ChatDraft): ChatDraft => ({
  * in another order than the one it runs in, and some characters not at all. (CSS can't do it: one that turns the text starts
  * its own direction.)
  */
-export const asWritten = (text: string): string =>
-  text.replace(UNSEEN, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`);
+export const asWritten = (text: string): string => writtenOut(text, UNSEEN);
+/**
+ * A command, or the line that says what is asked: a space that only looks like one too. After it a shell takes `#` for no comment,
+ * and runs what follows. Not in a file's text: French is full of them.
+ */
+export const commandAsWritten = (command: string): string => writtenOut(asWritten(command), /(?! )\p{Zs}/gu);
+const writtenOut = (text: string, what: RegExp): string =>
+  text.replace(what, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`);
 
 /** What the head of a block of code says of what was `written` behind its fence: the first word, where it is a short one; else ''. */
 export const blockName = (written: string | undefined): string => /^[\w.#+-]{1,24}(?=\s|$)/.exec(written ?? '')?.[0] ?? '';

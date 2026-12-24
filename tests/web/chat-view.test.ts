@@ -371,6 +371,11 @@ describe('ToolInput — all of what a call gets, readable', () => {
     expect($('.wd-chat-line-added')!.textContent).toBe('+ // ok<U+2028>steal()');
     input('PowerShell', { command: 'ls # all\rrm x\r\nls' });
     expect($('.wd-chat-pre')!.textContent).toBe('ls # all<U+000D>rm x\nls');
+    // No space for a shell: there is no comment, and the second command runs. In a file's text it is one.
+    input('Bash', { command: 'echo ok\u00a0#; rm x' });
+    expect($('.wd-chat-pre')!.textContent).toBe('echo ok<U+00A0>#; rm x');
+    input('Write', { file_path: 'a.md', content: 'Ajout\u00a0: x' });
+    expect($('.wd-chat-pre')!.textContent).toBe('Ajout\u00a0: x');
     // What only shapes the words you read stays: joined letters, an emoji of several.
     const readable = 'echo "\u0645\u06cc\u200c\u062e \u{1f469}\u200d\u{1f4bb} \u2764\ufe0f"';
     input('Bash', { command: readable });
@@ -1766,6 +1771,52 @@ describe('ChatView — where you read', () => {
       expect(atEnd()).toBe(true);
     } finally {
       delete scrolls.scrollIntoView;
+    }
+  });
+
+  it('words the find went to stay where they are: low in a message higher than the window, and as the window gets higher', () => {
+    const scrolls = Element.prototype as { scrollIntoView?: unknown };
+    scrolls.scrollIntoView = function (this: Element) {
+      const { top: from, bottom } = this.getBoundingClientRect();
+      scroller().scrollTop = top + (from + bottom - layout.height) / 2;
+    };
+    // The words stand 850 px under the start of their message.
+    Object.assign(Range.prototype, {
+      getBoundingClientRect(this: Range) {
+        const from = this.startContainer.parentElement!.closest('.wd-chat-item')!.getBoundingClientRect().top + 850;
+        return { top: from, bottom: from + 20 };
+      },
+    });
+    const said = () => act(() => void scroller().dispatchEvent(new Event('scroll')));
+    try {
+      layout.tall.set('m9', 900);
+      draw({ items: messages(0, 10) });
+      act(() => void $('.wd-chat')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true })));
+      act(() => {
+        const input = $<HTMLInputElement>('.wd-chat-find input')!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'm9');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      said();
+      const was = placeOf('m9');
+      expect(was).toBeLessThan(-400);
+      draw({ items: messages(0, 11) });
+      expect(placeOf('m9')).toBe(was);
+
+      // Too short for that place now, and the end is in view: it is back there once there is room.
+      draw({ items: messages(0, 10) });
+      layout.height = 440;
+      laidOut();
+      said();
+      draw({ items: messages(0, 12) });
+      expect(placeOf('m9')).toBe(was);
+      // Scrolled down to the end yourself, you are there.
+      scrollTo(total() - layout.height);
+      draw({ items: messages(0, 13) });
+      expect(atEnd()).toBe(true);
+    } finally {
+      delete scrolls.scrollIntoView;
+      Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
     }
   });
 

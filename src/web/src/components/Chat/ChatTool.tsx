@@ -2,7 +2,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { stripAnsi } from '../../../../core/chat/chat-view.js';
 import { useChatPage, useChatPart } from '../../hooks/use-chat-page.js';
 import { useConversation } from '../../hooks/use-conversation.js';
-import { asWritten } from '../../state/chat.js';
+import { asWritten, commandAsWritten } from '../../state/chat.js';
 import { colouredCode, colouredLines, languageOf } from '../../state/chat-code.js';
 import {
   callWords,
@@ -341,7 +341,7 @@ export function ToolInput({ name, input }: { name: string; input: unknown }) {
   return (
     <div className="wd-chat-input">
       {plan !== null && (leavesOut(plan) ? <pre className="wd-chat-pre">{asWritten(plan)}</pre> : <ItsText source={asWritten(plan)} />)}
-      {command !== null && <Code text={command} lang="bash" />}
+      {command !== null && <Code text={commandAsWritten(command)} lang="bash" />}
       {description && <p className="wd-chat-quiet">{asWritten(description)}</p>}
       {file !== null && <code className="wd-chat-path">{asWritten(file)}</code>}
       {edits.map((e, i) => (

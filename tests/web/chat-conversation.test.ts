@@ -483,11 +483,11 @@ describe('ChatFind', () => {
     await click(button('The one before'));
     await wait(10);
     // The call is in a run: that is where it goes.
-    expect(page.toItem).toHaveBeenLastCalledWith(items[1].key);
+    expect(page.toItem).toHaveBeenLastCalledWith(items[1].key, expect.any(Function));
     expect(button('Read src/queue.ts')).toBeTruthy();
     await click(button('The one before'));
     await wait(10);
-    expect(page.toItem).toHaveBeenLastCalledWith(items[0].key);
+    expect(page.toItem).toHaveBeenLastCalledWith(items[0].key, expect.any(Function));
     expect($('[role="status"]')!.textContent).toBe('1 of 3');
   });
 

@@ -40,8 +40,8 @@ export interface ChatPage {
   toBox: () => void;
   /** The conversation to its end, and it stays there. */
   toEnd: () => void;
-  /** The conversation to one of its items, by its key; false: that one isn't drawn (yet). */
-  toItem: (key: string) => boolean;
+  /** The conversation to one of its items, by its key, and `on` from there to a place in it; false: that one isn't drawn (yet). */
+  toItem: (key: string, on?: () => void) => boolean;
   /** A picture of the conversation, large. */
   showPicture: (src: string) => void;
   /** Switch it to Terminal, for what Chat can't do, or to Chat. */

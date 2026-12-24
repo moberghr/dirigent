@@ -9,7 +9,7 @@ import type {
   ChatQuestionAnswer,
 } from '../../../../core/chat/chat-live.js';
 import type { Told } from '../../hooks/use-chat.js';
-import { asWritten } from '../../state/chat.js';
+import { asWritten, commandAsWritten } from '../../state/chat.js';
 import { OF_SERVER } from '../../state/chat-items.js';
 import { Button, buttonClass, Input, Select } from '../../ui/index.js';
 import { ToolInput } from './ChatTool.js';
@@ -129,7 +129,7 @@ function Prompt({
   const [instead, setInstead] = useState<string | null>(null);
   const { tool = 'a tool' } = ask.request ?? {};
   const words = tool === 'ExitPlanMode' ? PLAN_WORDS : TOOL_WORDS;
-  const detail = asWritten(ask.request?.detail ?? '');
+  const detail = commandAsWritten(ask.request?.detail ?? '');
   const [, server, its] = OF_SERVER.exec(tool) ?? [];
   const answerWith = (answer: 'allow' | 'always' | 'deny') => (e: MouseEvent) => {
     if (!isSecond(e)) onAnswer(answer);
