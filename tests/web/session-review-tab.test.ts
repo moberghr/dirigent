@@ -72,9 +72,9 @@ describe('the review on a page of its own (as the Diff tab’s "Open in browser"
   });
 
   it('is headed by your name for the session, else its branch', () => {
-    expect(sessionReviewPageTitle({ target: 'straumur', branch: 'feat/warp-setup', title: 'warp setup' })).toEqual({
+    expect(sessionReviewPageTitle({ target: 'shop', branch: 'feat/warp-setup', title: 'warp setup' })).toEqual({
       name: 'warp setup',
-      where: 'straumur / feat/warp-setup',
+      where: 'shop / feat/warp-setup',
     });
     expect(sessionReviewPageTitle({ target: 'api', branch: 'feat/x', title: null })).toEqual({ name: 'feat/x', where: 'api' });
   });

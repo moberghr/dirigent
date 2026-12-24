@@ -37,11 +37,11 @@ describe('sameLoginAs', () => {
   it('two accounts with the same email and organisation name each other', () => {
     const accounts = [
       { name: 'default', identity: ana },
-      { name: 'kvika', identity: { ...ana } },
+      { name: 'acme', identity: { ...ana } },
       { name: 'admin', identity: { email: 'ana@admin.example', organization: 'Admin' } },
     ];
-    expect(sameLoginAs('default', accounts)).toBe('kvika');
-    expect(sameLoginAs('kvika', accounts)).toBe('default');
+    expect(sameLoginAs('default', accounts)).toBe('acme');
+    expect(sameLoginAs('acme', accounts)).toBe('default');
     expect(sameLoginAs('admin', accounts)).toBeNull();
   });
 

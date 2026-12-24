@@ -176,13 +176,13 @@ describe('the PR tab: every PR the session owns (session-prs.ts)', () => {
           done: false,
         },
       ],
-      elsewhere: [{ repo: 'kvika/docs', branch: 'docs/x', pr: shipPr(87) }],
+      elsewhere: [{ repo: 'acme/docs', branch: 'docs/x', pr: shipPr(87) }],
     } as unknown as SessionCi;
     const s = prSections(ci, []);
     expect(s.map((x) => [x.repo, x.number, x.branchShown ?? false, x.elsewhere ?? false])).toEqual([
       ['api', 3657, true, false],
       ['api', 3656, true, false],
-      ['kvika/docs', 87, false, true],
+      ['acme/docs', 87, false, true],
     ]);
     expect(s[0].optionalFailing).toEqual([{ name: 'OWASP Security Review' }]);
     expect(s[0].checks).toBe('pass');

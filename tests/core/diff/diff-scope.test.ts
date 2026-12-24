@@ -223,7 +223,7 @@ describe('resolveRepoDiff (branch parent selection)', () => {
     expect(resolveRepoDiff(repoDir, 'branch', 'feat/old-and-gone').resolvedBase).toBe('main');
   });
 
-  // Reported (grunnur feat/more-ui): made from kb-answer-quality, whose work up to the fork point then reached
+  // Reported (feat/more-ui): made from kb-answer-quality, whose work up to the fork point then reached
   // main; the branch took in main. Since branch kept diffing from the old fork point: 2,482 files, not 77.
   it('a recorded base the branch moved past (merged into main, main taken in since): the mainline', () => {
     execSync('git checkout -q -b kb', { cwd: repoDir });

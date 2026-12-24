@@ -1082,7 +1082,7 @@ describe('which sessions the PR watch looks at (watchable)', () => {
   const now = Date.parse('2026-10-28T12:00:00Z');
   const s = (over: Partial<WorktreeSession> = {}) =>
     ({
-      target: 'straumur',
+      target: 'shop',
       branch: 'feat/api-key-origin',
       isGroup: true,
       paths: ['/wt/a'],

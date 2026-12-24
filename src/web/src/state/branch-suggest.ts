@@ -4,7 +4,7 @@
  * Croatian too — so the name is read from what the prompt says, not from
  * its first three words:
  *
- *   - a Jira key or link (SSD-2493, …/browse/SSD-2493): `feat/SSD-2493`,
+ *   - a Jira key or link (APP-2493, …/browse/APP-2493): `feat/APP-2493`,
  *     the branch Jira's own Start makes, so the session is the issue's;
  *   - a pasted exception: `fix/invalid-operation-exception`;
  *   - a question or an investigation (why…, what…, check…, "provjeri"):

@@ -85,8 +85,8 @@ describe('canAddRepo / headerRepos', () => {
     expect(headerRepos(single({ folder: undefined, repos: undefined }))).toEqual([]);
   });
   it('the toast says where it went, and what a new branch was made from', () => {
-    expect(addedRepoText('docs', { path: 'C:\\wt\\shop\\feat-x\\straumur-documentation', branch: 'feat/x', created: false })).toEqual({
-      text: 'Added docs: ./straumur-documentation on feat/x',
+    expect(addedRepoText('docs', { path: 'C:\\wt\\shop\\feat-x\\shop-documentation', branch: 'feat/x', created: false })).toEqual({
+      text: 'Added docs: ./shop-documentation on feat/x',
     });
     expect(addedRepoText('docs', { path: '/wt/shop/feat-x/docs', branch: 'feat/x', created: true, from: 'main' })).toEqual({
       text: 'Added docs: ./docs on feat/x, made from main',

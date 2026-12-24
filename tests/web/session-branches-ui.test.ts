@@ -303,7 +303,7 @@ describe('the header: Branches', () => {
   const session = (over: Partial<SessionSummary>): SessionSummary =>
     ({
       id: 's',
-      target: 'straumur',
+      target: 'shop',
       branch: 'feat/webhook-improvements',
       isGroup: false,
       paths: [],

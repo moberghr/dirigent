@@ -428,7 +428,7 @@ function makeRepo(name: string): { clone: string; wt: string } {
   git(clone, 'push', '-q', 'origin', 'main:dev');
   git(clone, 'fetch', '-q');
   git(clone, 'remote', 'set-head', 'origin', 'dev');
-  const wt = path.join(tmp, 'worktrees', 'straumur', 'feat-webhook-improvements', name);
+  const wt = path.join(tmp, 'worktrees', 'shop', 'feat-webhook-improvements', name);
   git(clone, 'worktree', 'add', '-q', '-b', 'feat/webhook-improvements', wt, 'origin/dev');
   return { clone, wt };
 }
@@ -457,7 +457,7 @@ beforeAll(() => {
   git(backend, 'add', '.');
   git(backend, 'commit', '-q', '-m', 'test: run every test project under the invariant culture');
   session = {
-    target: 'straumur',
+    target: 'shop',
     isGroup: true,
     branch: 'feat/webhook-improvements',
     paths: [backend, frontend],

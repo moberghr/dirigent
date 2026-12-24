@@ -189,7 +189,7 @@ describe("a day's rows say how they got their hours (dayWireOf why)", () => {
   // 51 min on a branch naming no ticket, placed by the AI step; three commits too.
   const day = rec('2026-10-05', {
     evidence: {
-      sessions: [{ sessionId: 's', label: 'straumur · fix/settlement-flow', key: 'APP-1', minutes: 51, guessed: true }],
+      sessions: [{ sessionId: 's', label: 'shop · fix/settlement-flow', key: 'APP-1', minutes: 51, guessed: true }],
       commits: [1, 2, 3].map((n) => ({ repo: 'web', sha: `c${n}`, subject: 'settle', keys: ['APP-1'], guessed: true as const })),
       jira: [],
     },

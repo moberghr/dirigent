@@ -12,7 +12,7 @@ import { purgeSessionRows, withDb } from '../../../src/core/platform/db.js';
 import type { ShipPr } from '../../../src/core/api-types.js';
 
 const NOW = new Date('2026-11-09T09:00:00Z');
-const url = (n: number, repo = 'kvika/straumur-backend') => `https://github.com/${repo}/pull/${n}`;
+const url = (n: number, repo = 'acme/shop-backend') => `https://github.com/${repo}/pull/${n}`;
 const shipPr = (n: number, over: Partial<ShipPr> = {}): ShipPr => ({
   number: n,
   url: url(n),
@@ -28,7 +28,7 @@ describe("a session's PR list (pure)", () => {
   it('a PR is added once; a second sighting adds its source and branch, and an earlier first sighting', () => {
     const a = withPrSightings(null, [{ url: url(3644), number: 3644, source: 'agent', at: '2026-11-03T10:00:00.000Z' }], NOW);
     expect(a.prs).toEqual([
-      { url: url(3644), number: 3644, repoId: 'kvika/straumur-backend', sources: ['agent'], firstSeen: '2026-11-03T10:00:00.000Z' },
+      { url: url(3644), number: 3644, repoId: 'acme/shop-backend', sources: ['agent'], firstSeen: '2026-11-03T10:00:00.000Z' },
     ]);
     const b = withPrSightings(a, [{ url: url(3644), number: 3644, branch: 'fix/SD-3999-webhook-nullable-columns', source: 'branch' }], NOW);
     expect(b.prs[0]).toMatchObject({ sources: ['agent', 'branch'], branch: 'fix/SD-3999-webhook-nullable-columns' });
@@ -37,11 +37,11 @@ describe("a session's PR list (pure)", () => {
   });
 
   it('the link as the host writes it is the key: a link with a tail is the same PR', () => {
-    const docs = url(87, 'kvika/straumur-documentation');
+    const docs = url(87, 'acme/shop-documentation');
     const a = withPrSightings(null, [{ url: docs, number: 87, source: 'agent' }], NOW);
     const b = withPrSightings(a, [{ url: `${docs}/files`, number: 87, source: 'branch' }], NOW);
     expect(b.prs).toHaveLength(1);
-    expect(b.prs[0].repoId).toBe('kvika/straumur-documentation');
+    expect(b.prs[0].repoId).toBe('acme/shop-documentation');
   });
 
   it('scanned is set once, by the first whole read', () => {
