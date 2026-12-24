@@ -84,7 +84,7 @@ export const fetchAgentPage = (sessionId: string, of: AgentOf, from: From = {}):
   call<ChatAgentPageWire>(sessionId, `/chat/agent?${new URLSearchParams({ ...of, ...from }).toString()}`);
 
 /** Where to follow its agent. Starts nothing. */
-export const askChatTicket = (sessionId: string): Promise<Answered<ChatTicketWire>> => post(sessionId, '/chat/ticket');
+const askChatTicket = (sessionId: string): Promise<Answered<ChatTicketWire>> => post(sessionId, '/chat/ticket');
 
 /**
  * Send a message, once; its agent is started first if none runs. Why it was refused, or null: it went, or no answer came,

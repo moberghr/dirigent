@@ -65,7 +65,7 @@ const request = (id: string, what: Obj) => ({ type: 'control_request', request_i
 export const claudeChatProtocol: ChatProtocol = {
   args: ARGS,
   // What it started in the background goes on after an interrupt only for one who says that it can stop each by itself: the page
-  // can (`stop-task`). From the SDK's types; without it Stop would end those too.
+  // can (`stop-task`). Measured with it, 2.1.358: Stop leaves its commands and subagents there running.
   hello: (id) => request(id, { subtype: 'initialize', perTaskStopAffordance: true }),
   message({ text, id, pictures }) {
     const content = [
@@ -230,13 +230,18 @@ function readyEvent(said: Obj): ChatEvent {
       ...(str(m.description) ? { description: str(m.description) } : {}),
       ...effortsOf(m),
     }));
-  const commands = objects(said.commands)
-    .filter((c) => str(c.name))
+  const listed = objects(said.commands).filter((c) => str(c.name));
+  // Its own, by name. An older one can name yours twice, and then runs its own. One that marks none doesn't say whose they are.
+  const itsOwn = new Set(listed.filter((c) => c.builtin === true).map((c) => c.name));
+  const commands = listed
+    // Its inner ones, and those that are only there to say that they are gone.
+    .filter((c) => !str(c.name).startsWith('__') && !str(c.description).startsWith('(removed)'))
     .map((c) => ({
       name: str(c.name),
       ...(str(c.description) ? { description: str(c.description) } : {}),
       ...(str(c.argumentHint) ? { argumentHint: str(c.argumentHint) } : {}),
       ...(strings(c.aliases).length ? { aliases: strings(c.aliases) } : {}),
+      ...(itsOwn.size && !itsOwn.has(c.name) ? { yours: true as const } : {}),
     }));
   const auto = named.some((m) => m.supportsAutoMode === true);
   const about: ChatAbout = { models, modes: MODES.filter((m) => m !== 'auto' || auto), commands };
@@ -285,7 +290,7 @@ function systemEvents(line: Obj): ChatEvent[] {
   ];
 }
 
-/** Its API refused it for now (from the SDK's types, 2.1.358: none came while this was recorded). */
+/** Its API refused it for now (measured, 2.1.358, on one that answered 529). That it got through later no line says (`answers`). */
 function retryEvents(line: Obj): ChatEvent[] {
   const [attempt, of, inMs] = [line.attempt, line.max_retries, line.retry_delay_ms].map(num);
   if (attempt === undefined || of === undefined || inMs === undefined) return [];
@@ -304,6 +309,8 @@ const RETRY_REASONS = new Map<unknown, string>([
 /** The text being written. A tool call's input is written the same way and says nothing here: its message has it whole. */
 function liveEvents(event: Obj): ChatEvent[] {
   switch (event.type) {
+    case 'message_start':
+      return [{ type: 'answers' }];
     case 'content_block_start': {
       const kind = isObj(event.content_block) ? event.content_block.type : null;
       return kind === 'text' || kind === 'thinking' ? [{ type: 'live', kind }] : [];
@@ -326,7 +333,10 @@ function requestEvents(line: Obj): ChatEvent[] {
   const what = isObj(line.request) ? line.request : {};
   const ask = what.subtype === 'can_use_tool' ? askOf(id, what) : what.subtype === 'elicitation' ? formAskOf(id, what) : null;
   if (ask) return [ask];
-  const error = `Dirigent does not know this request: ${str(what.subtype) || 'it has no name'}`;
+  const error =
+    what.subtype === 'elicitation'
+      ? "Dirigent can't show this form or link, so nobody can answer it"
+      : `Dirigent does not know this request: ${str(what.subtype) || 'it has no name'}`;
   return [{ type: 'unknown', answer: { type: 'control_response', response: { subtype: 'error', request_id: id, error } } }];
 }
 
@@ -349,15 +359,16 @@ function askOf(id: string, r: Obj): ChatEvent | null {
   } catch {
     return null; // nested deeper than can be written out: it can't be shown, so it isn't asked
   }
-  const suggested = objects(r.permission_suggestions).filter((s) => suggestionInWords(s) !== null);
+  // It suggests something also where it says that nobody may be offered it: one odd path would open every edit after it.
+  const suggested =
+    r.suppress_always_allow_rule === true ? [] : objects(r.permission_suggestions).filter((s) => suggestionInWords(s) !== null);
   const always = suggested.map(suggestionInWords).join('; ');
-  return {
-    type: 'ask',
-    ask: { ask: { ...about, request: { tool, detail }, input, ...(always ? { always } : {}) }, held: held(suggested) },
-  };
+  const why = words(r.decision_reason, 300);
+  const ask = { ...about, request: { tool, detail }, input, ...(why ? { why } : {}), ...(always ? { always } : {}) };
+  return { type: 'ask', ask: { ask, held: held(suggested) } };
 }
 
-/** What an MCP server asks you for. One that can't be shown whole isn't asked: it is told that nobody can answer it. */
+/** What an MCP server asks you for. One that can't be shown whole isn't asked: it is told that nobody can answer it, never that you said no. */
 function formAskOf(id: string, r: Obj): ChatEvent | null {
   const form = formOf(r);
   const held: Held = { input: {}, suggested: [], ...(form ? { form } : {}) };

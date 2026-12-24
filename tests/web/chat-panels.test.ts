@@ -67,7 +67,16 @@ describe('panelOf', () => {
     for (const text of others) expect(panelOf(text), text).toBeNull();
   });
 
-  it('a command of your own with another name of a panel’s is that command; the menu’s first name stays its own', () => {
+  it('a command of your own is that command, whatever panel has its name; one of its agent’s own opens the panel', () => {
+    const yours = (name: string): ChatCommand => ({ name, yours: true });
+    const own = [yours('theme'), yours('Resume'), yours('cost'), command('usage'), yours('model'), command('model')];
+    for (const text of ['/theme', '/theme for the shop', '/resume', '/cost']) expect(panelOf(text, own), text).toBeNull();
+    expect(panelOf('/usage', own)).toEqual({ is: 'usage' });
+    // Named twice, its agent runs its own.
+    expect(panelOf('/model', own)).toEqual({ is: 'model' });
+  });
+
+  it('where it doesn’t say whose they are, one with another name of a panel’s is that command; the menu’s first name stays its own', () => {
     const own = ['checkpoint', 'Stats', 'cost', 'resume'].map(command);
     expect(panelOf('/checkpoint', own)).toBeNull();
     expect(panelOf('/stats', own)).toBeNull();
@@ -377,6 +386,21 @@ describe('ChatPanels', () => {
       ]);
     });
 
+    it('names a model as the rest of the page does, not as “Default”; one it has no name for by its id', async () => {
+      const models = [
+        { value: 'default', resolved: 'claude-large-5', name: 'Default (recommended)' },
+        { value: 'large', resolved: 'claude-large-5', name: 'Large 5' },
+        { value: 'claude-small-5', name: 'Small 5' },
+      ];
+      const usage = {
+        limits: [],
+        models: ['claude-large-5', 'claude-small-5', 'claude-old-3'].map((name) => ({ name, input: 1, output: 1 })),
+      };
+      await open({ is: 'usage' }, { ask: answers({ usage }), about: { ...about, models } });
+      const names = used().map(([name]) => name);
+      expect(names.slice(1)).toEqual(['Large 5', 'Small 5', 'claude-old-3']);
+    });
+
     it('nothing used yet, and no limits: both are said; asleep it says where the limits are', async () => {
       await open({ is: 'usage' }, { ask: answers({ usage: { limits: [], models: [] } }) });
       expect(said()).toContain("Its limits aren't known yet, or it has none");
@@ -649,6 +673,22 @@ describe('ChatPanels', () => {
       expect(button('Put these files back')).toBeTruthy();
       await act(async () => page.store.say({ state: stateWith({ work: 'working' }) }));
       expect($('.wd-btn-danger')).toBeNull();
+    });
+
+    it('nor while a subagent or a workflow runs on in the background: it is named, and has a Stop of its own; a command isn’t in the way', async () => {
+      const ask = answers({ rewind });
+      const task = { id: 't1', name: 'Tidy <b>up</b>', background: true, is: 'running' as const, startedAt: '2026-12-24T10:00:00Z' };
+      const page = await open(at, { yours, ask, state: stateWith({ tasks: [{ ...task, kind: 'agent', agentType: 'Explore' }] }) });
+      expect(said()).toContain('“Tidy <b>up</b>” still runs in the background');
+      // The strip with its Stop isn't there while a panel is open.
+      expect(said()).toContain('or close this and stop it in its line above the message box');
+      expect(said()).not.toContain('Claude is working');
+      expect($('.wd-btn-danger')).toBeNull();
+      expect(ask).not.toHaveBeenCalled();
+      await act(async () => page.store.say({ state: stateWith({ tasks: [{ ...task, kind: 'workflow' }] }) }));
+      expect($('.wd-btn-danger')).toBeNull();
+      await act(async () => page.store.say({ state: stateWith({ tasks: [{ ...task, kind: 'shell' }] }) }));
+      expect(button('Put these files back')).toBeTruthy();
     });
 
     it('no message of yours here, but older ones to look in; asleep none is picked', async () => {

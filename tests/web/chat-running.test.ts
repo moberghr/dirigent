@@ -97,22 +97,26 @@ describe('ChatRunning', () => {
     const answers: Told[] = [{ ok: false, error: 'it ended already' }, { ok: true }];
     const does = vi.fn(async () => answers.shift()!);
     const page = await running([task('a'), { ...explore, tokens: 6200, toolUses: 1 }], { act: does });
-    expect([head().textContent, head().getAttribute('aria-expanded'), $$('li').length]).toEqual(['2 running: run a · Explore', 'false', 0]);
+    expect([head().textContent, head().getAttribute('aria-expanded'), $$('li').length]).toEqual([
+      '2 running: run a · Look around',
+      'false',
+      0,
+    ]);
     await click(head());
     expect($$('li').map((li) => li.textContent)).toEqual([
       'Command: run a1m 12sStop',
-      'Subagent: ExploreReading a.ts1m 12s · 6.2k tokens · 1 tool useStop',
+      'Subagent: Look aroundReading a.ts1m 12s · 6.2k tokens · 1 tool useStop',
     ]);
     await pass(3000);
     expect(row('run a').textContent).toContain('1m 15s');
 
-    await click(button('Stop: Explore'));
+    await click(button('Stop: Look around'));
     expect(does).toHaveBeenLastCalledWith({ do: 'stop-task', taskId: 'b' });
     expect(page.say).toHaveBeenLastCalledWith('it ended already');
-    await click(button('Stop: Explore'));
+    await click(button('Stop: Look around'));
     expect(page.say).toHaveBeenLastCalledWith(null);
     // It goes with the task: until then a second press does nothing.
-    await click(button('Stopping…: Explore'));
+    await click(button('Stopping…: Look around'));
     expect(does).toHaveBeenCalledTimes(2);
     runs(page, task('a'), over(explore, 'stopped'));
     expect(head().textContent).toBe('1 running');
@@ -195,10 +199,18 @@ describe('ChatRunning', () => {
     expect(head().getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('the end of what a row shows stays in view as it grows, not once you scrolled away from it or unfolded something in it', async () => {
+  it('its agent knows nothing more of it once it ended: what was read stays, with nothing wrong about it', async () => {
+    const page = await running([task('a')], asks(prints('ok 1', { ok: false, error: 'nothing is known of that any more' })));
+    await click(head());
+    runs(page, over(task('a')));
+    await pass(0);
+    expect([$('.wd-chat-printed')!.textContent, $('.wd-chat-bad')]).toEqual(['ok 1', null]);
+  });
+
+  it('the end of what a row shows stays in view as it grows and as its own line does, not once you scrolled away or unfolded something in it', async () => {
     let high = 50;
     let grows = () => {};
-    // Nothing is laid out here: the strip is 100 high, and what the row shows starts at 20 in it.
+    // Nothing is laid out here: the strip is 100 high, the row's own line is at 30 in it, and what it shows starts at 50.
     vi.stubGlobal(
       'ResizeObserver',
       class {
@@ -211,8 +223,9 @@ describe('ChatRunning', () => {
     );
     const strip = () => $('.wd-card-body')!;
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-      const isMore = this.classList.contains('wd-chat-task-more');
-      return isMore ? new DOMRect(0, 20 - strip().scrollTop, 0, high) : new DOMRect(0, 0, 0, 100);
+      if (this.classList.contains('wd-chat-task-more')) return new DOMRect(0, 50 - strip().scrollTop, 0, high);
+      if (this.classList.contains('wd-chat-task')) return new DOMRect(0, 30 - strip().scrollTop, 0, 20 + high);
+      return new DOMRect(0, 0, 0, 100);
     });
     const grown = (to: number) => {
       high = to;
@@ -221,17 +234,19 @@ describe('ChatRunning', () => {
     };
     await running([task('w', { kind: 'workflow', workflow: { phases: [], agents: [{ id: 'x', label: 'Bugs', is: 'running' }] } })]);
     await click(head());
-    expect([grown(70), grown(100)]).toEqual([0, 20]);
+    // Its name and its Stop are on its line: that is at the top then, and what comes more is out of view.
+    expect([grown(70), grown(100), grown(120)]).toEqual([20, 30, 30]);
     strip().scrollTop = 0;
     expect(grown(150)).toBe(0);
-    strip().scrollTop = 70;
-    expect(grown(160)).toBe(80);
+    // You went to its end yourself, past its line.
+    strip().scrollTop = 100;
+    expect(grown(160)).toBe(110);
     serves(() => pageOf());
     const before = grows;
     await click($('.wd-chat-workflow button[aria-expanded]'));
     high = 300;
     before();
-    expect(strip().scrollTop).toBe(80);
+    expect(strip().scrollTop).toBe(110);
   });
 
   it('the one you stopped goes, and the focus from its button to the message box', async () => {
@@ -251,7 +266,7 @@ describe('ChatRunning', () => {
     const page = await running([task('a', { background: false }), task('c'), { ...explore, background: false }], { act: does });
     await click(head());
     expect(button('Run in background: run c')).toBeNull();
-    expect(button('Run in background: Explore')).not.toBeNull();
+    expect(button('Run in background: Look around')).not.toBeNull();
     button('Run in background: run a')!.focus();
     await click(button('Run in background: run a'));
     expect(does).toHaveBeenLastCalledWith({ do: 'background', toolId: 'call-a' });
@@ -268,14 +283,31 @@ describe('ChatRunning', () => {
     // Three of them: none is open by itself.
     expect($$('.wd-chat-task-more')).toHaveLength(0);
     expect(row('watch').querySelector('button[aria-expanded]')).toBeNull();
-    await unfold('Explore');
+    await unfold('Look around');
     expect(asked[0]).toBe('/api/sessions/s1/chat/agent?tool=call-b');
-    expect(row('Explore').querySelector('.wd-chat-text')!.textContent).toContain('Two places.');
+    expect(row('Look around').querySelector('.wd-chat-text')!.textContent).toContain('Two places.');
     // Its row says what it counts: its conversation doesn't say it again.
     expect($('.wd-chat-subagent-head')).toBeNull();
     await unfold('run a');
     expect($$('.wd-chat-task-more')).toHaveLength(1);
     expect(row('run a').querySelector('.wd-chat-printed')).not.toBeNull();
+  });
+
+  it('a row you open comes into view with its own line, on which its name and its Stop are', async () => {
+    const shown: Element[] = [];
+    const scrolls = Element.prototype as { scrollIntoView?: unknown };
+    scrolls.scrollIntoView = function (this: Element) {
+      shown.push(this);
+    };
+    try {
+      await running([task('a'), explore]);
+      await click(head());
+      shown.length = 0;
+      await unfold('Look around');
+      expect(shown).toEqual([row('Look around')]);
+    } finally {
+      delete scrolls.scrollIntoView;
+    }
   });
 
   it('a workflow opens its phases and agents, and each agent that began its conversation', async () => {
@@ -398,6 +430,35 @@ describe('ChatSubagent', () => {
     expect($('section')!.textContent).toContain('Nothing is kept of what it did.');
     await click($('.wd-chat-subagent-asked button'));
     expect($('.wd-chat-subagent-asked p')!.textContent).toBe('Look for it');
+  });
+
+  it('what it answered is there once: in its conversation, else under it, as it came', async () => {
+    const started = { type: 'Explore', answer: 'Two places.\n<usage>9</usage>' };
+    const itself = createElement(ChatSubagent, { of: { tool: 'call-b' }, Items: ChatItems, started });
+    const answers = [
+      pageOf({ kind: 'text', text: `${started.answer}\n` }),
+      pageOf({ kind: 'text', text: 'First.' }),
+      pageOf(),
+      new Error('Its file is gone'),
+    ];
+    let read = () => {};
+    vi.stubGlobal('fetch', async () => {
+      await new Promise<void>((r) => (read = r));
+      const body = answers.shift();
+      if (body instanceof Error) return { ok: false, status: 502, json: async () => ({ error: body.message }) };
+      return { ok: true, status: 200, json: async () => body };
+    });
+    const under = () => $('.wd-chat-subagent > div > .wd-chat-pre')?.textContent;
+    const seen: unknown[] = [];
+    while (answers.length) {
+      await act(async () => root.render(null));
+      await show(itself, { state: null });
+      // Until it was read nobody knows whether it is there.
+      expect(under()).toBeUndefined();
+      await act(async () => read());
+      seen.push(under());
+    }
+    expect(seen).toEqual([undefined, started.answer, started.answer, started.answer]);
   });
 
   it('says that it wrote nothing yet, that nothing is kept, or why it can’t be read, and tries again when you say so', async () => {

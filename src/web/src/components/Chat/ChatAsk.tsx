@@ -10,6 +10,7 @@ import type {
 } from '../../../../core/chat/chat-live.js';
 import type { Told } from '../../hooks/use-chat.js';
 import { asWritten } from '../../state/chat.js';
+import { OF_SERVER } from '../../state/chat-items.js';
 import { Button, buttonClass, Input, Select } from '../../ui/index.js';
 import { ToolInput } from './ChatTool.js';
 
@@ -80,6 +81,22 @@ const Title = ({ children }: { children: ReactNode }) => (
   </p>
 );
 
+/** What it is about. It scrolls by itself, so its answers stay in view under it, and a shade says that there is more (chat-messages.css). */
+const Body = ({ children }: { children: ReactNode }) => (
+  <div className="wd-chat-ask-body">
+    <div className="wd-chat-ask-scroll">
+      <div className="wd-chat-ask-text">{children}</div>
+    </div>
+  </div>
+);
+
+/** The second click of a double click: the next thing it asks can stand here by then, and you haven't read that one. */
+const isSecond = (e: MouseEvent): boolean => e.detail > 1;
+/** For what does by itself what a click on it does: a form's button, a link. */
+const notTheSecond = (e: MouseEvent): void => {
+  if (isSecond(e)) e.preventDefault();
+};
+
 /** What the answers to a prompt are called: a call is allowed, a plan is gone ahead with. */
 const TOOL_WORDS = {
   allow: 'Allow',
@@ -113,9 +130,9 @@ function Prompt({
   const { tool = 'a tool' } = ask.request ?? {};
   const words = tool === 'ExitPlanMode' ? PLAN_WORDS : TOOL_WORDS;
   const detail = asWritten(ask.request?.detail ?? '');
-  /** Not on the second click of a double click: the next prompt can stand here by then, and you haven't read that one. */
+  const [, server, its] = OF_SERVER.exec(tool) ?? [];
   const answerWith = (answer: 'allow' | 'always' | 'deny') => (e: MouseEvent) => {
-    if (e.detail < 2) onAnswer(answer);
+    if (!isSecond(e)) onAnswer(answer);
   };
   return (
     <>
@@ -124,26 +141,27 @@ function Prompt({
           'Go ahead with this plan?'
         ) : (
           <>
-            Allow {tool}?<span className="wd-visually-hidden"> {detail}</span>
+            Allow {server ? <span title={tool}>{asWritten(`${its} of the MCP server ${server}`)}</span> : asWritten(tool)}?
+            <span className="wd-visually-hidden"> {detail}</span>
           </>
         )}
+        {ask.why && <span className="wd-chat-quiet wd-chat-ask-why">{asWritten(ask.why)}</span>}
       </Title>
-      <div className="wd-chat-ask-body">
-        {ask.input !== undefined ? <ToolInput name={tool} input={ask.input} /> : <pre className="wd-chat-pre">{detail}</pre>}
-      </div>
+      <Body>{ask.input !== undefined ? <ToolInput name={tool} input={ask.input} /> : <pre className="wd-chat-pre">{detail}</pre>}</Body>
       <div className="wd-chat-ask-actions">
-        <Button variant="primary" disabled={sending} onClick={answerWith('allow')}>
+        <Button wrap variant="primary" disabled={sending} onClick={answerWith('allow')}>
           {words.allow}
         </Button>
         {ask.always && (
-          <Button disabled={sending} aria-describedby={`${id}-always`} onClick={answerWith('always')}>
+          <Button wrap disabled={sending} aria-describedby={`${id}-always`} onClick={answerWith('always')}>
             {words.always}
           </Button>
         )}
-        <Button disabled={sending} aria-describedby={`${id}-deny`} onClick={answerWith('deny')}>
+        <Button wrap disabled={sending} aria-describedby={`${id}-deny`} onClick={answerWith('deny')}>
           {words.deny}
         </Button>
         <Button
+          wrap
           variant="quiet"
           disabled={sending}
           aria-expanded={instead !== null}
@@ -175,13 +193,13 @@ function Prompt({
           </Button>
         </form>
       )}
-      {ask.always && (
-        <p id={`${id}-always`} className="wd-chat-quiet">
-          “{words.always}” will {asWritten(ask.always)}.
-        </p>
-      )}
-      <p id={`${id}-deny`} className="wd-chat-quiet">
-        “{words.deny}” ends its turn.
+      <p className="wd-chat-quiet">
+        {ask.always && (
+          <span id={`${id}-always`}>
+            “{words.always}” will {asWritten(ask.always)}.{' '}
+          </span>
+        )}
+        <span id={`${id}-deny`}>“{words.deny}” ends its turn.</span>
       </p>
     </>
   );
@@ -215,7 +233,7 @@ function Form({
       <Title>
         The MCP server {asWritten(form.server)} {link === null ? 'asks you something' : 'asks you to open a page'}
       </Title>
-      <div className="wd-chat-ask-body">
+      <Body>
         <p className="wd-chat-ask-message">{asWritten(form.message)}</p>
         {link !== null && <code className="wd-chat-path">{asWritten(link)}</code>}
         {fields.map((f) => (
@@ -227,17 +245,22 @@ function Form({
             onChange={(v) => setValues((all) => ({ ...all, [f.key]: v }))}
           />
         ))}
-      </div>
+      </Body>
       <div className="wd-chat-ask-actions">
         {link !== null && /^https?:\/\//i.test(link) && (
-          <a className={buttonClass('primary')} href={link} target="_blank" rel="noopener noreferrer">
+          <a className={buttonClass('primary')} href={link} target="_blank" rel="noopener noreferrer" onClick={notTheSecond}>
             Open the page
           </a>
         )}
-        <Button type="submit" variant={link === null ? 'primary' : 'secondary'} disabled={!ready || sending}>
+        <Button type="submit" variant={link === null ? 'primary' : 'secondary'} disabled={!ready || sending} onClick={notTheSecond}>
           {link === null ? 'Send' : 'Done there'}
         </Button>
-        <Button disabled={sending} onClick={onDecline}>
+        <Button
+          disabled={sending}
+          onClick={(e) => {
+            if (!isSecond(e)) onDecline();
+          }}
+        >
           Decline
         </Button>
       </div>
@@ -364,11 +387,13 @@ function Questions({
     <form onSubmit={submit}>
       <Title>
         {questions.length === 1 ? 'A question for you' : `${questions.length} questions for you`}
-        <span className="wd-visually-hidden">: {questions[0]?.question}</span>
+        <span className="wd-visually-hidden">: {asWritten(questions[0]?.question ?? '')}</span>
       </Title>
-      {questions.map((q, i) => (
-        <Question key={i} question={q} given={given[i]} off={sending} onChange={(to) => change(i, to)} />
-      ))}
+      <Body>
+        {questions.map((q, i) => (
+          <Question key={i} question={q} given={given[i]} off={sending} onChange={(to) => change(i, to)} />
+        ))}
+      </Body>
       <div className="wd-chat-ask-actions">
         <Button type="submit" variant="primary" disabled={!ready || sending}>
           Answer
@@ -397,7 +422,7 @@ function Question({
   return (
     <fieldset className="wd-chat-question" disabled={off}>
       <legend>
-        {q.question}
+        {asWritten(q.question)}
         {q.multiSelect && <span className="wd-chat-quiet"> Pick as many as you like.</span>}
       </legend>
       {q.options.map((o, i) => (
@@ -409,14 +434,14 @@ function Question({
             onChange={() => onChange({ picks: pick(i + 1) })}
           />
           <span>
-            {o.label}
-            {o.description && <span className="wd-chat-quiet wd-chat-option-about">{o.description}</span>}
+            {asWritten(o.label)}
+            {o.description && <span className="wd-chat-quiet wd-chat-option-about">{asWritten(o.description)}</span>}
           </span>
         </label>
       ))}
       <Input
         className="wd-chat-words"
-        aria-label={`Your own words: ${q.question}`}
+        aria-label={`Your own words: ${asWritten(q.question)}`}
         placeholder="Your own words, alone or beside what you pick"
         value={given.words}
         onChange={(e) => onChange({ words: e.target.value })}

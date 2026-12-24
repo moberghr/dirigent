@@ -1,6 +1,7 @@
 import type { ChatTask, ChatWorkflowAgent } from '../../chat/chat-live.js';
+import { isId } from '../../chat/chat-requests.js';
 import type { ChatEvent, ChatTaskNews } from '../types.js';
-import { isId, isObj, isoOf, num, objects, str, words, type Obj } from './chat-json.js';
+import { isObj, isoOf, num, objects, str, words, type Obj } from './chat-json.js';
 
 /**
  * What Claude Code says of the things it runs beside its own words: commands, subagents, workflows (recorded, 2.1.358:

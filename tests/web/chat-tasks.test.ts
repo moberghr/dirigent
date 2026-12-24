@@ -9,6 +9,7 @@ import {
   outputShown,
   phasesOf,
   runningOf,
+  stateBeside,
   stripInWords,
   stripRows,
   taskAbout,
@@ -17,6 +18,7 @@ import {
   taskOfCall,
   tasksInWords,
 } from '../../src/web/src/state/chat-tasks.js';
+import { stateWith } from './chat-parts.js';
 
 /** What an agent in Chat runs beside its words, as the page says it. */
 
@@ -30,15 +32,15 @@ const task = (id: string, over: Partial<ChatTask> = {}): ChatTask => ({
 const explore = task('b', { kind: 'agent', name: 'Look around', agentType: 'Explore', background: false, tokens: 24_300, toolUses: 6 });
 
 describe('a row of what runs', () => {
-  it('is named by a command’s own words or a subagent’s type, on one line, with nothing in it that isn’t seen', () => {
+  it('is named by what it does, a subagent too, on one line, with nothing in it that isn’t seen', () => {
     const tasks = [task('a'), task('over', { is: 'done' }), explore, task('c', { name: '\x1b[31mred\x1b[0m\n\u202etxt\u0007' })];
     expect(runningOf(tasks).map((t) => t.id)).toEqual(['a', 'b', 'c']);
-    expect(tasks.map(taskName)).toEqual(['run a', 'run over', 'Explore', 'red <U+202E>txt']);
-    expect(tasksInWords(runningOf(tasks))).toBe('3 running: run a · Explore · red <U+202E>txt');
+    expect(tasks.map(taskName)).toEqual(['run a', 'run over', 'Look around', 'red <U+202E>txt']);
+    expect(tasksInWords(runningOf(tasks))).toBe('3 running: run a · Look around · red <U+202E>txt');
   });
 
-  it('says what it does now, else what a subagent was started for', () => {
-    expect(taskAbout(explore)).toBe('Look around');
+  it('says what it does now, else of which type a subagent is', () => {
+    expect(taskAbout(explore)).toBe('Explore');
     expect(taskAbout({ ...explore, now: 'Reading\x1b[1m a.ts' })).toBe('Reading a.ts');
     expect(taskAbout(task('a'))).toBe('');
   });
@@ -74,6 +76,21 @@ describe('the card of the call that started one', () => {
     expect(callInWords(task('a'), NOW)).toEqual({ is: 'in the background', counts: '1m 12s' });
     expect(callInWords(task('a', { background: false }), NOW)).toEqual({ is: '', counts: '1m 12s' });
     expect(callInWords(task('a', { is: 'stopped', endedAt: after(8) }), NOW)).toEqual({ is: 'stopped', counts: 'after 8s' });
+  });
+
+  it('of one that went on beside the turn: at work only as long as its agent says so, or may still run it', () => {
+    const chat = (over: Partial<Parameters<typeof stateBeside>[0]>) => ({ state: null, runs: null, heard: true, ...over });
+    const tasks = (...all: ChatTask[]) => chat({ state: stateWith({ tasks: all }) });
+    expect(stateBeside(tasks(task('a')), 'call-a')).toBe('background');
+    for (const is of ['done', 'failed', 'stopped'] as const) expect(stateBeside(tasks(task('a', { is })), 'call-a')).toBe(is);
+    // Its agent is gone, or is another one: it was cut off with it.
+    expect(stateBeside(chat({}), 'call-a')).toBe('stopped');
+    expect(stateBeside(tasks(task('b')), 'call-a')).toBe('stopped');
+    // Not known: nothing was heard yet, it runs in a terminal, or what runs doesn't say which call began it.
+    expect(stateBeside(chat({ heard: false }), 'call-a')).toBe('background');
+    expect(stateBeside(chat({ runs: 'terminal' }), 'call-a')).toBe('background');
+    expect(stateBeside(tasks(task('b', { toolId: undefined })), 'call-a')).toBe('background');
+    expect(stateBeside(tasks(task('b', { toolId: undefined, is: 'done' })), 'call-a')).toBe('stopped');
   });
 
   it('only a command or a subagent the turn waits for can go on without it', () => {

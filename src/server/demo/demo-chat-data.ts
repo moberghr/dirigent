@@ -122,6 +122,9 @@ export const LONG_OUTPUT = [
   '  14 passed (31.6s)',
 ];
 
+/** What a subagent answers: its last words. */
+export const FOUND =
+  'Two places send one: `deliver.ts:9`, which refuses a redirect, and `probe.ts:14`, which looks at it by hand. `gateway.ts:52` is our own payment provider.';
 /** What a subagent does, a step at a time, and what it says it does. */
 export const LOOKING: { now: string; records: ChatRecord[] }[] = [
   { now: 'Reading the question', records: [{ kind: 'you', text: 'Find every place that sends a request to a customer’s endpoint.' }] },
@@ -169,12 +172,11 @@ export const LOOKING: { now: string; records: ChatRecord[] }[] = [
     records: [
       {
         kind: 'text',
-        text: 'Two places send one: `deliver.ts:9`, which refuses a redirect, and `probe.ts:14`, which looks at it by hand. `gateway.ts:52` is our own payment provider.',
+        text: FOUND,
       },
     ],
   },
 ];
-export const FOUND = 'Two places send one: deliver.ts:9, which refuses a redirect, and probe.ts:14, which looks at it by hand.';
 
 type Workflow = NonNullable<ChatTask['workflow']>;
 export const REVIEW: Workflow = {

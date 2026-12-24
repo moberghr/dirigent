@@ -1,5 +1,5 @@
-/** Its colour by what it means, as a Badge's: plain, careful, bad. */
-export type RingTone = 'neutral' | 'warn' | 'danger';
+/** Its colour by what it means, as a Badge's: plain, careful. */
+export type RingTone = 'neutral' | 'warn';
 
 const R = 6;
 const AROUND = 2 * Math.PI * R;

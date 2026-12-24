@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { RunsIn } from '../../../src/core/api-types.js';
 import { createRunIn, type RunInDeps } from '../../../src/core/chat/run-in.js';
 import type { WorktreeSession } from '../../../src/core/sessions/session-types.js';
@@ -197,6 +197,46 @@ describe('going on in another conversation of its folder', () => {
     expect(await runIn.conversation('s', 'two')).toEqual(await first);
     expect(w.log.filter((l) => l === 'stop')).toHaveLength(1);
     expect(runIn.switching('s')).toBe(false);
+  });
+});
+
+describe('a message that comes while it is switched', () => {
+  it('goes on once that is over; at once where none runs', async () => {
+    const { w, runIn } = world('terminal');
+    expect(await runIn.over('s')).toBeNull();
+    void runIn('s', 'chat');
+    expect(await runIn.over('s')).toBeNull();
+    expect([w.runs, runIn.switching('s')]).toEqual(['chat', false]);
+  });
+
+  it('nothing was switched, only asked whether to: it goes on as if there had been none', async () => {
+    const { runIn } = world('chat', 'chat', { busy: async () => true });
+    void runIn.conversation('s', 'two');
+    expect(await runIn.over('s')).toBeNull();
+  });
+
+  it('it failed: why, in words', async () => {
+    const { runIn } = world('chat', 'chat', { stop: async () => false });
+    void runIn.conversation('s', 'two');
+    expect(await runIn.over('s')).toBe(
+      "it waited for the switch to another conversation, which failed: its agent didn't stop; it stays in the conversation it had",
+    );
+  });
+
+  it('it takes too long: told so after 25 s, not held for ever', async () => {
+    vi.useFakeTimers();
+    try {
+      const { runIn } = world('chat', 'chat', { stop: () => new Promise(() => {}) });
+      void runIn.conversation('s', 'two');
+      let told: string | null | undefined;
+      void runIn.over('s').then((why) => (told = why));
+      await vi.advanceTimersByTimeAsync(24_000);
+      expect(told).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(told).toBe('it is still being switched to another conversation: send it again in a moment');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

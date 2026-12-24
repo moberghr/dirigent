@@ -16,6 +16,8 @@ interface Writing {
   text: string;
   /** Where the caret is; null: something is selected. */
   caret: number | null;
+  /** It is one of your messages, brought back with ↑: the arrows go on through those, so nothing is suggested until you change it. */
+  recalled: boolean;
   /** `now`: with Enter or a click, so one that opens a panel opens it; with Tab you want to write on. */
   onCommand: (command: ChatCommand, now: boolean) => void;
   onFile: (path: string, mention: Mention) => void;
@@ -26,7 +28,7 @@ interface Writing {
  * full), Esc closes them until you start another. `box`: what goes on the text box, which keeps the focus; `takes`: whether a
  * key was theirs.
  */
-export function useChatSuggest({ text, caret, onCommand, onFile }: Writing) {
+export function useChatSuggest({ text, caret, recalled, onCommand, onFile }: Writing) {
   // Asleep, it can be what another session's agent said: better than nothing to pick from.
   const about = useChatPart((chat) => chat.about);
   const listId = useId();
@@ -42,7 +44,7 @@ export function useChatSuggest({ text, caret, onCommand, onFile }: Writing) {
   const commands = useMemo(() => allCommands(about?.commands ?? []), [about]);
   const mention = useMemo(() => (caret === null ? null : mentionAt(text, caret)), [text, caret]);
   const token = commandBegun(text) !== null ? '/' : mention ? `@${mention.start}` : null;
-  const open = writing && (all || (token !== null && token !== dismissed));
+  const open = writing && (all || (!recalled && token !== null && token !== dismissed));
   const naming = open && !all && token !== '/' ? mention : null;
   const { files, error } = useChatFiles(naming?.query ?? null);
   const options = useMemo((): Option[] => {

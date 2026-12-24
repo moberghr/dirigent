@@ -1,8 +1,11 @@
 import { useState } from 'react';
+import { stillWrites } from '../../../../../core/chat/chat-live.js';
 import type { YourMessage } from '../../../hooks/use-chat.js';
 import { useChatActs, useChatPage, useChatPart } from '../../../hooks/use-chat-page.js';
 import { asWritten } from '../../../state/chat.js';
+import { withoutMark } from '../../../state/chat-composer.js';
 import { linesBack, whenInWords } from '../../../state/chat-panels.js';
+import { inPlain } from '../../../state/chat-tasks.js';
 import { Button } from '../../../ui/index.js';
 import { NoAnswer, Panel, PickList, useAnswer, useAway, useOutcome, Wrong } from './Panel.js';
 
@@ -34,7 +37,7 @@ function Messages({ yours, onPick }: { yours: YourMessage[]; onPick: (id: string
       <PickList
         label="Your messages"
         off={!!away}
-        picks={[...yours].reverse().map((m) => ({ id: m.id, title: m.text, about: whenInWords(m.time) || undefined }))}
+        picks={[...yours].reverse().map((m) => ({ id: m.id, title: withoutMark(m.text), about: whenInWords(m.time) || undefined }))}
         onPick={onPick}
       />
       {hasOlder && (
@@ -52,11 +55,16 @@ const filesInWords = (n: number): string => `${n} ${n === 1 ? 'file' : 'files'}`
 function Before({ messageId, message, toList }: { messageId: string; message: YourMessage | undefined; toList: () => void }) {
   const { name, closed, say } = useChatPage();
   const { act } = useChatActs();
-  // What it does now may change the files, and it refuses it meanwhile.
+  // What it does now may change the files, and it is refused meanwhile (chat-process.ts).
   const works = useChatPart((chat) => chat.state?.work === 'working');
+  const goesOn = useChatPart((chat) => stillWrites(chat.state?.tasks ?? [])?.name);
   const asked = useAnswer(
     { ask: 'rewind', messageId },
-    works ? `${name} is working. Wait for its turn to end, or stop it: then files can be put back.` : null,
+    works
+      ? `${name} is working. Wait for its turn to end, or stop it: then files can be put back.`
+      : goesOn !== undefined
+        ? `“${inPlain(goesOn)}” still runs in the background and could change them again. Wait for it to end, or close this and stop it in its line above the message box: then files can be put back.`
+        : null,
   );
   const { wrong, tell, done } = useOutcome();
   const [doing, setDoing] = useState(false);
@@ -91,7 +99,7 @@ function Before({ messageId, message, toList }: { messageId: string; message: Yo
     >
       {message && (
         <p className="wd-chat-panel-before">
-          <span className="wd-chat-quiet">Before</span> <span>“{asWritten(message.text)}”</span>
+          <span className="wd-chat-quiet">Before</span> <span>“{asWritten(withoutMark(message.text))}”</span>
         </p>
       )}
       {away || !answer ? (

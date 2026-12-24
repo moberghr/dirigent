@@ -8,6 +8,7 @@ import { agentById, type ResumeChoice } from '../agents/index.js';
 import type { ChatEvent, ChatPicture, ChatProtocol, HeldAsk } from '../agents/types.js';
 import {
   NOTHING_SAID,
+  stillWrites,
   type ChatAbout,
   type ChatAct,
   type ChatActOutcome,
@@ -328,7 +329,7 @@ export class ChatProcess {
         if (e.mode !== state.mode) this.update({ mode: e.mode });
         return;
       case 'live':
-        return this.update({ live: { kind: e.kind, text: '' }, thinkingTokens: null, ...this.triedAgain() });
+        return this.update({ live: { kind: e.kind, text: '' }, thinkingTokens: null });
       case 'text':
         if (!state.live) return;
         this.state = { ...state, live: { ...state.live, text: state.live.text + e.text } };
@@ -342,8 +343,10 @@ export class ChatProcess {
         // Only of what is being thought now: a count that comes after its end would stay.
         if (state.live?.kind === 'thinking') this.updateSoon({ thinkingTokens: e.tokens });
         return;
+      case 'answers':
+        return this.triedAgain();
       case 'entry':
-        if (state.doing?.is === 'retrying') this.update(this.triedAgain());
+        this.triedAgain();
         return this.tell({ type: 'entry' });
       case 'task': {
         const tasks = withNews(state.tasks, e.id, e.news, { starts: e.starts, now: now() });
@@ -382,9 +385,9 @@ export class ChatProcess {
     }
   }
 
-  /** It writes again: what it was waiting for its API for has gone through. */
-  private triedAgain(): Partial<ChatState> {
-    return this.state.doing?.is === 'retrying' ? { doing: null } : {};
+  /** What it was waiting for its API for has gone through: nothing else says so (measured). */
+  private triedAgain(): void {
+    if (this.state.doing?.is === 'retrying') this.update({ doing: null });
   }
 
   /** Those it names, over what is known of the others. */
@@ -699,9 +702,12 @@ export class ChatProcess {
         return this.state.tasks.some((t) => t.id === act.taskId && t.is === 'running') ? null : 'that has ended already';
       case 'take-back':
         return this.sent.some((m) => m.id === act.messageId && m.is === 'waits') ? null : 'too late to take it back: it was read already';
-      case 'rewind':
-        // It would write the same files.
-        return this.turn || this.waiting ? 'it is working: stop it first, then put the files back' : null;
+      case 'rewind': {
+        // It would write the same files, and it doesn't refuse by itself (measured).
+        if (this.turn || this.waiting) return 'it is working: stop it first, then put the files back';
+        const goesOn = stillWrites(this.state.tasks);
+        return goesOn ? `“${goesOn.name}” still runs in the background: stop it first, then put the files back` : null;
+      }
       default:
         return null;
     }

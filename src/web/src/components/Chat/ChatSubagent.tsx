@@ -7,15 +7,10 @@ import { useStaysAtEnd } from '../../hooks/use-stays-at-end.js';
 import { agentAbout } from '../../state/chat-tasks.js';
 import { Button } from '../../ui/index.js';
 import { TICK_MS } from './ChatTask.js';
+import { Output, type StartedAgent } from './ChatTool.js';
 
 /** What draws a conversation: ChatMessages' `ChatItems`. Handed in, because the conversation draws a subagent's in turn. */
 export type DrawsItems = ComponentType<{ items: ChatItem[]; loaded: boolean; working: boolean }>;
-
-/** What the call that started one says of it: its conversation may be gone, and its agent knows only the last few. */
-export interface StartedAgent {
-  type?: string;
-  prompt?: string;
-}
 
 /**
  * What a subagent did: its own conversation, to read, going on while it works. By the call that started it, a workflow's by its
@@ -41,6 +36,9 @@ export function ChatSubagent({
   const asked = !hasOlder && items[0]?.kind === 'you' ? items[0] : null;
   const steps = asked ? items.slice(1) : items;
   const prompt = asked?.text ?? started.prompt;
+  // Its last words, as a rule: said once.
+  const answer = started.answer?.trim();
+  const isThere = !answer || steps.some((i) => i.kind === 'text' && i.text.trim() === answer);
   const { box, onScroll, onClickCapture } = useStaysAtEnd<HTMLDivElement>(items.length, items[0]?.key);
   return (
     // It is written to every few seconds, in a log: not read out for that.
@@ -64,6 +62,7 @@ export function ChatSubagent({
           {running && about?.now && <p className="wd-chat-quiet wd-chat-subagent-now">{about.now}</p>}
         </div>
       </div>
+      {!isThere && (loaded || error) && <Output text={answer} isError={false} />}
       {error && (
         <p className="wd-chat-bad">
           {error}{' '}

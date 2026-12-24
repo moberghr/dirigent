@@ -1,7 +1,8 @@
 import type { ChatQueryAnswers } from '../../../../../core/chat/chat-live.js';
-import { useChatPage } from '../../../hooks/use-chat-page.js';
+import { formatTokens } from '../../../../../core/usage/usage.js';
+import { useChatPage, useChatPart } from '../../../hooks/use-chat-page.js';
 import { asWritten } from '../../../state/chat.js';
-import { tokensInWords } from '../../../state/chat-status.js';
+import { modelInWords } from '../../../state/chat-panels.js';
 import { timeAgo } from '../../../utils/time.js';
 import { NoAnswer, Panel, useAnswer } from './Panel.js';
 import { PlanLimits, useLimitsNow } from './PlanLimits.js';
@@ -29,6 +30,7 @@ export function UsagePanel() {
 
 function Since({ used: { models, costUsd, ms } }: { used: Usage }) {
   const { name } = useChatPage();
+  const about = useChatPart((chat) => chat.about);
   const dollars = (n: number | undefined) => (n === undefined ? '' : `$${n.toFixed(2)}`);
   return (
     <>
@@ -50,9 +52,9 @@ function Since({ used: { models, costUsd, ms } }: { used: Usage }) {
           <tbody>
             {models.map((m) => (
               <tr key={m.name}>
-                <th scope="row">{asWritten(m.name)}</th>
-                <td>{tokensInWords(m.input)}</td>
-                <td>{tokensInWords(m.output)}</td>
+                <th scope="row">{asWritten(modelInWords(m.name, about?.models ?? []))}</th>
+                <td>{formatTokens(m.input)}</td>
+                <td>{formatTokens(m.output)}</td>
                 <td>{dollars(m.costUsd)}</td>
               </tr>
             ))}

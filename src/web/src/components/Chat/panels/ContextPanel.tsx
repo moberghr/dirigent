@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react';
+import { formatTokens } from '../../../../../core/usage/usage.js';
 import { useChatActs, useChatPage, useChatPart } from '../../../hooks/use-chat-page.js';
 import { asWritten } from '../../../state/chat.js';
-import { FILLING, partsInWords, percent, tokensInWords } from '../../../state/chat-status.js';
+import { FILLING, partsInWords, percent } from '../../../state/chat-status.js';
 import { Button } from '../../../ui/index.js';
 import { useContextNow } from '../ChatContext.js';
 import { NoAnswer, Panel, useAnswer } from './Panel.js';
@@ -44,7 +45,7 @@ export function ContextPanel() {
     <Panel>
       {context && (
         <Fill
-          name={`${tokensInWords(context.used)} of ${tokensInWords(context.window)} tokens`}
+          name={`${formatTokens(context.used)} of ${formatTokens(context.window)} tokens`}
           words={`${percent(full)} full`}
           used={full}
           level={full >= FILLING ? 'warn' : 'ok'}
@@ -53,7 +54,7 @@ export function ContextPanel() {
       <div className="wd-chat-compact">
         <p className="wd-chat-quiet">
           Compacting makes room: {name} goes on with a summary of what was said so far. You still see all of it here.
-          {answer?.compactAt ? ` It does that by itself at ${tokensInWords(answer.compactAt)} tokens.` : ''}
+          {answer?.compactAt ? ` It does that by itself at ${formatTokens(answer.compactAt)} tokens.` : ''}
         </p>
         <Button size="sm" disabled={!!closed || compacting} title={closed ?? undefined} onClick={compact}>
           {compacting ? 'Compacting…' : working ? 'Compact after this turn' : 'Compact now'}

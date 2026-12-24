@@ -1,8 +1,11 @@
-import type { ChatTask, ChatWorkflowAgent } from '../../../core/chat/chat-live.js';
+import type { RunsIn } from '../../../core/api-types.js';
+import type { ChatState, ChatTask, ChatWorkflowAgent } from '../../../core/chat/chat-live.js';
 import { stripAnsi } from '../../../core/chat/chat-view.js';
+import { formatTokens } from '../../../core/usage/usage.js';
 import type { AgentOf } from '../api/chat-api.js';
 import { asWritten } from './chat.js';
-import { lasted, tokensInWords } from './chat-status.js';
+import type { CallState } from './chat-items.js';
+import { lasted } from './chat-status.js';
 
 /**
  * PURE — what an agent in Chat runs beside its own words: a row each in the strip over the box, and what a tool call's card says
@@ -10,20 +13,17 @@ import { lasted, tokensInWords } from './chat-status.js';
  */
 
 /** Its words on one line, with nothing in them that isn't seen. */
-export const inPlain = (words: string): string =>
-  asWritten(stripAnsi(words))
-    .replace(/[\s\u0000-\u001f\u007f]+/g, ' ')
-    .trim();
+export const inPlain = (words: string): string => asWritten(stripAnsi(words).replace(/[\s\u0000-\u001f\u007f]+/g, ' ')).trim();
 
 export const runningOf = (tasks: readonly ChatTask[]): ChatTask[] => tasks.filter((t) => t.is === 'running');
 
-/** What one is called: a subagent by its type. */
-export const taskName = ({ agentType, name }: ChatTask): string => inPlain(agentType ?? name);
+/** What one is called: what it does. Of two subagents of a type, that tells which is which. */
+export const taskName = ({ name }: ChatTask): string => inPlain(name);
 
-/** What it is about, beside its name: what it does now, else what a subagent was started for. */
-export const taskAbout = ({ agentType, name, now }: ChatTask): string => inPlain(now || (agentType ? name : ''));
+/** What stands beside its name: what it does now, else of which type a subagent is. */
+export const taskAbout = ({ agentType, now }: ChatTask): string => inPlain(now || agentType || '');
 
-/** "2 running: npm run dev · Explore". */
+/** "2 running: npm run dev · Look for the callers". */
 export const tasksInWords = (running: readonly ChatTask[]): string => `${running.length} running: ${running.map(taskName).join(' · ')}`;
 
 /** What the strip has a row for: what runs, and `kept`, the one you look into, also once it ended. In the order they started. */
@@ -49,7 +49,7 @@ interface Counted {
 function counted({ ms, tokens, toolUses }: Counted): string {
   return [
     ms === undefined ? '' : lasted(ms),
-    tokens ? `${tokensInWords(tokens)} tokens` : '',
+    tokens ? `${formatTokens(tokens)} tokens` : '',
     toolUses ? `${toolUses} tool ${toolUses === 1 ? 'use' : 'uses'}` : '',
   ]
     .filter(Boolean)
@@ -66,6 +66,21 @@ export function taskCounts(task: ChatTask, now: number): string {
 
 export const taskOfCall = (tasks: readonly ChatTask[] | undefined, toolId: string): ChatTask | null =>
   tasks?.filter((t) => t.toolId === toolId).at(-1) ?? null;
+
+/**
+ * How a call stands that went on beside the turn, while its conversation doesn't say how it ended: as its agent says. An agent
+ * that doesn't know it isn't the one that ran it any more: it was cut off, and nothing will say so there.
+ */
+export function stateBeside(
+  { state, runs, heard }: { state: ChatState | null; runs: RunsIn | null; heard: boolean },
+  toolId: string,
+): CallState {
+  const task = taskOfCall(state?.tasks, toolId);
+  if (task) return task.is === 'running' ? 'background' : task.is;
+  // One that doesn't say which call started it may be it.
+  const known = state ? !state.tasks.some((t) => t.is === 'running' && !t.toolId) : heard && runs !== 'terminal';
+  return known ? 'stopped' : 'background';
+}
 
 /** How what a call started stands ("in the background", "done"), and for how long. While the turn waits for it only that: the card's own words say it runs. */
 export function callInWords(task: ChatTask, now: number): { is: string; counts: string } {
@@ -108,7 +123,8 @@ export function agentAbout(tasks: readonly ChatTask[] | undefined, of: AgentOf, 
     const task = taskOfCall(tasks, of.tool);
     if (!task) return null;
     const counts = counted({ ms: taskMs(task, now), tokens: task.tokens, toolUses: task.toolUses });
-    return { name: taskName(task), is: task.is, now: inPlain(task.now ?? ''), counts };
+    // Under the line of its call, which says what it does.
+    return { name: inPlain(task.agentType ?? task.name), is: task.is, now: inPlain(task.now ?? ''), counts };
   }
   const agent = tasks?.flatMap((t) => t.workflow?.agents ?? []).find((a) => a.id === of.agent);
   return agent ? { name: inPlain(agent.label), is: agent.is, now: '', counts: counted(agent) } : null;
@@ -129,7 +145,7 @@ export function phasesOf({ phases, agents }: Workflow): WorkflowPhase[] {
     .filter((p) => p.title || p.agents.length);
 }
 
-export const isOver = ({ is }: Pick<ChatWorkflowAgent, 'is'>): boolean => is === 'done' || is === 'failed';
+const isOver = ({ is }: Pick<ChatWorkflowAgent, 'is'>): boolean => is === 'done' || is === 'failed';
 
 /** "3 of 6 done". */
 export const doneOf = (agents: readonly ChatWorkflowAgent[]): string =>

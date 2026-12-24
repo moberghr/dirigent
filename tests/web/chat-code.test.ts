@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { codeBlocksIn, colouredCode, colouredLately, colouredLines, languageNamed, pathIn } from '../../src/web/src/state/chat-code.js';
+import { blockName } from '../../src/web/src/state/chat.js';
 
 /** Code in a conversation (state/chat-code.ts). */
 
@@ -37,6 +38,11 @@ describe('the language of a block', () => {
 
   it('a text that names none isn’t read again for it', () => {
     expect(codeBlocksIn('Just words, `code` and\n\n```\nno language\n```')).toEqual([]);
+  });
+
+  it('is one short word; whatever else stands there isn’t', () => {
+    expect(['ts', 'c++', 'sh title="x"', '', undefined].map((said) => blockName(said))).toEqual(['ts', 'c++', 'sh', '', '']);
+    for (const none of ['{.sh}', 'then:git/push', 'x'.repeat(25)]) expect(blockName(none)).toBe('');
   });
 
   it('what isn’t a name is none', () => {

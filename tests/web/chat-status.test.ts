@@ -26,7 +26,6 @@ import {
   limitsNow,
   modeName,
   partsInWords,
-  tokensInWords,
 } from '../../src/web/src/state/chat-status.js';
 import { chatWith, FakeChat, inPage, pageWith, session, stateWith, type TestPage } from './chat-parts.js';
 
@@ -72,7 +71,7 @@ describe('in words', () => {
     expect([effortAbout('medium'), effortAbout('ultra')]).toEqual(['Thinks where it helps', undefined]);
   });
 
-  it('a time and tokens are short, and right where they go over', () => {
+  it('a time is short, and right where it goes over', () => {
     expect([-5, 0, 45_400, 59_600, 72_000, 3_599_000, 3_780_000].map(lasted)).toEqual([
       '0s',
       '0s',
@@ -81,9 +80,6 @@ describe('in words', () => {
       '1m 12s',
       '59m 59s',
       '1h 3m',
-    ]);
-    expect([0, 950, 1000, 2_140, 48_300, 200_000, 1_000_000, 1_240_000].map(tokensInWords)).toEqual([
-      ...['0', '950', '1k', '2.1k', '48k', '200k', '1M', '1.2M'],
     ]);
   });
 
@@ -104,6 +100,7 @@ describe('in words', () => {
     const turn = { work: 'working', turnSince: ago(65_000) } as const;
     expect(doing(turn)).toBe('Working · 1m 5s');
     expect(doing({ ...turn, thinkingTokens: 2_140 })).toBe('Thinking · 2.1k tokens · 1m 5s');
+    expect(doing({ ...turn, thinkingTokens: 999_600 })).toBe('Thinking · 1M tokens · 1m 5s');
     expect(doing({ ...turn, thinkingTokens: 5, doing: { is: 'compacting' } })).toBe('Compacting the conversation · 1m 5s');
     expect(doing({ work: 'working', doing: { is: 'compacting' } })).toBe('Compacting the conversation…');
     const retrying = { is: 'retrying', attempt: 2, of: 10, until: ago(-8_000), why: 'Claude’s API is busy' } as const;

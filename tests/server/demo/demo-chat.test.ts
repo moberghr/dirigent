@@ -254,7 +254,10 @@ describe('demo Chat: a message', () => {
 
   it('refuses one with "refuse", which reaches nobody, and says that word to whoever asks', async () => {
     const before = await page(CHAT);
-    expect(await say('Please refuse this')).toEqual({ status: 409, error: 'the demo refuses a message with the word “refuse”' });
+    expect(await say('Ask me for a permission, and refuse')).toEqual({
+      status: 409,
+      error: 'the demo refuses a message with the word “refuse”',
+    });
     expect(await page(CHAT)).toEqual(before);
     await say('What can I do here?');
     finishTurn();
@@ -710,6 +713,17 @@ describe('demo Chat: Terminal or Chat', () => {
     const p = await page(CHAT);
     expect(p.live?.state.work).toBe('idle');
     expect(recordsOf(p)).toContainEqual({ kind: 'you', text: 'Typed in the terminal' });
+  });
+
+  it('asks first while something runs in the background though its turn is over, and stops that when told to', async () => {
+    await say('Run it in the background');
+    for (let i = 0; i < 6; i++) advance(1000);
+    expect((await page(CHAT)).live?.state.work).toBe('idle');
+    const [task] = (await stateOf()).tasks;
+    expect(task.is).toBe('running');
+    expect(await post(CHAT, 'runs-in', { in: 'terminal' })).toMatchObject({ status: 409, working: true });
+    expect(await post(CHAT, 'runs-in', { in: 'terminal', force: true })).toMatchObject({ status: 200, how: 'restarted' });
+    expect(recordsOf(await page(CHAT)).at(-1)).toMatchObject({ kind: 'notice', ended: { toolId: task.toolId, is: 'stopped' } });
   });
 
   it('asks first while its agent works, and cuts the turn when told to', async () => {

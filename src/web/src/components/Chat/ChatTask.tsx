@@ -169,17 +169,22 @@ export function TaskLine({
   const follows = useRef(true);
   useEffect(() => {
     const el = more.current;
-    if (!open || !el) return;
+    const own = line.current;
+    if (!open || !el || !own) return;
     follows.current = true;
-    el.scrollIntoView?.({ block: 'nearest' });
+    // With its own line: of what is higher than the strip the browser shows the top, and its name and Stop are on that line.
+    own.scrollIntoView?.({ block: 'nearest' });
     const strip = el.closest('.wd-card-body');
     if (!strip || typeof ResizeObserver === 'undefined') return;
     let was = el.getBoundingClientRect().height;
-    // It is read after it opened, and goes on: in a strip that scrolls its end stays in view, if it was.
+    // It is read after it opened, and goes on: in a strip that scrolls its end stays in view, if it was, as long as its own line
+    // does too (unless you scrolled that away).
     const grows = new ResizeObserver(() => {
       const { top, height } = el.getBoundingClientRect();
-      const end = strip.getBoundingClientRect().bottom;
-      if (follows.current && top + was <= end + 1) strip.scrollTop += Math.max(0, top + height - end);
+      const { top: start, bottom: end } = strip.getBoundingClientRect();
+      const room = own.getBoundingClientRect().top - start;
+      if (follows.current && top + was <= end + 1)
+        strip.scrollTop += Math.max(0, Math.min(top + height - end, room < -1 ? Infinity : room));
       was = height;
     });
     grows.observe(el);

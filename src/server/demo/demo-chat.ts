@@ -868,12 +868,12 @@ export function mountDemoChat(app: Hono, scenario: DemoScenario, picture: (id: s
     }),
   );
 
-  /** Cuts a turn that runs only when told to. */
+  /** Cuts a turn that runs, and what goes on in the background, only when told to: as run-in.ts says it. */
   const refuseWhileBusy = (c: Context, s: Session, force: unknown, what: string) =>
-    isBusy(s) && force !== true
+    (isBusy(s) || agentOf(s.id).tasks.some((t) => t.is === 'running')) && force !== true
       ? c.json(
           {
-            error: `its agent is working or waits for your answer: ${what} now cuts that turn off (the conversation stays)`,
+            error: `its agent is working, waits for your answer, or has something running in the background: ${what} now cuts that turn off and stops what it runs (the conversation stays)`,
             working: true,
           } satisfies RunsInRefusedWire,
           409,

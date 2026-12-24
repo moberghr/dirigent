@@ -72,12 +72,20 @@ export interface RunIn {
   conversation: (id: string, to: string, opts?: { force?: boolean }) => Promise<ConversationResult>;
   /** It is being switched right now: its agent is stopped and started by that. */
   switching: (id: string) => boolean;
+  /**
+   * Once the switch that runs now is over, for a message that came meanwhile; at once where none runs. Null: it can go on (also
+   * where nothing was touched, only asked whether to). Else why not, in words: it failed, or takes longer than `OVER_WITHIN_MS`.
+   */
+  over: (id: string) => Promise<string | null>;
 }
+
+/** As long as a message waits for an agent that is between two processes (chat-send.ts). The slowest switch measured took 7 s. */
+const OVER_WITHIN_MS = 25_000;
 
 /** One switch at a time per session: asked for the same form again meanwhile, that one's result. */
 export function createRunIn(deps: RunInDeps): RunIn {
-  const going = new Map<string, { to: string; name: string; result: Promise<unknown> }>();
-  const once = <T>(id: string, to: string, name: string, run: () => Promise<T | Refused>): Promise<T | Refused> => {
+  const going = new Map<string, { to: string; name: string; result: Promise<{ ok: true } | Refused> }>();
+  const once = <T extends { ok: true }>(id: string, to: string, name: string, run: () => Promise<T | Refused>): Promise<T | Refused> => {
     const now = going.get(id);
     if (now?.to === to) return now.result as Promise<T | Refused>;
     if (now) return Promise.resolve(no(409, `it is being switched to ${now.name} right now: try again in a moment`));
@@ -93,6 +101,16 @@ export function createRunIn(deps: RunInDeps): RunIn {
     conversation: (id: string, to: string, { force }: { force?: boolean } = {}) =>
       once(id, `conversation ${to}`, 'another conversation', () => goOnIn(id, to, force === true, deps)),
     switching: (id: string) => going.has(id),
+    over: async (id: string) => {
+      const now = going.get(id);
+      if (!now) return null;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<null>((resolve) => (timer = setTimeout(resolve, OVER_WITHIN_MS, null)));
+      const r = await Promise.race([now.result, late]);
+      clearTimeout(timer);
+      if (!r) return `it is still being switched to ${now.name}: send it again in a moment`;
+      return r.ok || r.working ? null : `it waited for the switch to ${now.name}, which failed: ${r.error}`;
+    },
   });
 }
 

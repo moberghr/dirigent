@@ -19,8 +19,8 @@ interface Found {
 
 /**
  * The files and folders for what is typed after an `@` (null: no `@`): what its agent suggests, as in a terminal; asleep, or
- * when it doesn't answer, Dirigent's own list of the session's files. One question at a time, and the next is always the
- * newest: however fast you type, nothing waits in a queue.
+ * when it doesn't answer or names none, Dirigent's own list of the session's files. One question at a time, and the next is
+ * always the newest: however fast you type, nothing waits in a queue.
  */
 export function useChatFiles(query: string | null): Pick<Found, 'files' | 'error'> {
   const { session, store } = useChatPage();
@@ -35,8 +35,9 @@ export function useChatFiles(query: string | null): Pick<Found, 'files' | 'error
       if (!ownList.current && (state?.work === 'idle' || state?.work === 'working')) {
         const late = new Promise<null>((done) => setTimeout(done, AGENT_MS, null));
         const heard = await Promise.race([ask({ ask: 'files', query: typed }), late]);
-        if (heard?.ok) return { files: heard.answer.files.slice(0, MOST_FILES).map(slashed), error: null };
-        ownList.current = true;
+        if (heard?.ok && heard.answer.files.length) return { files: heard.answer.files.slice(0, MOST_FILES).map(slashed), error: null };
+        // None can also be that it hasn't listed them yet, just started: at the next letter it may have.
+        ownList.current = !heard?.ok;
       }
       try {
         const list = await listOf(session.id);

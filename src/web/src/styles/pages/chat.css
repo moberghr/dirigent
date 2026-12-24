@@ -3,7 +3,8 @@
 
     1. One column. Every part is as wide as the text (--wd-chat-w) and starts and ends on its edges; nothing is wider.
     2. One radius for what stands in it: --radius-xl for the box, a prompt, a panel, a card. In those: --radius, --radius-sm.
-    3. Two surfaces: the page (--bg) and what is on it (--wd-chat-surface). Lines are --wd-chat-line. No third grey, no gradient.
+    3. Two surfaces: the page (--bg) and what is on it (--wd-chat-surface). Lines are --wd-chat-line. No third grey, and
+       no gradient but the shade where a prompt goes on.
     4. One accent, for what you can press next, the focus and the caret. --cue* only for what waits for you. Red only for a failure.
     5. Type does the work: text 14, what is about it 12 and muted, a name in it 600. No capitals, no fourth size.
     6. What an agent says stands on the page itself; a frame is for what you do something with. Never a frame in a frame.
@@ -24,10 +25,22 @@
   min-width: 0;
   min-height: 0;
   height: 100%;
+  /* Too low a window for all of it (zoomed in, a phone on its side): its foot is reached by scrolling, not cut off. */
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--bg);
   color: var(--fg);
   font-size: var(--text-lg);
   line-height: 1.55;
+}
+/* What has no ring of its own (a link in a text, a radio button, code that scrolls): the browser's is black on the dark themes.
+   `:where`, so that whatever has one keeps it. */
+:where(.wd-chat :focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+:where(.wd-chat :is(pre, .wd-chat-ask-scroll):focus-visible) {
+  outline-offset: -2px;
 }
 .wd-chat-head,
 .wd-chat-column,
@@ -66,16 +79,24 @@
 /* No scroll anchoring of the browser's: ChatView keeps what you read in its place itself (usePlace), and two would move it
    twice. Room for a scroll bar on both sides, so the column stands over the box you write in. */
 .wd-chat-list {
+  position: relative;
   flex: 1;
   min-width: 0;
   overflow: hidden auto;
   overflow-anchor: none;
-  overscroll-behavior: contain;
   scrollbar-gutter: stable both-edges;
 }
 .wd-chat-list:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+/* Nothing to see: the list is always high enough for the place it is at (`usePlace` puts this there), or a browser moves it. */
+.wd-chat-held {
+  position: absolute;
+  top: 0;
+  width: 1px;
+  height: 100%;
+  visibility: hidden;
 }
 .wd-chat-column {
   padding-block: var(--space-4) var(--space-6);
@@ -83,6 +104,7 @@
 }
 .wd-chat-older {
   display: block;
+  min-height: var(--control-h-sm);
   margin: 0 auto var(--space-4);
 }
 .wd-chat-empty {
@@ -115,7 +137,7 @@
   }
 }
 
-/* ── The dock: all that stands under the conversation. Short of room its prompts scroll, the box stays whole ── */
+/* ── The dock: all that stands under the conversation. Short of room what it asks gives way, the box stays whole ── */
 
 .wd-chat-dock {
   display: flex;
@@ -129,18 +151,26 @@
   flex: none;
   min-width: 0;
 }
+/* Never less than a prompt's title, a few lines of what it is about and its first answers (chat-messages.css). */
 .wd-chat-dock > .wd-chat-asks {
+  container: chat-asks / inline-size;
   display: flex;
   flex: 0 1 auto;
   flex-direction: column;
   gap: var(--space-2);
-  min-height: 120px;
+  min-height: 144px;
   max-height: 60vh;
   overflow-y: auto;
   border-radius: var(--radius-xl);
 }
 .wd-chat-dock > .wd-chat-asks[hidden] {
   display: none;
+}
+/* Narrow, its title and its answers take more than a row each. */
+@media (max-width: 480px) {
+  .wd-chat-dock > .wd-chat-asks {
+    min-height: 232px;
+  }
 }
 /* The panel that is open stands on its top edge. */
 .wd-chat-box {

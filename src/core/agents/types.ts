@@ -175,6 +175,8 @@ export type ChatEvent =
   /** The turn ended, however it did. `ms`: how long it took. */
   | { type: 'turn-end'; ms?: number }
   | { type: 'mode'; mode: string }
+  /** Its API answers: a message of its own begins, whatever is in it. */
+  | { type: 'answers' }
   /** A block of text (or thinking) starts, goes on, is done. Never a subagent's. */
   | { type: 'live'; kind: 'text' | 'thinking' }
   | { type: 'text'; text: string }

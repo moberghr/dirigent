@@ -77,7 +77,7 @@ export function ChatView({ session, shown, switching, onSwitch }: Props) {
 
   const box = useRef<HTMLDivElement>(null);
   const place = usePlace(usePart(store, (chat) => chat.items.at(-1)?.key));
-  const { box: list, toEnd, toItem } = place;
+  const { box: list, toEnd, toItem, letGo } = place;
   const toList = useCallback(() => list.current?.focus({ preventScroll: true }), [list]);
   const toBox = useCallback(() => {
     const text = box.current?.querySelector('textarea');
@@ -112,6 +112,10 @@ export function ChatView({ session, shown, switching, onSwitch }: Props) {
       // The browser's own search sees only what is drawn, and not what is folded.
       e.preventDefault();
       setFinding(true);
+      // Open already: back to its words, to write others over them.
+      const words = e.currentTarget.querySelector<HTMLInputElement>('.wd-chat-find input');
+      words?.focus();
+      words?.select();
     }
   };
 
@@ -124,6 +128,7 @@ export function ChatView({ session, shown, switching, onSwitch }: Props) {
             <ChatFind
               onClose={() => {
                 setFinding(false);
+                letGo();
                 toBox();
               }}
             />
@@ -227,6 +232,7 @@ const Conversation = memo(function Conversation({ place, toList }: { place: List
     if (hasOlder && !loadingOlder) loadOlder();
   };
   const pressedOlder = useFocusOnceGone(hasOlder, toList);
+  const pressed = usePressCounts();
   // A page that doesn't fill the window (one of long outputs, all folded) has no top to scroll to: what stands above it is
   // asked for at once. Not after one that couldn't be read: that is tried again when you say so.
   useEffect(() => {
@@ -245,7 +251,9 @@ const Conversation = memo(function Conversation({ place, toList }: { place: List
           if (place.scrolled()) older();
         }}
         onClickCapture={place.holdFor}
+        onMouseDownCapture={pressed}
       >
+        <div className="wd-chat-held" ref={place.held} />
         <div className="wd-chat-column" ref={place.content}>
           {hasOlder && (
             // Not `disabled` while they load: a browser takes the focus from such a button.
@@ -297,6 +305,30 @@ function nothingYet(work: string | undefined, runs: RunsIn | null, name: string,
   if (work === 'starting') return `${name} is starting: what it says comes here.`;
   if (settingUp && !runs) return SETTING_UP;
   return `Nothing was said here yet. Write what ${name} should do: it answers here, without a terminal.`;
+}
+
+/**
+ * A press of a button in the list counts where the mouse went down. Text that comes in meanwhile moves the button from under it,
+ * and a browser sends the click to what is there as you let go. Returned: for the list's `mousedown`.
+ */
+function usePressCounts(): (e: MouseEvent) => void {
+  const press = useRef<{ button: HTMLButtonElement; at: DOMRect } | null>(null);
+  useEffect(() => {
+    const up = (e: globalThis.MouseEvent): void => {
+      const { button, at } = press.current ?? {};
+      press.current = null;
+      if (!button || !at || button.contains(e.target as Node)) return; // over it still: the browser's own click comes
+      const isThere = e.clientX >= at.left && e.clientX <= at.right && e.clientY >= at.top && e.clientY <= at.bottom;
+      if (isThere) button.click();
+    };
+    window.addEventListener('mouseup', up);
+    return () => window.removeEventListener('mouseup', up);
+  }, []);
+  return useCallback((e: MouseEvent) => {
+    // Not the second of a double click: what is pressed then can be another one's button.
+    const button = e.button === 0 && e.detail < 2 ? (e.target as Element).closest('button') : null;
+    press.current = button && { button, at: button.getBoundingClientRect() };
+  }, []);
 }
 
 // ---- What is wrong ----
@@ -391,11 +423,12 @@ function useAsks(store: ChatStore, toBox: () => void) {
   const answering = useRef<HTMLDivElement>(null);
 
   const answer = async (ask: Ask, given: ChatAnswer): Promise<Told> => {
-    const here = !!answering.current?.contains(document.activeElement);
+    // The one you answer, not all of them: you may be writing in the next by the time the answer is there.
+    const card = answering.current?.contains(document.activeElement) ? document.activeElement?.closest('.wd-chat-ask') : null;
     setSent((all) => [...all, ask]);
     const told = await store.view().answer(given);
     setSent((all) => all.filter((a) => a.id !== ask.id));
-    if (told.ok && here && isLeftIn(answering.current)) toBox();
+    if (told.ok && card && isLeftIn(card)) toBox();
     return told;
   };
 
@@ -414,12 +447,14 @@ const NEAR_END_PX = 40;
 const NEAR_TOP_PX = 400;
 /** The room over the line of what you unfolded, once it is as far up as it goes. */
 const OVER_UNFOLDED_PX = 8;
-/** How many items are remembered as what you read. One can go (a result whose call is loaded joins it), hardly all of them. */
+/** How many items are remembered as what you read: one can go (a result whose call is loaded joins it). */
 const READING = 8;
 
 interface ListPlace {
   box: RefObject<HTMLDivElement | null>;
   content: RefObject<HTMLDivElement | null>;
+  /** Stands beside the content, as high as the window, where that is: see `usePlace`. */
+  held: RefObject<HTMLDivElement | null>;
   atEnd: boolean;
   /** Something came in since you left the end. */
   news: boolean;
@@ -427,6 +462,8 @@ interface ListPlace {
   holdFor: (e: MouseEvent) => void;
   toEnd: () => void;
   toItem: (key: string) => boolean;
+  /** What `toItem` went to needn't stay in its place any more. */
+  letGo: () => void;
   fits: () => boolean;
 }
 
@@ -436,27 +473,48 @@ interface ListPlace {
  * taken for (`content-visibility`). The browser's own scroll anchoring is switched off for it (chat.css): Safari has none,
  * and no browser does it at the very top, where older messages come in.
  *
+ * Going up leaves the end, whatever it was done with: nothing tells a screen reader's step from a browser's. So the browser must
+ * never move the list up by itself. It does when the content gets shorter, also for less than a frame (the text being written
+ * goes, then its message comes), and says so only once it is high again. `held` stands where you are, so the list never ends
+ * above that until `settle` has looked. And only you come to the end: a list that got shorter down to where you read is no reason
+ * to follow it. One whose window got higher is: a prompt you answered goes, and what you see then is the end.
+ *
  * `newest`: the last item's key. `news`: it is another one than when you left the end.
  */
 function usePlace(newest: string | undefined): ListPlace {
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const held = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
   const stays = useRef(true);
   const lastTop = useRef(0);
+  /** Where what you read has its place: further down than `lastTop` while the list is too short for that. */
+  const wanted = useRef(0);
   /** What you read while you aren't at the end: the items in view, and where each stood in the content. */
   const reading = useRef<Place[]>([]);
   /** What you unfolded, its line with it, until you scroll. */
   const unfolded = useRef<Element | null>(null);
+  /** You folded or unfolded something, so you are at the end if that leaves you there. */
+  const folded = useRef(false);
+  /** You were at the end when you did. */
+  const wasAtEnd = useRef(false);
+  /** How high the window and what is in it were when `settle` looked last. */
+  const heights = useRef({ window: 0, content: 0 });
   /** The last item there is, and the last one there was while you were at the end. */
   const last = useRef(newest);
   const seen = useRef(newest);
   useLayoutEffect(() => {
     last.current = newest;
   }, [newest]);
-  const isAtEnd = useCallback((): void => {
-    if (stays.current) seen.current = last.current;
-    setAtEnd(stays.current);
+  /** The list is where it is to be. */
+  const isHere = useCallback((el: Element): void => {
+    const seesEnd = stays.current || leftBelow(el) < 2;
+    if (seesEnd) seen.current = last.current;
+    setAtEnd(seesEnd);
+    lastTop.current = el.scrollTop;
+    // Safari lets you pull it past its end, where nothing is to be held.
+    const isPast = content.current && content.current.getBoundingClientRect().bottom < el.getBoundingClientRect().bottom - 1;
+    if (held.current && !isPast) held.current.style.top = `${el.scrollTop}px`;
   }, []);
 
   /**
@@ -469,26 +527,37 @@ function usePlace(newest: string | undefined): ListPlace {
     const gutter = `${(el.offsetWidth - el.clientWidth) / 2}px`;
     const page = el.closest<HTMLElement>('.wd-chat')?.style;
     if (page && page.getPropertyValue('--wd-chat-gutter') !== gutter) page.setProperty('--wd-chat-gutter', gutter);
+    // By itself the list is as high as its content.
+    if (held.current) held.current.style.top = '0px';
+    const was = heights.current;
+    const isWindowHigher = el.clientHeight > was.window && el.scrollHeight >= was.content;
+    heights.current = { window: el.clientHeight, content: el.scrollHeight };
     const line = unfolded.current?.isConnected ? unfolded.current.getBoundingClientRect() : null;
-    if (stays.current && !line) el.scrollTop = el.scrollHeight;
-    else {
-      const was = reading.current.filter((r) => r.item.isConnected);
+    if (stays.current && !line) {
+      el.scrollTop = el.scrollHeight;
+      wanted.current = el.scrollTop;
+    } else {
+      const read = reading.current.filter((r) => r.item.isConnected);
       reading.current = placesOf(
-        was.map((r) => r.item),
+        read.map((r) => r.item),
         content.current,
       );
-      const moved = was.length ? reading.current[0].at - was[0].at : 0;
-      if (moved) el.scrollTop += moved;
+      if (read.length) wanted.current += reading.current[0].at - read[0].at;
+      if (Math.abs(wanted.current - el.scrollTop) >= 1) el.scrollTop = wanted.current;
       if (line) {
         const { top, bottom } = el.getBoundingClientRect();
-        const up = Math.min(stays.current ? leftBelow(el) : line.bottom - bottom, line.top - top - OVER_UNFOLDED_PX);
+        const items = itemsIn(el);
+        // The last there is: the space the list has under it goes with it, or you would have left the end by looking into it.
+        const isLast = wasAtEnd.current && !!items[items.length - 1]?.contains(unfolded.current);
+        const up = Math.min(stays.current || isLast ? leftBelow(el) : line.bottom - bottom, line.top - top - OVER_UNFOLDED_PX);
         if (up > 0) el.scrollTop += up;
+        wanted.current = el.scrollTop;
       }
-      stays.current = leftBelow(el) < 2;
+      if (line || folded.current || !read.length || isWindowHigher) stays.current = leftBelow(el) < 2;
+      folded.current = false;
     }
-    lastTop.current = el.scrollTop;
-    isAtEnd();
-  }, [isAtEnd]);
+    isHere(el);
+  }, [isHere]);
 
   useLayoutEffect(() => {
     settle();
@@ -505,23 +574,28 @@ function usePlace(newest: string | undefined): ListPlace {
     const el = box.current;
     if (!el?.clientHeight) return false;
     const by = el.scrollTop - lastTop.current;
-    lastTop.current = el.scrollTop;
-    if (by) unfolded.current = null;
-    // Any way up leaves the end: text that is being written would else pull you back at each step.
-    if (leftBelow(el) < 2 || (by > 0 && leftBelow(el) < NEAR_END_PX)) stays.current = true;
-    else if (by < 0) stays.current = false;
+    if (by) {
+      unfolded.current = null;
+      wanted.current = el.scrollTop;
+    }
+    // Any way up leaves the end: text that is being written would else pull you back at each step. (Safari's way back from past
+    // it goes up too.)
+    if (by > 0 && leftBelow(el) < NEAR_END_PX) stays.current = true;
+    else if (by < 0 && leftBelow(el) >= 1) stays.current = false;
     // Not when it was `settle` that moved it: the item above what you read may be in view now, and still has to get its height.
     if (by && !stays.current) reading.current = placesOf(inView(el), content.current);
-    isAtEnd();
+    isHere(el);
     return by < 0 && el.scrollTop < NEAR_TOP_PX;
-  }, [isAtEnd]);
+  }, [isHere]);
 
   /** What you unfold is what you read from then on, also at the end, not what comes after it. */
   const holdFor = useCallback((e: MouseEvent): void => {
     const button = (e.target as Element).closest('[aria-expanded]');
     const item = button?.closest('.wd-chat-item');
     if (!item) return;
+    wasAtEnd.current = stays.current || leftBelow(e.currentTarget as Element) < 2;
     stays.current = false;
+    folded.current = true;
     reading.current = placesOf([item], content.current);
     unfolded.current = button?.matches('.wd-chat-fold[aria-expanded="false"]') ? (button.parentElement?.parentElement ?? null) : null;
   }, []);
@@ -532,30 +606,39 @@ function usePlace(newest: string | undefined): ListPlace {
     settle();
   }, [settle]);
 
-  /** One of its items to the middle, and it stays there. */
-  const toItem = useCallback((key: string): boolean => {
-    const el = box.current;
-    const item = el && [...itemsIn(el)].find((i) => (i as HTMLElement).dataset.key === key);
-    if (!el || !item) return false;
-    unfolded.current = null;
-    stays.current = false;
-    item.scrollIntoView?.({ block: 'center' });
-    lastTop.current = el.scrollTop;
-    reading.current = placesOf([item], content.current);
-    setAtEnd(leftBelow(el) < 2);
-    return true;
+  /** One of its items to the middle, and it stays there, also where that is the end. */
+  const toItem = useCallback(
+    (key: string): boolean => {
+      const el = box.current;
+      const item = el && [...itemsIn(el)].find((i) => (i as HTMLElement).dataset.key === key);
+      if (!el || !item) return false;
+      unfolded.current = null;
+      folded.current = false;
+      stays.current = false;
+      item.scrollIntoView?.({ block: 'center' });
+      wanted.current = el.scrollTop;
+      reading.current = placesOf([item], content.current);
+      isHere(el);
+      return true;
+    },
+    [isHere],
+  );
+
+  const letGo = useCallback(() => {
+    if (box.current?.clientHeight && leftBelow(box.current) < 2) stays.current = true;
   }, []);
 
   /** All of it is in view: there is nothing to scroll. */
   const fits = useCallback((): boolean => {
-    const el = box.current;
-    return !!el?.clientHeight && el.scrollHeight <= el.clientHeight;
+    if (!box.current?.clientHeight || !content.current) return false;
+    const { top, bottom } = content.current.getBoundingClientRect();
+    return bottom - top <= box.current.clientHeight;
   }, []);
 
   const news = !atEnd && seen.current !== newest;
   return useMemo(
-    () => ({ box, content, atEnd, news, scrolled, holdFor, toEnd, toItem, fits }),
-    [atEnd, news, scrolled, holdFor, toEnd, toItem, fits],
+    () => ({ box, content, held, atEnd, news, scrolled, holdFor, toEnd, toItem, letGo, fits }),
+    [atEnd, news, scrolled, holdFor, toEnd, toItem, letGo, fits],
   );
 }
 
@@ -574,7 +657,10 @@ const leftBelow = (el: Element): number => el.scrollHeight - el.clientHeight - e
 /** The conversation's own items: not those of a subagent's, which stand in one of them. */
 const itemsIn = (list: Element): ArrayLike<Element> & Iterable<Element> => list.querySelector('.wd-chat-messages')?.children ?? [];
 
-/** The first items in view. They stand one under the other, so the first is found by halves and not by measuring them all. */
+/**
+ * The first items in view, then the one above them: a long text being written can be all there is in view, and it goes when its
+ * message comes. They stand one under the other, so the first is found by halves and not by measuring them all.
+ */
 function inView(list: Element): Element[] {
   const items = itemsIn(list);
   const top = list.getBoundingClientRect().top;
@@ -585,5 +671,6 @@ function inView(list: Element): Element[] {
     if (items[mid].getBoundingClientRect().bottom > top) to = mid;
     else from = mid + 1;
   }
-  return Array.from({ length: Math.min(READING, items.length - from) }, (_, i) => items[from + i]);
+  const seen = Array.from({ length: Math.min(READING, items.length - from) }, (_, i) => items[from + i]);
+  return from ? [...seen, items[from - 1]] : seen;
 }

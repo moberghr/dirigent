@@ -83,6 +83,17 @@ export type ChatItem = { key: string; time?: string } & (
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-B]/g;
 export const stripAnsi = (text: string): string => text.replace(ANSI, '');
 
+/**
+ * What you wouldn't see in a text: characters that are drawn as nothing (all controls but a tab and a line's end: with some fonts
+ * they are), turn the text beside them around, or end a line for a program and not on the page. Not one that shapes what you do
+ * see: a joiner between the letters of a script that joins them (Persian, Hindi) or between two emoji, and the sign that says how
+ * an emoji looks.
+ */
+export const UNSEEN =
+  /[\p{Default_Ignorable_Code_Point}\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029\ufff9-\ufffb](?<!(?=[\p{L}\p{M}])[\p{scx=Arab}\p{scx=Syrc}\p{scx=Mong}\p{scx=Nkoo}\p{scx=Deva}\p{scx=Beng}\p{scx=Guru}\p{scx=Gujr}\p{scx=Orya}\p{scx=Taml}\p{scx=Telu}\p{scx=Knda}\p{scx=Mlym}\p{scx=Sinh}\p{scx=Khmr}\p{scx=Mymr}][\u200c\u200d](?=[\p{L}\p{M}]))(?<![\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]\u200d(?=\p{Extended_Pictographic}))(?<!\p{Extended_Pictographic}[\ufe0e\ufe0f])(?<!\ufe0f(?=\u20e3))|\r(?!\n)/gu;
+
+const isLater = (a: string | undefined, b: string | undefined): boolean => Date.parse(a ?? '') > Date.parse(b ?? '');
+
 /** The messages at hand (every page loaded, in the file's order) as items to draw. */
 export function chatItems(messages: readonly ChatMessage[]): ChatItem[] {
   const items: ChatItem[] = [];
@@ -99,6 +110,13 @@ export function chatItems(messages: readonly ChatMessage[]): ChatItem[] {
       if (r.kind === 'notice' && r.ended) {
         const started = calls.get(r.ended.toolId);
         if (started) started.ended = r.ended.is;
+      }
+      if (r.kind === 'command') {
+        // Its line can be written after what it did, as `/compact`'s is: by its time it stands before that.
+        let to = items.length;
+        while (to > 0 && items[to - 1].kind === 'notice' && isLater(items[to - 1].time, m.time)) to--;
+        items.splice(to, 0, { ...r, ...place });
+        return;
       }
       const call = r.kind === 'tool-result' ? calls.get(r.toolId) : undefined;
       if (r.kind === 'tool-result' && call) {

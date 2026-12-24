@@ -51,7 +51,8 @@ function fieldOf(key: string, schema: unknown, required: boolean): Field | null 
   if (!isObj(schema)) return null;
   const { type } = schema;
   const field = (is: ChatFormField['is'], more: Partial<ChatFormField>, limits: string, fits: Field['fits']): Field => {
-    const about = [stripAnsi(str(schema.description)).trim(), limits].filter(Boolean).join(' ');
+    // Each on its own line: a description often ends without a full stop.
+    const about = [stripAnsi(str(schema.description)).trim(), limits].filter(Boolean).join('\n');
     const shown = {
       key,
       label: words(schema.title) || words(key),

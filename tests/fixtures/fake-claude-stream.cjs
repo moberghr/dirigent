@@ -43,7 +43,7 @@
  * one's id, and each is said to be started and completed; a / command is a turn of its own. A turn that is cut ends with
  * `cancelled` for its messages. A denied call ends the turn when the answer says `interrupt`.
  * An interrupt before the turn of a message has started is answered like any other, and stops nothing. What runs in the
- * background ends with an interrupt, unless `initialize` said `perTaskStopAffordance` (as the SDK's types have it).
+ * background ends with an interrupt, unless `initialize` said `perTaskStopAffordance`.
  * The end of its input ends it: at once when idle, in the middle of a turn only 5.1 s later.
  *
  * Requests it answers: initialize, interrupt, set_permission_mode, set_model (the model "no-answer": never answered;
@@ -115,9 +115,14 @@ const COMMANDS = [
     aliases: ['reset', 'new'],
     builtin: true,
   },
-  { name: 'compact', description: 'Free up context by summarizing the conversation so far', argumentHint: '<optional instructions>' },
-  { name: 'context', description: 'Show what fills the context', argumentHint: '' },
-  { name: 'doctor', description: 'Check the installation', argumentHint: '' },
+  {
+    name: 'compact',
+    description: 'Free up context by summarizing the conversation so far',
+    argumentHint: '<optional instructions>',
+    builtin: true,
+  },
+  { name: 'context', description: 'Show what fills the context', argumentHint: '', builtin: true },
+  { name: 'doctor', description: 'Check the installation', argumentHint: '', builtin: true },
 ];
 const TERMINAL_COMMANDS = ['doctor', 'color'];
 

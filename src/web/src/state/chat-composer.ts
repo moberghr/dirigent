@@ -65,10 +65,12 @@ const MENUS = ['permissions', 'login', 'resume', 'theme'];
 const commandIn = (text: string): string | undefined => /^\/(\p{L}[\p{L}\p{N}_:.-]*)(?:\s|$)/u.exec(text)?.[1];
 
 /**
- * The name of a `/` command that isn't among those that work without a terminal; null: not a command, known, or nothing is
- * known yet: then only one that is a menu is named. One that opens a panel here never comes to this (chat-panels.ts, `panelOf`).
+ * The name of a `/` command that isn't among those that work without a terminal, or `!` for a shell command, which never does;
+ * null: not a command, known, or nothing is known yet: then only one that is a menu is named. One that opens a panel here never
+ * comes to this (chat-panels.ts, `panelOf`).
  */
 export function needsTerminal(text: string, about: ChatAbout | null): string | null {
+  if (/^!\s*\S/.test(text)) return '!';
   const name = commandIn(text);
   if (!name) return null;
   const typed = name.toLowerCase();
@@ -176,6 +178,9 @@ export function hasLetters(text: string, letters: string): boolean {
 
 // ---- Your last messages ----
 
+/** A message in your words: without what is said to its agent of a dictated one. */
+export const withoutMark = (text: string): string => (text.startsWith(DICTATED_MARKER) ? text.slice(DICTATED_MARKER.length) : text);
+
 /**
  * What you wrote here, oldest first, to be written again: each once if you said it several times in a row. Not a `!` command,
  * which only a terminal has.
@@ -183,7 +188,7 @@ export function hasLetters(text: string, letters: string): boolean {
 export function yourWords(items: readonly ChatItem[], pending: readonly { text: string }[]): string[] {
   const texts = items.flatMap((i) => (i.kind === 'you' || (i.kind === 'command' && !i.text.startsWith('!')) ? [i.text] : []));
   return [...texts, ...pending.map((m) => m.text)]
-    .map((t) => (t.startsWith(DICTATED_MARKER) ? t.slice(DICTATED_MARKER.length) : t))
+    .map(withoutMark)
     .filter((t) => t.trim())
     .filter((t, i, all) => t !== all[i - 1]);
 }

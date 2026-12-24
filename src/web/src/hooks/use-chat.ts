@@ -65,6 +65,7 @@ import {
   type SentMessage,
   type SentPicture,
 } from '../state/chat.js';
+import { fromSpoken } from './use-chat-dictation.js';
 
 export type { Heard, Told } from '../api/chat-api.js';
 
@@ -625,7 +626,8 @@ class SessionChat {
     const gone =
       pictures.length < message.pictures.length ? 'Its pictures are gone since the page was loaded again: paste them again.' : null;
     this.put(withoutSent(withoutTakenBack(this.known, message.id), message.id), previewsOf([message]));
-    changeDraft(this.id, (box) => together({ text: message.text, pictures }, box), gone);
+    const text = fromSpoken(this.id, message.text);
+    changeDraft(this.id, (box) => together({ text, pictures }, box), gone);
   }
 
   private remove = async (id: string): Promise<Told> => {

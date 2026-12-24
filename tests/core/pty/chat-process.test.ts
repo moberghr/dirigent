@@ -198,6 +198,8 @@ const requestOf = (line: Record<string, unknown>) => (line.request as { subtype?
 const OWN_QUESTIONS = ['get_settings', 'get_context_usage'];
 /** The lines it was sent, but for those questions. */
 const sent = () => logged().flatMap((l) => (l.in && !OWN_QUESTIONS.includes(requestOf(l.in)) ? [l.in] : []));
+/** How often it was asked one of them. */
+const asked = (what: (typeof OWN_QUESTIONS)[number]) => logged().filter((l) => l.in && requestOf(l.in) === what).length;
 const conversation = (id: string | null) =>
   lines(path.join(os.homedir(), '.claude', 'projects', encodeProjectDir(cwd), `${id}.jsonl`)) as Array<Record<string, unknown>>;
 
@@ -793,6 +795,17 @@ describe('model and mode', () => {
     expect(c.state).toMatchObject({ work: 'idle', model: 'claude-small-1', mode: 'plan' });
   });
 
+  it('another model has its own effort and window: both asked again, also when a turn names it', async () => {
+    const c = await ready();
+    await vi.waitFor(() => expect(OWN_QUESTIONS.map(asked)).toEqual([1, 1]));
+    await c.process.chat.set({ model: 'small' });
+    await vi.waitFor(() => expect(OWN_QUESTIONS.map(asked)).toEqual([2, 2]));
+    await c.process.chat.set({ mode: 'plan' });
+    // As after a `/model` you sent as a message. How full its context is, is asked as that turn ends.
+    c.process['readLine'](JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-large-1' }));
+    await vi.waitFor(() => expect(OWN_QUESTIONS.map(asked)).toEqual([3, 2]));
+  });
+
   it('a mode that skips permission checks is never asked for', async () => {
     const c = await ready();
     expect(await c.process.chat.set({ mode: 'bypassPermissions' })).toMatchObject({ ok: false, error: expect.stringContaining('mode') });
@@ -845,6 +858,10 @@ describe('how hard it thinks', () => {
     const from = c.frames.length;
     await c.until('how much', () => c.state.thinkingTokens === 100);
     expect(new Set(c.frames.slice(from).map((f) => f.type === 'state' && f.state.thinkingTokens))).toEqual(new Set([100]));
+    // A count that comes once it has stopped thinking is of nothing that goes on.
+    c.process['on']({ type: 'live-end' });
+    c.process['on']({ type: 'thinking', tokens: 150 });
+    expect(c.process['state'].thinkingTokens).toBeNull();
   });
 });
 
@@ -963,8 +980,11 @@ describe('what else its state says', () => {
     await c.say('hello');
     await c.until('two', () => c.state.context!.used === 2000);
     const from = c.frames.length;
+    const before = asked('get_context_usage');
     await c.say('compact');
     await c.until('compacted', () => c.state.context!.used === 0);
+    // Once it compacted, not only as its turn ends: that one can go on for long.
+    await vi.waitFor(() => expect(asked('get_context_usage')).toBe(before + 2));
     const doing = c.frames.slice(from).flatMap((f) => (f.type === 'state' ? [f.state.doing?.is ?? null] : []));
     expect(doing.filter((d, i) => d !== doing[i - 1])).toEqual([null, 'compacting', null]);
   });
@@ -976,6 +996,36 @@ describe('what else its state says', () => {
     const doing = c.frames.slice(from).flatMap((f) => (f.type === 'state' && f.state.doing ? [f.state.doing] : []));
     expect(doing[0]).toMatchObject({ is: 'retrying', attempt: 1, of: 10, why: "Claude's API is busy" });
     expect(doing[0].is === 'retrying' && Math.abs(Date.now() - Date.parse(doing[0].until))).toBeLessThan(10_000);
+    expect(c.state.doing).toBeNull();
+  });
+
+  it('…which is as soon as it answers, whatever with: a long call says nothing else while it is written', async () => {
+    const c = await ready();
+    c.process.chat.send({ text: 'slow' });
+    await c.writing();
+    const says = (line: object) => c.process['readLine'](JSON.stringify({ parent_tool_use_id: null, ...line }));
+    const refused = { type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 50, error: 'overloaded' };
+    const begins = { type: 'stream_event', event: { type: 'message_start', message: { content: [] } } };
+    // The second as where it isn't written piece by piece.
+    for (const answer of [begins, { type: 'assistant', message: { content: [] } }]) {
+      says(refused);
+      expect(c.state).toMatchObject({ work: 'working', doing: { is: 'retrying' } });
+      says({ ...begins, parent_tool_use_id: 'toolu_9' }); // a subagent's
+      expect(c.state.doing).not.toBeNull();
+      says(answer);
+      expect(c.state).toMatchObject({ work: 'working', doing: null });
+    }
+    says({ type: 'system', subtype: 'status', status: 'compacting' });
+    says(begins);
+    expect(c.state.doing).toEqual({ is: 'compacting' });
+  });
+
+  it('nothing of what it was doing is left once its turn is stopped', async () => {
+    const c = await ready();
+    c.process.chat.send({ text: 'compact' });
+    await c.until('compacting', () => c.state.doing?.is === 'compacting');
+    c.process.chat.interrupt();
+    await c.idle();
     expect(c.state.doing).toBeNull();
   });
 
@@ -1056,6 +1106,28 @@ describe('what a page asks it', () => {
     });
     await c.writing();
     expect(await c.process.chat.act({ do: 'rewind', messageId: id })).toMatchObject({ ok: false });
+  });
+
+  it('…nor beside a subagent that runs on after Stop, which would write the same files again; a command there is not in its way', async () => {
+    const c = await ready();
+    const id = randomUUID();
+    c.process.chat.send({ text: 'subagent', id });
+    await c.until('its last step', () => c.state.tasks[0]?.now === 'Reading 3.ts');
+    const [{ id: taskId, toolId }] = c.state.tasks;
+    await c.process.chat.act({ do: 'background', toolId: toolId! });
+    c.process.chat.interrupt();
+    await c.done(id);
+    expect(c.state).toMatchObject({ work: 'idle', tasks: [{ background: true, is: 'running' }] });
+    expect(await c.process.chat.act({ do: 'rewind', messageId: id })).toEqual({
+      ok: false,
+      error: '“Look around” still runs in the background: stop it first, then put the files back',
+    });
+    expect(sent().some((l) => requestOf(l) === 'rewind_files')).toBe(false);
+
+    await c.process.chat.act({ do: 'stop-task', taskId });
+    await c.say('task');
+    expect(c.state.tasks.filter((t) => t.is === 'running')).toMatchObject([{ kind: 'shell' }]);
+    expect(await c.process.chat.act({ do: 'rewind', messageId: id })).toMatchObject({ ok: true });
   });
 });
 

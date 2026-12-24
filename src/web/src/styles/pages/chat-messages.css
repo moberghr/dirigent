@@ -6,16 +6,23 @@
   flex-direction: column;
   gap: var(--space-1);
   container-type: inline-size;
+  /* The message you point at lies over the next one, never over what lies on the conversation (To the newest). */
+  isolation: isolate;
 }
 /* One out of view isn't laid out or painted: a conversation of thousands scrolls like a short one. It clips what sticks out
-   of it, so the room for a focus ring is inside, and its text still starts where the column does. Once drawn, its height is
-   remembered. */
+   of it, so the room for a focus ring is inside, and its text still starts where the column does; and it goes on into the gap
+   under it, where a message has its tools. Once drawn, its height is remembered. */
 .wd-chat-item {
+  position: relative;
   min-width: 0;
-  margin: 0 calc(-1 * var(--space-1));
-  padding: var(--space-1);
+  margin: 0 calc(-1 * var(--space-1)) calc(-1 * var(--space-3));
+  padding: var(--space-1) var(--space-1) var(--space-4);
   content-visibility: auto;
   contain-intrinsic-size: auto 48px;
+}
+/* A subagent's, in a box of its own: under the last there is nothing to reach into, only the box's end. */
+.wd-chat-subagent-steps .wd-chat-item:last-child {
+  margin-bottom: 0;
 }
 /* The newest are always laid out. A message that takes the live text's place would else be 48px high for a moment: the browser
    moves the list up to fit, and once it is as high as the text was, nothing has changed its size, so nobody is told. */
@@ -47,7 +54,7 @@
   box-sizing: border-box;
   width: fit-content;
   max-width: min(100%, 68ch);
-  margin: var(--space-4) 0 0 auto;
+  margin: var(--space-4) 0 var(--space-2) auto;
   padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-xl);
   background: color-mix(in srgb, var(--fg) 8%, var(--bg));
@@ -91,29 +98,40 @@
 .wd-chat-pending .wd-chat-you {
   color: var(--muted);
 }
-/* As high as the tools that stand there once it is in the conversation. */
-.wd-chat-sending {
-  margin: calc(-1 * var(--space-1)) 0;
-  line-height: var(--control-h-sm);
-}
-
-/* What can be done with a message, and when it was said: under it, in a place it always keeps. Seen when you point at the message
-   or come to it with the keyboard. */
+/* What can be done with a message, and when it was said: in the gap under it, where it takes no room, or the lines of the
+   conversation would stand unevenly. Seen when you point at the message or come to it with the keyboard. */
 .wd-chat-tools {
   display: flex;
   align-items: center;
   gap: var(--space-1);
   height: var(--control-h-sm);
-  /* Its signs start where the text does. */
-  margin: 0 calc(-1 * var(--space-1)) calc(-1 * var(--space-1));
-  opacity: 0;
+  /* Its signs start and end where the text does. */
+  margin: 0 calc(-1 * var(--space-1));
 }
-.wd-chat-said-yours .wd-chat-tools {
+.wd-chat-said-yours > .wd-chat-tools {
   justify-content: flex-end;
 }
-.wd-chat-said:hover .wd-chat-tools,
-.wd-chat-tools:focus-within {
-  opacity: 1;
+/* In the place of the tools that are there once it is in the conversation. */
+.wd-chat-sending {
+  margin-top: calc(-1 * var(--space-1));
+  line-height: var(--control-h-sm);
+}
+@media (hover: hover) {
+  .wd-chat-tools,
+  .wd-chat-sending {
+    position: absolute;
+    right: var(--space-1);
+    bottom: 0;
+  }
+  .wd-chat-tools {
+    opacity: 0;
+  }
+  .wd-chat-item:is(:hover, :focus-within) {
+    z-index: 1;
+  }
+  .wd-chat-item:is(:hover, :focus-within) > .wd-chat-said > .wd-chat-tools {
+    opacity: 1;
+  }
 }
 .wd-chat-when {
   flex: none;
@@ -357,9 +375,9 @@
 .wd-chat-text {
   position: relative;
 }
-/* Room before it, as the tools under it leave after it. */
+/* As far from the lines around it as they are from each other. */
 .wd-chat-said > .wd-chat-text {
-  padding-top: 6px;
+  padding-block: var(--space-1);
 }
 .wd-chat-text :is(p, ul, ol, dl, blockquote, table, pre, details) {
   margin: 0 0 var(--space-3);
@@ -483,8 +501,7 @@
   opacity: 1;
 }
 @media (hover: none) {
-  .wd-chat-copy,
-  .wd-chat-tools {
+  .wd-chat-copy {
     opacity: 1;
   }
 }
@@ -506,10 +523,14 @@
   background: var(--accent);
   vertical-align: -2px;
 }
-/* The one being written, as high as once it is a message, with the tools that stand under it then. */
+/* The one being written, as high as once it is a message: where nothing can point, with the tools that stand under it then. */
 .wd-chat-item.wd-chat-text {
-  padding-top: calc(var(--space-1) + 6px);
-  padding-bottom: var(--control-h-sm);
+  padding-block: calc(2 * var(--space-1)) calc(var(--space-1) + var(--space-4));
+}
+@media (hover: none) {
+  .wd-chat-item.wd-chat-text {
+    padding-bottom: calc(var(--space-1) + var(--space-4) + var(--control-h-sm));
+  }
 }
 .wd-chat-live-thinking {
   line-height: var(--control-h-sm);
@@ -545,43 +566,104 @@
 
 /* ── What it asks you (ChatAsk.tsx): the one place here in the cue's colour, with the calls that wait ── */
 
+/* One is as high as the place they have, at most: what it is about gives way and scrolls, its title and its answers stay in view.
+   Where not even those fit, the whole of it scrolls. */
 .wd-chat-ask {
   --wd-chat-ask: color-mix(in srgb, var(--cue) 6%, var(--bg));
+  box-sizing: border-box;
+  display: flex;
   flex: none;
+  flex-direction: column;
+  max-height: 100%;
   padding: var(--space-3) var(--space-4);
+  overflow-y: auto;
   border: 1px solid color-mix(in srgb, var(--cue) 55%, var(--bg));
   border-radius: var(--radius-xl);
   background: var(--wd-chat-ask);
   overflow-wrap: anywhere;
 }
+/* The one after it shows its edge. */
+.wd-chat-ask:not(:last-child) {
+  max-height: calc(100% - var(--space-6));
+}
+.wd-chat-ask > form:not(.wd-chat-ask-instead) {
+  display: contents;
+}
 .wd-chat-ask-title {
   position: relative;
-  margin: 0 0 var(--space-2);
+  margin: 0;
   font-weight: 600;
 }
-/* Higher than there is room for: a shade at the edge where there is more. What covers it scrolls with the text. A pixel in: the
-   edge can fall within one, and a line of the shade would show beside its cover. */
+.wd-chat-ask-why {
+  display: block;
+  font-weight: 400;
+}
+/* The `height` is the least it gives way to, or its content where that is less: as `min-height` it would leave a gap under one line. */
 .wd-chat-ask-body {
-  --shade: color-mix(in srgb, var(--fg) 10%, transparent);
+  display: flex;
+  flex: 0 1 content;
+  flex-direction: column;
+  height: 76px;
+  max-height: 36vh;
+  margin: 0 calc(-1 * var(--space-1));
+}
+/* Narrow, the answers are more than one row: the next one shows its edge, or "Deny" would be out of sight with nothing to say so. */
+@container chat-asks (max-width: 480px) {
+  .wd-chat-ask-body {
+    height: 60px;
+  }
+}
+.wd-chat-ask-scroll {
+  isolation: isolate;
+  min-height: 0;
+  overflow-y: auto;
+}
+.wd-chat-ask-text {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  max-height: 36vh;
-  overflow-y: auto;
-  background:
-    linear-gradient(var(--wd-chat-ask) 50%, transparent) 0 -2px / 100% 32px no-repeat local,
-    linear-gradient(transparent, var(--wd-chat-ask) 50%) 0 calc(100% + 2px) / 100% 32px no-repeat local,
-    linear-gradient(var(--shade), transparent) 0 1px / 100% 12px no-repeat scroll,
-    linear-gradient(transparent, var(--shade)) 0 calc(100% - 1px) / 100% 12px no-repeat scroll;
+  gap: var(--space-3);
+  /* Room for a focus ring: what scrolls clips. */
+  padding: 0 var(--space-1);
 }
-.wd-chat-ask-body > * {
-  flex: none;
+/* A shade lies over the text at the edge where there is more of it, whatever it is made of. Before and after the text stands a strip
+   of the card's own colour, over the shade: come to that end, you see that it is one. */
+.wd-chat-ask-scroll::before,
+.wd-chat-ask-scroll::after {
+  position: sticky;
+  z-index: 1;
+  display: block;
+  height: var(--space-2);
+  content: '';
+  pointer-events: none;
 }
-.wd-chat-ask .wd-chat-pre {
-  background: var(--bg);
+.wd-chat-ask-scroll::before {
+  top: 0;
+  margin-bottom: calc(-1 * var(--space-2));
+  background: linear-gradient(color-mix(in srgb, var(--fg) 24%, transparent), transparent);
 }
-.wd-chat-ask-body .wd-chat-pre {
+.wd-chat-ask-scroll::after {
+  bottom: 0;
+  margin-top: calc(-1 * var(--space-2));
+  background: linear-gradient(transparent, color-mix(in srgb, var(--fg) 24%, transparent));
+}
+.wd-chat-ask-text::before,
+.wd-chat-ask-text::after {
+  position: relative;
+  z-index: 2;
+  height: var(--space-2);
+  margin: 0 calc(-1 * var(--space-1));
+  background: var(--wd-chat-ask);
+  content: '';
+}
+.wd-chat-ask-text::before {
+  margin-bottom: calc(-1 * var(--space-3));
+}
+.wd-chat-ask-text::after {
+  margin-top: calc(-1 * var(--space-3));
+}
+.wd-chat-ask-text .wd-chat-pre {
   max-height: none;
+  background: var(--bg);
 }
 .wd-chat-ask-message {
   margin: 0;
@@ -591,13 +673,10 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-  margin: var(--space-3) 0 0;
+  margin-top: var(--space-1);
 }
 /* What an answer does, under the answers. */
 .wd-chat-ask > .wd-chat-quiet {
-  margin-top: var(--space-1);
-}
-:is(.wd-chat-ask-actions, .wd-chat-ask-instead) + .wd-chat-quiet {
   margin-top: var(--space-2);
 }
 .wd-chat-ask-instead {
@@ -612,7 +691,7 @@
 }
 .wd-chat-question {
   min-width: 0;
-  margin: 0 0 var(--space-3);
+  margin: 0;
   padding: 0;
   border: 0;
 }
@@ -628,6 +707,7 @@
 }
 .wd-chat-option-about {
   display: block;
+  white-space: pre-line;
 }
 .wd-chat-words {
   width: 100%;

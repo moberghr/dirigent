@@ -3,6 +3,7 @@ import { marked } from 'marked';
 import { findPathRefs } from '../../../core/worktree/terminal-path-refs.js';
 import { highlightBlock } from '../utils/highlight.js';
 import { languageForPath } from '../utils/language.js';
+import { blockName } from './chat.js';
 
 /** PURE — code in a conversation: its language, its colours, and the file names among the words. */
 
@@ -77,7 +78,7 @@ export function colouredCode(text: string, lang: string | null): string | null {
 /** A block of code of a Markdown text. */
 export interface CodeBlock {
   text: string;
-  /** As it was written behind the fence; '': nothing was. */
+  /** Its `blockName`. */
   lang: string;
 }
 
@@ -87,8 +88,7 @@ export function codeBlocksIn(source: string): CodeBlock[] {
   if (!/(`{3}|~{3})[ \t]*[\w.#+-]/.test(source)) return [];
   const blocks: CodeBlock[] = [];
   void marked.walkTokens(marked.lexer(source, { gfm: true }), (t) => {
-    if (t.type === 'code')
-      blocks.push({ text: t.text as string, lang: /^[\w.#+-]{1,24}(?=\s|$)/.exec((t.lang as string | undefined) ?? '')?.[0] ?? '' });
+    if (t.type === 'code') blocks.push({ text: t.text as string, lang: blockName(t.lang as string | undefined) });
   });
   return blocks;
 }

@@ -338,10 +338,13 @@ export function mountChatRoutes(
     const id = c.req.param('id');
     // Read now, not when its turn comes: its page may be gone by then, and it is sent all the same.
     const body = bodyOf(c);
+    // Its agent is being stopped and started by a switch: it would reach the one before, or start one beside it. So it waits for
+    // the switch that runs as it comes. One begun since then goes elsewhere than what you wrote it for.
+    const switched = runIn.over(id);
     const r = await inOrder(id, async (): Promise<ChatSendResult> => {
-      // Its agent is being stopped and started by that: what the host would refuse it for is not for you to act on.
-      if (runIn.switching(id)) return { ok: false, status: 409, error: 'it is being switched right now: send it again in a moment' };
-      return sendChatMessage(id, await body, deps);
+      const message = await body;
+      const why = (await switched) ?? (runIn.switching(id) ? 'it is being switched right now: send it again in a moment' : null);
+      return why === null ? sendChatMessage(id, message, deps) : { ok: false, status: 409, error: why };
     });
     return r.ok ? c.json({ how: r.how } satisfies ChatSentWire) : c.json({ error: r.error }, r.status);
   });

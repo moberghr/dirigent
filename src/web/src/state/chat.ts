@@ -1,6 +1,6 @@
 import type { RunsIn } from '../../../core/api-types.js';
 import type { ChatAbout, ChatAsk, ChatSentMessage, ChatSentState, ChatState } from '../../../core/chat/chat-live.js';
-import { stripAnsi, type ChatMessage, type ChatPage, type ChatRecord } from '../../../core/chat/chat-view.js';
+import { stripAnsi, UNSEEN, type ChatMessage, type ChatPage, type ChatRecord } from '../../../core/chat/chat-view.js';
 import type { ChatPageWire } from '../../../core/chat/chat-wire.js';
 
 /**
@@ -88,15 +88,16 @@ export const together = (message: ChatDraft, box: ChatDraft): ChatDraft => ({
 
 // ---- What an agent wrote, before you allow it ----
 
-/** Characters that turn the direction of the text after them, and are not seen themselves. */
-const TURNS_TEXT = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-
 /**
- * The text with those characters shown instead of obeyed: `<U+2067>`. A browser would else draw a command in another order
- * than the one it runs in, and you would allow what you didn't see. (CSS can't do it: such a character starts its own direction.)
+ * The text with what is `UNSEEN` in it written out: `<U+2067>`. You would else allow what you didn't see: a browser draws a command
+ * in another order than the one it runs in, and some characters not at all. (CSS can't do it: one that turns the text starts
+ * its own direction.)
  */
 export const asWritten = (text: string): string =>
-  text.replace(TURNS_TEXT, (c) => `<U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}>`);
+  text.replace(UNSEEN, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`);
+
+/** What the head of a block of code says of what was `written` behind its fence: the first word, where it is a short one; else ''. */
+export const blockName = (written: string | undefined): string => /^[\w.#+-]{1,24}(?=\s|$)/.exec(written ?? '')?.[0] ?? '';
 
 // ---- What you sent ----
 

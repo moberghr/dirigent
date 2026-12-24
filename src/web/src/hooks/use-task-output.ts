@@ -14,7 +14,7 @@ export interface TaskOutput {
 }
 
 /** How often a command that runs is asked for: nobody tells the page when it prints. */
-export const OUTPUT_EVERY_MS = 2000;
+const OUTPUT_EVERY_MS = 2000;
 
 const selectingIn = (box: Element | null): boolean => {
   const selected = document.getSelection();

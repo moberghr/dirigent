@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chatItems, stripAnsi, type ChatMessage, type ChatRecord } from '../../../src/core/chat/chat-view.js';
+import { chatItems, stripAnsi, UNSEEN, type ChatMessage, type ChatRecord } from '../../../src/core/chat/chat-view.js';
 
 /** A conversation in Dirigent's terms: records an adapter read, as items to draw, whatever the agent. */
 
@@ -76,6 +76,21 @@ describe('chatItems', () => {
     expect((failed as { result: object }).result).not.toHaveProperty('denied');
   });
 
+  it('your command stands before what it did, also where its line was written after that', () => {
+    const at = (s: number) => `2026-12-24T09:15:0${s}.000Z`;
+    const compacted: ChatRecord = { kind: 'notice', text: 'Conversation compacted' };
+    const command: ChatRecord = { kind: 'command', text: '/compact' };
+    const said = (...lines: Array<[time: string | undefined, record: ChatRecord]>) =>
+      chatItems(lines.map(([time, r], i) => ({ at: i, ...(time && { time }), records: [r] }))).map((i) => (i as { text: string }).text);
+    const mango: ChatRecord = { kind: 'text', text: 'mango' };
+    expect(said([at(1), mango], [at(7), compacted], [at(2), command])).toEqual(['mango', '/compact', 'Conversation compacted']);
+    // Only what the program said by itself, and only where both say when.
+    expect(said([at(7), mango], [at(2), command])).toEqual(['mango', '/compact']);
+    expect(said([at(1), compacted], [at(2), command])).toEqual(['Conversation compacted', '/compact']);
+    expect(said([undefined, compacted], [at(2), command])).toEqual(['Conversation compacted', '/compact']);
+    expect(said([at(7), compacted], [undefined, command])).toEqual(['Conversation compacted', '/compact']);
+  });
+
   it('keeps a result whose call is on a page not loaded, and pairs it once that page is there', () => {
     const newest = page(1000, [result('t1', 'done', true)], [{ kind: 'text', text: 'That failed.' }]);
     const alone = chatItems(newest);
@@ -112,6 +127,38 @@ describe('chatItems', () => {
     const copy = structuredClone(messages);
     chatItems(messages);
     expect(messages).toEqual(copy);
+  });
+});
+
+describe('UNSEEN', () => {
+  const unseen = (text: string) => [...text.matchAll(UNSEEN)].map((m) => m[0].codePointAt(0)!.toString(16));
+
+  it('is every character that is drawn as nothing, turns the text around, or ends a line only for a program', () => {
+    for (const c of [
+      ...['\u00ad', '\u034f', '\u061c', '\u115f', '\u17b4', '\u180e', '\u200b', '\u200e', '\u202e', '\u2060', '\u2067', '\u3164'],
+      ...['\ufeff', '\uffa0', '\u{e0001}', '\u{e0041}', '\u{e007f}', '\u{e0100}', '\u2028', '\u2029', '\u0085', '\r'],
+      // Controls: whether one is drawn as a box or as nothing depends on the font.
+      ...['\u0000', '\u0007', '\u0008', '\u000b', '\u000c', '\u001b', '\u001d', '\u007f'],
+    ])
+      expect(unseen(`a${c}b`), c.codePointAt(0)!.toString(16)).toEqual([c.codePointAt(0)!.toString(16)]);
+    // Where they shape nothing, the ones that join or say what an emoji looks like are nothing too.
+    expect(unseen('a\u200db \u0444\u200d\u0439 \u200c x\ufe0f 8\ufe0f')).toEqual(['200d', '200d', '200c', 'fe0f', 'fe0f']);
+    expect(unseen('\u0645\u200d\u200d\u0645')).toEqual(['200d', '200d']);
+    // Letters no script joins, and emoji held apart.
+    expect(unseen('か\u200dな 가\u200c나 א\u200dב \u{1f600}\u200c\u{1f600}')).toEqual(['200d', '200c', '200d', '200c']);
+  });
+
+  it('is nothing of a text you can read: accents, other letters, emoji, a line’s end', () => {
+    for (const text of [
+      'a\tb\r\nc\n',
+      'e\u0301 š ありがとう שלום',
+      // Persian and Hindi join their letters with them.
+      '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645',
+      '\u0915\u094d\u200d\u0937',
+      // A woman at a computer, a heart on fire, a key, a sign.
+      '\u{1f469}\u{1f3fd}\u200d\u{1f4bb} \u2764\ufe0f\u200d\u{1f525} 1\ufe0f\u20e3 \u2714\ufe0f \u{1f1ed}\u{1f1f7}',
+    ])
+      expect(unseen(text), JSON.stringify(text)).toEqual([]);
   });
 });
 

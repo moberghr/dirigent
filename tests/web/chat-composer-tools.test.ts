@@ -21,6 +21,7 @@ vi.mock('../../src/web/src/state/appearance.js', async (original) => ({
 
 import { ChatComposer } from '../../src/web/src/components/Chat/ChatComposer.js';
 import { SILENCE_MS } from '../../src/web/src/components/Terminal/DictationBox.js';
+import { forgetSpoken } from '../../src/web/src/hooks/use-chat-dictation.js';
 import { changeDraft, draftOf, EMPTY_DRAFT, keepDraft } from '../../src/web/src/state/chat.js';
 import { DICTATED_MARKER } from '../../src/web/src/state/dictation.js';
 import { chatWith, FakeChat, inPage, pageWith, stateWith, type TestPage } from './chat-parts.js';
@@ -44,7 +45,10 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
-  for (const id of ['s1', 's2']) keepDraft(id, EMPTY_DRAFT);
+  for (const id of ['s1', 's2']) {
+    keepDraft(id, EMPTY_DRAFT);
+    forgetSpoken(id);
+  }
   localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -166,6 +170,19 @@ describe('`@` files', () => {
     expect(ask).toHaveBeenCalledTimes(2);
   });
 
+  it('so they do when it names none: just started, it has no list of its own yet; for the next letter it is asked again', async () => {
+    h.codeFiles.mockResolvedValue(wire(['src/a.ts']));
+    const ask = vi.fn(async () => ({ ok: true as const, answer: { files: [] as string[] } }));
+    await show({ ask: ask as unknown as Chat['ask'] });
+    await type('@');
+    await wait();
+    expect(options()).toEqual(['src/']);
+    ask.mockResolvedValue({ ok: true, answer: { files: ['src/a.ts', 'src/again.ts'] } });
+    await type('@a');
+    await wait();
+    expect(options()).toEqual(['src/a.ts', 'src/again.ts']);
+  });
+
   it('one question at a time and then the newest, however fast you type; the last answer stands in meanwhile', async () => {
     const answers: Array<(files: string[]) => void> = [];
     const ask = vi.fn((_q: ChatQuery) => new Promise((done) => answers.push((files) => done({ ok: true, answer: { files } }))));
@@ -265,6 +282,36 @@ describe('your last messages', () => {
     expect(box().value).toBe('second\nline');
   });
 
+  it('↑ goes on over a command and a file’s name; changed, or typed by hand, they are suggested for as ever', async () => {
+    const files = async () => ({ ok: true, answer: { files: ['src/a.ts'] } });
+    const yours = ['first', 'see @src/a.ts', '/compact'].map((text, i) => ({ key: `${i}`, kind: 'you', text })) as Chat['items'];
+    const { chat } = await show({ items: yours, ask: files as unknown as Chat['ask'] });
+    const listed = () => $$('[role="option"]').length;
+    const seen: unknown[] = [];
+    for (let i = 0; i < 3; i++) {
+      await press('ArrowUp');
+      await wait();
+      seen.push([box().value, listed()]);
+    }
+    expect(seen).toEqual([
+      ['/compact', 0],
+      ['see @src/a.ts', 0],
+      ['first', 0],
+    ]);
+    for (let i = 0; i < 2; i++) await press('ArrowDown');
+    await type('/compac');
+    expect(listed()).toBe(1);
+    await type('/compact');
+    expect(listed()).toBe(1);
+    // The same words by hand, once those that were brought back are sent.
+    await type('');
+    await press('ArrowUp');
+    await press('Enter');
+    expect(chat().send).toHaveBeenCalledExactlyOnceWith({ text: '/compact', pictures: [] });
+    await type('/compact');
+    expect(listed()).toBe(1);
+  });
+
   it('at the oldest one that is loaded the ones before are loaded', async () => {
     const { chat, store } = await show({ items, hasOlder: true });
     for (let i = 0; i < 3; i++) await press('ArrowUp');
@@ -282,6 +329,13 @@ describe('your last messages', () => {
     expect(chat().edit).toHaveBeenCalledExactlyOnceWith('m1');
     expect(box().value).toBe(''); // `edit` writes it, with its pictures
     vi.mocked(chat().edit).mockResolvedValue({ ok: false, error: 'it has it' });
+    await press('ArrowUp');
+    expect(box().value).toBe('and then this');
+  });
+
+  it('that copy is in your words too: the mark of a dictated one is for its agent', async () => {
+    const pending = [{ id: 'm1', text: `${DICTATED_MARKER}and then this`, at: 1, pictures: [], as: 'waits' }] as Chat['pending'];
+    await show({ pending, edit: vi.fn(async () => ({ ok: false as const, error: 'it has it' })) });
     await press('ArrowUp');
     expect(box().value).toBe('and then this');
   });
@@ -401,6 +455,56 @@ describe('dictation', () => {
     expect(box().value).toBe('came back\n\none');
   });
 
+  it('put back, what you said goes after what is in the box by then: a message that came back for it is not lost', async () => {
+    await show();
+    await type('Written.');
+    await dictate();
+    await hear('no wait cancel');
+    await act(async () => changeDraft('s1', (d) => ({ ...d, text: `a long message I wrote\n\n${d.text}` })));
+    await click(buttonNamed('Put it back'));
+    expect(box().value).toBe('a long message I wrote\n\nWritten. no wait');
+  });
+
+  it('put back into the box as it was, it is as it was, with the line it ended in', async () => {
+    await show();
+    await dictate();
+    await hear('one new line');
+    await hear('cancel');
+    expect(box().value).toBe('');
+    await click(buttonNamed('Put it back'));
+    expect(box().value).toBe('one\n');
+  });
+
+  it('cancelled, what you write by hand isn’t sent as dictated; put back it is, and what you said before stays so', async () => {
+    const { chat } = await show();
+    const goesAs = async (text: string) => {
+      await press('Enter');
+      expect(chat().send).toHaveBeenLastCalledWith({ text, pictures: [] });
+    };
+    await dictate();
+    await hear('no wait cancel');
+    await type('typed by hand');
+    await goesAs('typed by hand');
+
+    await type('Written.');
+    await dictate();
+    await hear('one cancel');
+    await type('Written. And more.');
+    await goesAs('Written. And more.');
+
+    await dictate();
+    await hear('no wait cancel');
+    await click(buttonNamed('Put it back'));
+    await goesAs(`${DICTATED_MARKER}no wait`);
+
+    await dictate();
+    await hear('said before');
+    await press('Escape');
+    await dictate();
+    await hear('no wait cancel');
+    await goesAs(`${DICTATED_MARKER}said before`);
+  });
+
   it('typing turns it off, and so does another tab, a minute of silence and a session you leave; no word is lost', async () => {
     vi.useFakeTimers();
     const { draw } = await show();
@@ -475,6 +579,19 @@ describe('Shift+Tab', () => {
     store.say({ state: stateWith({ mode: 'plan' }) });
     await next();
     expect(chat().set).toHaveBeenLastCalledWith({ mode: 'default' });
+  });
+
+  it('is the one after the mode it is in, also when that came back another way than by this key', async () => {
+    const { chat, store } = await show({ state: stateWith({ mode: 'default' }) });
+    await next();
+    for (const mode of ['acceptEdits', 'default']) store.say({ state: stateWith({ mode }) });
+    await next();
+    expect(vi.mocked(chat().set).mock.calls).toEqual([[{ mode: 'acceptEdits' }], [{ mode: 'acceptEdits' }]]);
+    // Its agent ended before it said so, and runs again in the mode it had.
+    store.say({ state: null });
+    store.say({ state: stateWith({ mode: 'default' }) });
+    await next();
+    expect(chat().set).toHaveBeenLastCalledWith({ mode: 'acceptEdits' });
   });
 
   it('refused, it says why, and the next one is from the mode it is in', async () => {

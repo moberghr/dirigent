@@ -78,6 +78,14 @@ describe('a call in words', () => {
     expect(said('AskUserQuestion', { questions: [{ question: 'Which one?' }] })).toBe('Asked you Which one?');
   });
 
+  it('tools that are looked for by their names, or by words', () => {
+    expect(said('ToolSearch', { query: 'select:mcp__tiny__ask_form, WebFetch', max_results: 5 })).toBe(
+      'Looked for tools ask_form, WebFetch',
+    );
+    expect(said('ToolSearch', { query: '+slack send' })).toBe('Looked for tools slack send');
+    expect(said('ToolSearch', {})).toBe('Looked for tools');
+  });
+
   it('what it does while it runs; what it was to do while it waits, or when it never did', () => {
     const command = { command: 'npm test' };
     expect(said('Bash', command, 'running')).toBe('Running npm test');
@@ -275,6 +283,29 @@ describe('the items with these words', () => {
     expect(itemsWith(items, 'work/api', ['/work/api'])).toEqual([]);
     expect(itemsWith(items, '  ')).toEqual([]);
     expect(itemsWith(items, 'nowhere')).toEqual([]);
+  });
+
+  it('a call’s line as it reads: what was done with it too, by how that went', () => {
+    const items = itemsOf(
+      { kind: 'tool', id: 'e', name: 'Edit', input: { file_path: '/work/api/src/a.ts' } },
+      { kind: 'tool-result', toolId: 'e', text: '', isError: false },
+      { kind: 'tool', id: 'f', name: 'Edit', input: { file_path: '/work/api/src/b.ts' } },
+      { kind: 'tool-result', toolId: 'f', text: '', isError: true },
+      { kind: 'tool', id: 'g', name: 'Grep', input: { pattern: 'deliver(', path: '/work/api/src' } },
+      { kind: 'tool-result', toolId: 'g', text: '', isError: false },
+      { kind: 'tool', id: 'd', name: 'Bash', input: { command: 'npm run dev' } },
+      { kind: 'tool-result', toolId: 'd', text: '', isError: false, background: true },
+      { kind: 'tool', id: 'l', name: 'Bash', input: { command: 'npm test' } },
+    );
+    const [edited, failed, searched, dev, last] = items.map((i) => i.key);
+    const found = (words: string) => itemsWith(items, words, ['/work/api']);
+    expect(found('Edited src/')).toEqual([edited]);
+    expect(found('edit src/b.ts')).toEqual([failed]);
+    expect(found('Searched for deliver( in src')).toEqual([searched]);
+    // The conversation doesn't say whether these still run: either way.
+    expect([found('Running npm'), found('Ran npm run'), found('Run npm test')]).toEqual([[dev, last], [dev], [last]]);
+    // The tool's own name, which its line says when you point at it.
+    expect(found('Bash')).toEqual([dev, last]);
   });
 
   it('as you read it, without the signs that only shape it', () => {

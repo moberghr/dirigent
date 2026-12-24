@@ -318,11 +318,34 @@ describe('what it says at its start', () => {
           commands: [
             { name: 'compact', description: 'Free up context', argumentHint: '<instructions>' },
             { name: 'clear', description: 'Start anew', aliases: ['reset', 'new'] },
-            { name: 'plain' },
+            { name: 'plain', yours: true },
           ],
         },
       },
     ]);
+  });
+
+  const commandsOf = (...commands: object[]) => {
+    const [e] = read(started({ commands }));
+    return e.type === 'ready' ? e.about.commands : [];
+  };
+
+  it('which commands aren’t its own: only where the others are marked as its own, and none of that name is', () => {
+    const own = { name: 'model', builtin: true };
+    expect(commandsOf(own, { name: 'theme' }, { name: 'model' })).toEqual([
+      { name: 'model' },
+      { name: 'theme', yours: true },
+      { name: 'model' },
+    ]);
+    // One that marks none (an older one): not known, so nothing is said to be yours.
+    expect(commandsOf({ name: 'model' }, { name: 'theme' })).toEqual([{ name: 'model' }, { name: 'theme' }]);
+    expect(commandsOf({ name: 'model', builtin: 'yes' }, { name: 'theme' })).toEqual([{ name: 'model' }, { name: 'theme' }]);
+  });
+
+  it('nothing of its own inner commands, nor of those it took out', () => {
+    const removed = { name: 'agents', description: '(removed) Ask Claude to manage them instead', builtin: true };
+    const kept = { name: 'tidy', description: 'Says what was (removed)', builtin: true };
+    expect(commandsOf({ name: '__inner', description: 'Not for you', builtin: true }, removed, kept).map((c) => c.name)).toEqual(['tidy']);
   });
 
   it('never the account, its organization, a folder or anything else it says there', () => {
@@ -537,6 +560,7 @@ describe('what it writes', () => {
       stream({ type: 'message_stop' }),
     ];
     expect(lines.flatMap((l) => read(l))).toEqual([
+      { type: 'answers' },
       { type: 'live', kind: 'thinking' },
       { type: 'live-end' },
       { type: 'live', kind: 'text' },
@@ -560,7 +584,8 @@ describe('what it writes', () => {
   it('nothing of a subagent’s', () => {
     expect(read({ type: 'assistant', message: { content: [] }, parent_tool_use_id: 'toolu_9' })).toEqual([]);
     expect(read({ type: 'user', message: { content: [] }, parent_tool_use_id: 'toolu_9' })).toEqual([]);
-    for (const event of [block('text'), delta({ type: 'text_delta', text: 'hi' }), { type: 'content_block_stop', index: 0 }]) {
+    const start = { type: 'message_start', message: { content: [] } };
+    for (const event of [start, block('text'), delta({ type: 'text_delta', text: 'hi' }), { type: 'content_block_stop', index: 0 }]) {
       expect(read(stream(event, 'toolu_9')), event.type).toEqual([]);
     }
   });
@@ -575,6 +600,17 @@ describe('what it asks', () => {
       request: { tool: 'Write', detail: '/w/api/a.txt' },
       input: writeInput,
     });
+  });
+
+  it('why it asks, where it says so: plain text on one line', () => {
+    const why = (decision_reason: unknown) => askIn(asks({ tool_name: 'Write', input: writeInput, decision_reason })).ask.why;
+    expect(why('Claude wants to edit .git/hooks/x, which is a sensitive file.')).toBe(
+      'Claude wants to edit .git/hooks/x, which is a sensitive file.',
+    );
+    expect(why('\x1b[33mIt is outside\x1b[0m\n  the \u202efolders')).toBe('It is outside the folders');
+    expect(why('x'.repeat(2000))).toHaveLength(300);
+    for (const none of [undefined, null, 7, '', ' \n'])
+      expect(askIn(asks({ tool_name: 'Write', input: writeInput, decision_reason: none })).ask).not.toHaveProperty('why');
   });
 
   it('worded as the Inbox words the same call, so an answer from there finds it', () => {
@@ -686,6 +722,20 @@ describe('"don’t ask again", from what Claude suggests', () => {
       'allow all edits for this session; count /srv/shared, /srv/other among its folders for this session',
     );
     expect(passedOn(editsAllowed, folders)).toEqual([editsAllowed, folders]);
+  });
+
+  it('never where Claude says that it must not be offered, though it suggests something (recorded: a path its safety check flags)', () => {
+    const folder = { type: 'addDirectories', directories: ['/srv/odd'], destination: 'session' };
+    const flagged = (suppress_always_allow_rule: unknown) =>
+      askIn(asks({ tool_name: 'Write', input: writeInput, permission_suggestions: [editsAllowed, folder], suppress_always_allow_rule }));
+    const held = flagged(true);
+    expect(held.ask).not.toHaveProperty('always');
+    expect(protocol.answer(held, { askId: 'ask-1', answer: 'always' })).toBeNull();
+    expect(answered(protocol.answer(held, { askId: 'ask-1', answer: 'allow' }), 'ask-1')).toEqual({
+      behavior: 'allow',
+      updatedInput: writeInput,
+    });
+    expect(flagged(false).ask.always).toContain('allow all edits for this session');
   });
 
   it('nor one it can not put in words', () => {

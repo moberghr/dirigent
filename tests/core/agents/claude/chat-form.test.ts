@@ -53,7 +53,7 @@ describe('a form', () => {
       message: 'Where to?',
       fields: [
         { key: 'nights', label: 'nights', is: 'number', about: 'A whole number, from 1 to 30.', required: true, first: 2 },
-        { key: 'city', label: 'City', is: 'text', about: 'Any will do. From 2 to 20 characters.', required: true },
+        { key: 'city', label: 'City', is: 'text', about: 'Any will do.\nFrom 2 to 20 characters.', required: true },
         { key: 'budget', label: 'budget', is: 'number' },
         { key: 'breakfast', label: 'breakfast', is: 'yes-no', first: true },
         {
@@ -118,7 +118,10 @@ describe('a form', () => {
       null,
     ]) {
       const [e] = form({ ok: { type: 'string' }, x });
-      expect(e, JSON.stringify(x)).toMatchObject({ type: 'unknown', answer: { response: { subtype: 'error', request_id: 'form-1' } } });
+      // Not a decline: that would say that you said no.
+      const error = "Dirigent can't show this form or link, so nobody can answer it";
+      const response = { subtype: 'error', request_id: 'form-1', error };
+      expect(e, JSON.stringify(x)).toEqual({ type: 'unknown', answer: { type: 'control_response', response } });
     }
   });
 });

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DICTATION_LANG, SILENCE_MS } from '../components/Terminal/DictationBox.js';
 import { dictationMarkerOn } from '../state/appearance.js';
-import { applyPhrase, DICTATED_MARKER, interimTail, isDictationShortcut, osDictationHint } from '../state/dictation.js';
+import { withoutMark } from '../state/chat-composer.js';
+import { appendPhrase, applyPhrase, DICTATED_MARKER, interimTail, isDictationShortcut, osDictationHint } from '../state/dictation.js';
 import { DESTINATIONS, firstNotice, webSpeechEngine, type DictationEngine } from '../state/dictation-engine.js';
 import { modalOpen } from '../state/modal-open.js';
 import { platformOf } from '../state/terminal-links.js';
@@ -36,8 +37,9 @@ export interface ChatDictation {
 
 /** One time the mic is on. */
 interface Listening {
-  /** The text without what was said: what "cancel" leaves. */
+  /** The text without what was said: what "cancel" leaves. `marked`: some of that was said too, before. */
   before: string;
+  marked: boolean;
   /** As the last phrase left it. */
   wrote: string;
   hearing: string;
@@ -86,7 +88,7 @@ export function useChatDictation(given: Box): ChatDictation {
     const { tell, now } = box.current;
     if (!speech.available()) return tell({ text: cantHere("This browser can't turn speech into text.") });
     tell(null);
-    const mine: Listening = { before: now(), wrote: now(), hearing: '', heard: false };
+    const mine: Listening = { before: now(), marked: spoken.has(sessionId), wrote: now(), hearing: '', heard: false };
     live.current = mine;
     setMic('starting');
     const to = await speech.destination(DICTATION_LANG).catch(() => DESTINATIONS.apple);
@@ -123,7 +125,7 @@ export function useChatDictation(given: Box): ChatDictation {
         setMic('listening');
         const text = box.current.now();
         // Something else wrote in it, a message that came back for one: that isn't what was said.
-        if (text !== mine.wrote) mine.before = text;
+        if (text !== mine.wrote) Object.assign(mine, { before: text, marked: spoken.has(sessionId) });
         const { text: next, command } = applyPhrase(text, phrase);
         if (next.trim() !== text.trim()) spoken.add(sessionId);
         mine.wrote = next;
@@ -141,11 +143,17 @@ export function useChatDictation(given: Box): ChatDictation {
     });
   };
   /** What was said since the mic went on is out, and can be had back: the word may only have ended a sentence. */
-  const cancel = ({ before, wrote }: Listening): void => {
+  const cancel = ({ before, marked, wrote }: Listening): void => {
     off();
-    const { write, tell } = box.current;
+    const { now, write, tell } = box.current;
     write(before);
-    if (wrote !== before) tell({ text: 'What you said was taken out.', back: () => write(wrote) });
+    if (!marked) forgetSpoken(sessionId);
+    const back = (): void => {
+      spoken.add(sessionId);
+      // A message can have come back into the box since: it stays.
+      write(now() === before ? wrote : appendPhrase(now(), wrote.slice(before.length)));
+    };
+    if (wrote !== before) tell({ text: 'What you said was taken out.', back });
   };
   const toggle = (): void => {
     if (live.current) settle();
@@ -180,13 +188,20 @@ export function useChatDictation(given: Box): ChatDictation {
 
 /** The sessions whose text has something in it that was said. */
 const spoken = new Set<string>();
-/** Its box is empty: what comes next is another text. */
+/** Nothing in its box was said: it is empty, or what you said was taken out. */
 export const forgetSpoken = (sessionId: string): void => void spoken.delete(sessionId);
 
 /** The text as it is sent: said to be dictated, if some of it was (the setting `dictation.marker`). A command stays one. */
 export function asSpoken(sessionId: string, text: string): string {
   const marked = spoken.delete(sessionId) && dictationMarkerOn() && !!text.trim() && !/^\//.test(text) && !text.startsWith(DICTATED_MARKER);
   return marked ? DICTATED_MARKER + text : text;
+}
+
+/** A message that comes back into the box, in your words: a dictated one is marked again as it is sent. */
+export function fromSpoken(sessionId: string, text: string): string {
+  const words = withoutMark(text);
+  if (words !== text) spoken.add(sessionId);
+  return words;
 }
 
 /** Why it can't be done here, and what the system has for it. */

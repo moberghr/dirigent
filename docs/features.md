@@ -2,7 +2,7 @@
 
 What Dirigent does, and what each thing does for you. The [README](../README.md) is the short version; [reference.md](reference.md) has the keyboard, the commands and the settings.
 
-**On this page:** [Knowing who needs you](#knowing-who-needs-you) · [All sessions in one place](#all-sessions-in-one-place) · [A terminal for every agent](#a-terminal-for-every-agent) · [Reviewing what the agent did](#reviewing-what-the-agent-did) · [AI reviews](#ai-reviews) · [Plan before building](#plan-before-building) · [Reading the code](#reading-the-code) · [Pull requests](#pull-requests) · [Starting work](#starting-work) · [Sessions that work together](#sessions-that-work-together) · [Keeping branches healthy](#keeping-branches-healthy) · [Finishing and cleaning up](#finishing-and-cleaning-up) · [Usage and accounts](#usage-and-accounts) · [Time](#time) · [The app itself](#the-app-itself)
+**On this page:** [Knowing who needs you](#knowing-who-needs-you) · [All sessions in one place](#all-sessions-in-one-place) · [A terminal for every agent](#a-terminal-for-every-agent) · [Or a Chat](#or-a-chat) · [Reviewing what the agent did](#reviewing-what-the-agent-did) · [AI reviews](#ai-reviews) · [Plan before building](#plan-before-building) · [Reading the code](#reading-the-code) · [Pull requests](#pull-requests) · [Starting work](#starting-work) · [Sessions that work together](#sessions-that-work-together) · [Keeping branches healthy](#keeping-branches-healthy) · [Finishing and cleaning up](#finishing-and-cleaning-up) · [Usage and accounts](#usage-and-accounts) · [Time](#time) · [The app itself](#the-app-itself)
 
 Where this page says Claude, it means the session's agent. Claude Code gets everything here; [another agent](../README.md#what-it-works-with) gets the parts that don't read its conversation.
 
@@ -71,6 +71,20 @@ Where this page says Claude, it means the session's agent. Claude Code gets ever
 | **Ask (`Ctrl+K`)** | An assistant that knows what's on your screen: "which of these is safe to archive?", "what's blocking this one?". It looks things up by itself; anything that changes something goes through a permission prompt. |
 | **Setup script** | Set a command per repo (Repos page, or `dirigent config repo`) and Dirigent runs it in each new worktree, after the copied files. The session shows it running, done or failed, with its log, **Run again** and **Stop**. The agent starts when it ends; if it failed, the agent is told what and where the log is. |
 | **Dev server and preview** | Each worktree gets its own port; start its dev server from the session and open the preview. |
+
+## Or a Chat
+
+The same agent and the same conversation, without a terminal. Needs Claude Code 2.1.355 or newer.
+
+| Feature | What it does for you |
+|:---|:---|
+| **Terminal or Chat** | A switch in each session's first tab, as often as you like: the conversation goes along, the permission mode doesn't. If the agent is working you are asked first, since switching cuts that turn off. **New sessions start in** (Settings → Agents & terminals) makes Chat the first choice. |
+| **An ordinary text box** | What you type is there at once, however busy the agent or your computer is. `@` names a file, `/` a command; pictures, saved prompts and dictation work too. A message you send while it works waits its turn, and until then you can edit it or take it back. |
+| **Reading along** | Replies appear as they are written. A tool call is one line that unfolds, a file name opens beside the chat, and `Ctrl+F` finds what was said. |
+| **What it asks** | A permission prompt, a question, a plan or an MCP server's form is a card above the box. Allow, deny, or deny and say what to do instead. |
+| **What it runs** | Commands, subagents and workflows are listed above the box, each with its output, its conversation or its phases, and a **Stop**. |
+| **Rewind files to here** | On each of your messages: puts the files Claude edited since then back, and shows first which. |
+| **Claude's menus** | `/model`, `/context`, `/usage`, `/mcp`, `/resume` and more open as panels. What needs a terminal says so: signing in, moving to another account, permission rules, `!` commands. |
 
 ## Reviewing what the agent did
 

@@ -44,8 +44,10 @@ import { ChatView } from '../../src/web/src/components/Chat/ChatView.js';
 import { RunsInSwitch } from '../../src/web/src/components/Chat/RunsInSwitch.js';
 import { useRunsIn } from '../../src/web/src/hooks/use-runs-in.js';
 import { draftOf, EMPTY_DRAFT, keepDraft } from '../../src/web/src/state/chat.js';
+import { DICTATED_MARKER } from '../../src/web/src/state/dictation.js';
 import { dispatchKey, registerKeyCommand, resetKeyboard, setKeyPlatform, takeKeysConfig } from '../../src/web/src/state/keyboard.js';
 import { chatWith, FakeChat, inPage, pageWith, stateWith } from './chat-parts.js';
+import { FakeRecognition } from './dictation-fake.js';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -130,7 +132,7 @@ beforeEach(() => {
   switched.mockReset();
   opened.mockReset();
 });
-interface Shown extends Partial<Pick<ChatPage, 'session' | 'closed' | 'shown'>> {
+interface Shown extends Partial<Pick<ChatPage, 'session' | 'closed' | 'shown' | 'panel'>> {
   working?: boolean;
   /** Its agent waits for an answer of yours. */
   asked?: boolean;
@@ -229,9 +231,14 @@ describe('ChatComposer — typing and sending', () => {
     await type(' \n ');
     await press('Enter');
     expect(buttonNamed('Send').disabled).toBe(true);
+    // It has the accent's colour only while it can be pressed.
+    const standsOut = () => buttonNamed('Send').classList.contains('wd-btn-primary');
+    expect(standsOut()).toBe(false);
     await type('go');
     expect(buttonNamed('Send').disabled).toBe(false);
+    expect(standsOut()).toBe(true);
     await render(composer({ closed: 'Switching to Terminal…' }));
+    expect(standsOut()).toBe(false);
     expect(box().readOnly).toBe(true);
     expect(box().placeholder).toBe('Switching to Terminal…');
     // What you wrote hides the placeholder: it is said beside it.
@@ -314,6 +321,22 @@ describe('a message that is refused, in the whole Chat', () => {
     expect(urls.revoked).toEqual([]);
     await press('Enter');
     expect(posts.at(-1)).toMatchObject({ text: 'look', images: ['kept.png'] });
+  });
+
+  it('a dictated one comes back in your words, without the mark its agent reads, which goes with them again', async () => {
+    vi.stubGlobal('webkitSpeechRecognition', FakeRecognition);
+    await open('refused-5');
+    await click(buttonNamed('Dictate'));
+    await act(async () => FakeRecognition.last.hear('fix the build send it', true));
+    expect(posts.map((p) => p.text)).toEqual([`${DICTATED_MARKER}fix the build`]);
+    await click(buttonNamed('Edit'));
+    expect(box().value).toBe('fix the build');
+    refuses = false;
+    await press('Enter');
+    expect(posts.at(-1)!.text).toBe(`${DICTATED_MARKER}fix the build`);
+    await type('typed');
+    await press('Enter');
+    expect(posts.at(-1)!.text).toBe('typed');
   });
 
   it('loaded again since, its previews are gone: Edit says to paste its pictures again', async () => {
@@ -494,6 +517,24 @@ describe('ChatComposer — the keyboard', () => {
     expect(alerts()).toEqual(['nothing runs']);
     await type('later on'); // said until you go on
     expect(alerts()).toEqual([]);
+  });
+
+  it('Esc closes the panel that is open over it, and only the next one stops the turn', async () => {
+    for (const working of [true, false]) {
+      opened.mockClear();
+      await render(composer({ working, panel: { is: 'usage' } }));
+      expect((await press('Escape')).defaultPrevented).toBe(true);
+      expect(opened).toHaveBeenCalledExactlyOnceWith(null);
+      expect(stopped).not.toHaveBeenCalled();
+    }
+    // The suggestions stand in front of it.
+    await type('/c');
+    await press('Escape');
+    expect([opened.mock.calls.length, $('[role="listbox"]')]).toEqual([1, null]);
+    await type('');
+    await render(composer({ working: true }));
+    await press('Escape');
+    expect(stopped).toHaveBeenCalledTimes(1);
   });
 
   it('a key held down does it once: pressed on Allow, Enter sends no draft here, nor does Esc stop the turn after the one it was for', async () => {
@@ -864,6 +905,33 @@ describe('ChatComposer — `/` commands', () => {
     await press('Enter');
     expect(sent).toHaveBeenCalledExactlyOnceWith({ text: '/model sonnet', pictures: [] });
     expect(opened).toHaveBeenCalledTimes(3);
+  });
+
+  it('nor is a `!` command, which only a terminal runs: said, with the switch and Send anyway for words that begin so', async () => {
+    for (const ownAbout of [ABOUT, null]) {
+      sent.mockClear();
+      await render(composer({ ownAbout }));
+      await type('!git status');
+      await press('Enter');
+      expect(sent).not.toHaveBeenCalled();
+      expect(box().value).toBe('!git status');
+      expect(alerts()[0]).toMatch(/^A ! command needs a terminal, so it wasn't sent\./);
+      expect(buttonNamed('Switch to Terminal').disabled).toBe(false);
+      await click(buttonNamed('Send anyway'));
+      expect(sent).toHaveBeenCalledExactlyOnceWith({ text: '!git status', pictures: [] });
+      expect(alerts()).toEqual([]);
+    }
+  });
+
+  it('a command of your own that is named as a menu is that command, also with words after it', async () => {
+    const own = { ...ABOUT, commands: [{ name: 'theme', description: 'Yours', yours: true as const }] };
+    await render(composer({ ownAbout: own }));
+    for (const text of ['/theme', '/theme for the shop']) {
+      await type(text);
+      await press('Enter');
+      expect(sent).toHaveBeenLastCalledWith({ text, pictures: [] });
+    }
+    expect(opened).not.toHaveBeenCalled();
   });
 
   it('another session’s agent doesn’t judge them: asleep, its own command is sent, and only a menu every agent has is not', async () => {

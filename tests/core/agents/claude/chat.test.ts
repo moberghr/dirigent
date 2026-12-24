@@ -279,6 +279,39 @@ describe('Claude’s part', () => {
     for (const over of [undefined, 'text', { stdout: 'ok' }, { status: 'completed' }]) expect(of(over)).not.toHaveProperty('background');
   });
 
+  it('of a subagent only what it answered, not what is said to Claude around it', () => {
+    const of = (text: string, toolUseResult: unknown, extra: Record<string, unknown> = {}) =>
+      claudeChatRecords(user([result([{ type: 'text', text }], extra)], { toolUseResult }))[0];
+    // Recorded, 2.1.358.
+    const told =
+      '  <tools-used-before-summary>Read</tools-used-before-summary>\n\n[Subagent hand-back] The text below is the final report…\n  **Two** places.\n' +
+      "agentId: a11 (use SendMessage with to: 'a11' to continue this agent)\n<usage>subagent_tokens: 218</usage>";
+    const answered = { status: 'completed', agentId: 'a11', content: [{ type: 'text', text: '**Two** places.' }] };
+    expect(of(told, answered)).toEqual({ kind: 'tool-result', toolId: 't1', text: '**Two** places.', isError: false });
+    // It only began: that is all there is to say of it.
+    expect(of('Async agent launched successfully…', { isAsync: true, status: 'async_launched', agentId: 'a11' })).toMatchObject({
+      text: '',
+      background: true,
+    });
+    // Another shape than that: the whole text, and never nothing.
+    for (const other of [
+      undefined,
+      told,
+      { ...answered, agentId: undefined },
+      { ...answered, status: 'partial' },
+      { ...answered, content: [] },
+      { ...answered, content: undefined },
+    ])
+      expect(of(told, other), JSON.stringify(other)).toMatchObject({ text: told });
+    // Why it failed is its text.
+    expect(of('It ran out of turns', answered, { is_error: true })).toMatchObject({ text: 'It ran out of turns', isError: true });
+  });
+
+  it('of a search for tools, which ones it found', () => {
+    const found = ['mcp__linear__create_issue', 'WebFetch'].map((tool_name) => ({ type: 'tool_reference', tool_name }));
+    expect(claudeChatRecords(user([result(found)]))[0]).toMatchObject({ text: 'mcp__linear__create_issue\nWebFetch' });
+  });
+
   it('a call and its result, from two lines, are one item', () => {
     const lines = [assistant({ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } }), user([result('a.txt')])];
     expect(chatItems(lines.map((l, i) => ({ at: i, records: claudeChatRecords(l) })))).toEqual([
@@ -309,6 +342,27 @@ describe('Claude Code’s own lines', () => {
     expect(claudeChatRecords({ type: 'system', subtype: 'informational', content: 'Remote control is on' })).toEqual([
       { kind: 'notice', text: 'Remote control is on' },
     ]);
+  });
+
+  it('one compaction is one line, after your command', () => {
+    // As recorded, 2.1.358: what it did is written first, then the command with the time it began.
+    const at = (s: number) => `2026-12-24T08:30:${s}.000Z`;
+    const lines = [
+      { type: 'system', subtype: 'compact_boundary', timestamp: at(43), compactMetadata: { trigger: 'manual' } },
+      user('This session is being continued…', { isCompactSummary: true, timestamp: at(43) }),
+      user('<command-name>/compact</command-name>\n<command-args></command-args>', { timestamp: at(37) }),
+      user('<local-command-stdout>\u001b[2mCompacted \u001b[22m</local-command-stdout>', { timestamp: at(44) }),
+    ];
+    const items = chatItems(lines.map((l, i) => ({ at: i, time: claudeLineTime(l), records: claudeChatRecords(l) })));
+    expect(items.map((i) => ('text' in i ? [i.kind, i.text] : i))).toEqual([
+      ['command', '/compact'],
+      ['notice', 'Conversation compacted'],
+    ]);
+    // As a terminal has it; and what a hook of yours said to it stays.
+    const printed = (text: string) => claudeChatRecords(user(`<local-command-stdout>${text}</local-command-stdout>`));
+    expect(printed('Compacted (ctrl+o to see full summary)')).toEqual([]);
+    expect(printed('Compacted \nPreCompact: kept the plan')).toMatchObject([{ kind: 'command-output' }]);
+    expect(claudeChatRecords(user('<bash-stdout>Compacted</bash-stdout>'))).toMatchObject([{ kind: 'command-output' }]);
   });
 
   it('bookkeeping says nothing', () => {

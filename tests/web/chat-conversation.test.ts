@@ -10,6 +10,8 @@ import { ChatFind } from '../../src/web/src/components/Chat/ChatFind.js';
 import { ChatItems, ChatMessages } from '../../src/web/src/components/Chat/ChatMessages.js';
 import type { Chat } from '../../src/web/src/hooks/use-chat.js';
 import { GATHER_MS } from '../../src/web/src/state/chat-files.js';
+import { itemsWith } from '../../src/web/src/state/chat-items.js';
+import { DICTATED_MARKER } from '../../src/web/src/state/dictation.js';
 import { CODE_SEARCH_EVENT } from '../../src/web/src/state/terminal-links.js';
 import { chatWith, FakeChat, inPage, pageWith, stateWith, type TestPage } from './chat-parts.js';
 
@@ -90,7 +92,7 @@ describe('a run of calls', () => {
     expect($$('.wd-chat-run [data-key] .wd-chat-fold').map((b) => b.textContent)).toEqual([
       'Read src/a.ts',
       'Read src/b.ts',
-      'Searched fordeliverdone',
+      'Searched for deliver done',
     ]);
     await click(button('Read src/b.ts'));
     expect($('.wd-chat-run .wd-chat-pre')!.textContent).toBe('ok');
@@ -110,7 +112,7 @@ describe('a run of calls', () => {
       },
       { asks: [{ id: 'a', at: '', toolId: `t${id - 1}` }] },
     );
-    expect(lines()).toEqual(['Read 2 files', 'Rannpm testfailed', 'Rungit pushdenied', 'Runnpm ciwaits for you']);
+    expect(lines()).toEqual(['Read 2 files', 'Ran npm test failed', 'Run git push denied', 'Run npm ci waits for you']);
     expect($$('.wd-chat-tool-failed, .wd-chat-tool-denied, .wd-chat-tool-waiting')).toHaveLength(3);
   });
 
@@ -172,13 +174,53 @@ describe('a call’s line', () => {
     const { store } = show({ items: itemsOf(tool, result), state: stateWith({ tasks: [task as ChatTask] }) });
     expect($('.wd-chat-call-task')!.textContent).toContain('in the background');
     expect($('.wd-chat-tool-background')!.getAttribute('aria-hidden')).toBe('true');
-    // Its agent says nothing of it any more: the conversation does.
-    store.say({ state: stateWith() });
-    expect($('.wd-chat-call-task')).toBeNull();
-    expect($('.wd-chat-tool-background')!.getAttribute('aria-hidden')).toBeNull();
     const ended: ChatRecord = { kind: 'notice', text: 'Ended', ended: { toolId, is: 'failed' } };
-    store.say({ items: itemsOf(tool, result, ended) });
-    expect(lines()[0]).toBe('Rannpm run devfailed');
+    store.say({ items: itemsOf(tool, result, ended), state: stateWith() });
+    expect(lines()[0]).toBe('Ran npm run dev failed');
+  });
+
+  it('of one that was cut off with its agent, that it was stopped: nothing runs it any more, and nothing says so there', async () => {
+    const items = itemsOf(...call('Bash', { command: 'npm run dev' }, { text: 'Command running in background', background: true }));
+    const { store } = show({ items, state: null, runs: null, heard: false });
+    const dot = () => $('.wd-chat-tool-dot');
+    // Not known yet; or it was moved to a terminal, whose agent may have it.
+    expect([lines()[0], !!dot()]).toEqual(['Running npm run dev in the background', true]);
+    await click(button('npm run dev'));
+    store.say({ heard: true, runs: 'terminal' });
+    expect(lines()[0]).toBe('Running npm run dev in the background');
+    // Asleep, or another agent in its place.
+    store.say({ runs: null });
+    expect([lines()[0], dot()]).toEqual(['Ran npm run dev stopped', null]);
+    store.say({ state: stateWith(), runs: 'chat' });
+    expect([lines()[0], dot()]).toEqual(['Ran npm run dev stopped', null]);
+    // What you opened stays open.
+    expect($('.wd-chat-fold-body')).not.toBeNull();
+    // An archived session's agent isn't heard, and nothing runs there.
+    act(() => root.render(null));
+    show({ items, state: null, runs: null, heard: false }, { archived: true });
+    expect(lines()[0]).toBe('Ran npm run dev stopped');
+  });
+
+  it('open, leaves out what it was given that is so anyway; not what decides how long it may run', async () => {
+    const given = async (name: string, input: object) => {
+      act(() => root.render(null));
+      show({ items: itemsOf(...call(name, input)) });
+      await click($('.wd-chat-fold')!);
+      return $$('.wd-chat-input > div > .wd-chat-quiet').map((k) => k.textContent);
+    };
+    const command = { command: 'npm test' };
+    expect(await given('Bash', { ...command, run_in_background: false, timeout: 120_000, dangerouslyDisableSandbox: false })).toEqual([]);
+    expect(await given('Bash', { ...command, timeout: 5000, dangerouslyDisableSandbox: true })).toEqual([
+      'timeout',
+      'dangerouslyDisableSandbox',
+    ]);
+    // In the background it would else run for longer.
+    expect(await given('PowerShell', { ...command, run_in_background: true, timeout: 120_000 })).toEqual(['run_in_background', 'timeout']);
+    const edit = { file_path: 'a.ts', old_string: 'a', new_string: 'b' };
+    expect(await given('Edit', { ...edit, replace_all: false })).toEqual([]);
+    expect(await given('Edit', { ...edit, replace_all: true })).toEqual(['replace_all']);
+    // Of a tool that isn't known nothing is.
+    expect(await given('mcp__x__wait', { timeout: 120_000, replace_all: false })).toEqual(['timeout', 'replace_all']);
   });
 });
 
@@ -191,6 +233,26 @@ describe('a call that started a subagent', () => {
     expect($('.wd-chat-fold-body')!.textContent).not.toContain('Look for it');
     await click(button('Show what it was asked'));
     expect($('.wd-chat-subagent-asked')!.textContent).toContain('Look for it');
+  });
+
+  it('what it answered is in what it did, and not under it again; why it failed, or that you refused it, is', async () => {
+    const input = { description: 'Look around', subagent_type: 'Explore', run_in_background: false };
+    const page = { messages: [{ at: 0, records: [text('Two places.')] }], before: null, after: 'x', more: false, reset: false };
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(page)));
+    const opened = async (over: Parameters<typeof call>[2]) => {
+      act(() => root.render(null));
+      show({ items: itemsOf(...call('Agent', input, over)) });
+      await click(button('Look around'));
+      await wait(10);
+      return $('.wd-chat-fold-body')!.textContent;
+    };
+    expect((await opened({ text: 'Two places.' }))!.split('Two places.')).toHaveLength(2);
+    expect($('.wd-chat-fold-body .wd-chat-pre, .wd-chat-input > *')).toBeNull();
+    // It only began: nothing to say of that but what it does.
+    expect(await opened({ text: '', background: true })).not.toContain('printed nothing');
+    for (const over of [{ isError: true }, { isError: true, denied: true as const }]) {
+      expect(await opened({ text: 'It ran out of turns', ...over })).toContain('It ran out of turns');
+    }
   });
 });
 
@@ -215,6 +277,14 @@ describe('a message', () => {
     for (const name of ['Copy your message', 'Copy this message', 'Copy your command']) await click(button(name));
     expect(written).toEqual(['Fix it', 'It is **done**', '/compact']);
     expect(button('Copied')).toBeTruthy();
+  });
+
+  it('of yours that was dictated is in your words, on its way and then: the mark is for its agent', () => {
+    const items = itemsOf(you(DICTATED_MARKER + 'Fix it'));
+    const pending = [{ id: 'm-2', text: DICTATED_MARKER + 'And this', at: 1, pictures: [], as: 'waits' }] as Chat['pending'];
+    show({ items, pending });
+    expect($$('.wd-chat-you').map((m) => m.textContent)).toEqual(['Fix it', 'And this']);
+    expect([itemsWith(items, 'fix it').length, itemsWith(items, 'dictated').length]).toEqual([1, 0]);
   });
 
   it('that couldn’t be copied says so over the box', async () => {
@@ -458,6 +528,13 @@ describe('ChatFind', () => {
     type('npm test');
     await wait(10);
     expect(marks.get('wd-chat-found')!.ranges.map(String)).toEqual(['npm test', 'npm TEST']);
+
+    // Of a call's line, what was done and what to.
+    act(() => root.render(null));
+    show({ items: itemsOf(...call('Bash', { command: 'npm test' })) }, {}, createElement(ChatFind, { onClose: () => {} }));
+    type('ran npm');
+    await wait(10);
+    expect(marks.get('wd-chat-found')!.ranges.map(String)).toEqual(['Ran npm']);
 
     // A file's name becomes a link a moment later: the link is marked then.
     const file = '/work/api/src/npm-test.ts';

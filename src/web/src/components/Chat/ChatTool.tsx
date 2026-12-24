@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { stripAnsi } from '../../../../core/chat/chat-view.js';
-import { useChatPart } from '../../hooks/use-chat-page.js';
+import { useChatPage, useChatPart } from '../../hooks/use-chat-page.js';
 import { useConversation } from '../../hooks/use-conversation.js';
 import { asWritten } from '../../state/chat.js';
 import { colouredCode, colouredLines, languageOf } from '../../state/chat-code.js';
@@ -18,12 +18,11 @@ import {
   type Step,
   type TextEdit,
 } from '../../state/chat-items.js';
-import { taskOfCall } from '../../state/chat-tasks.js';
+import { stateBeside, taskOfCall } from '../../state/chat-tasks.js';
 import { DEFAULT_ROUTE, toHash } from '../../state/dashboard-route.js';
 import { Button, buttonClass, Icon, type IconName } from '../../ui/index.js';
 import { leavesOut } from '../Markdown.js';
 import { FileName } from './ChatFile.js';
-import type { StartedAgent } from './ChatSubagent.js';
 import { ChatCallOutput, ChatCallTask } from './ChatTask.js';
 import { ItsText, When } from './ChatText.js';
 
@@ -34,7 +33,7 @@ import { ItsText, When } from './ChatText.js';
  */
 export function ToolCall({
   call,
-  state,
+  state: told,
   agent,
 }: {
   call: Call;
@@ -43,20 +42,32 @@ export function ToolCall({
 }) {
   const { sessionId, roots, files } = useConversation();
   const { id, name, input, result, time } = call;
+  // An archived session isn't followed: nothing is heard there, and nothing runs.
+  const { archived } = useChatPage();
+  const state = useChatPart((chat) => (told === 'background' && id ? stateBeside({ ...chat, heard: chat.heard || archived }, id) : told));
   const words = useMemo(() => callWords(name, input, state, roots), [name, input, state, roots]);
   const changes = changesOf(name, input);
   /** It runs, or went on beside the turn: more is known of it than its result. */
   const started = !!id && (state === 'running' || !!result?.background);
   const isOver = state !== 'running' && state !== 'waiting';
   const startsAgent = SUBAGENTS.includes(name);
+  const answered = startsAgent && result && resultState(result) === 'done';
   const how = (
     <>
       {words.where && (
-        <span className="wd-chat-tool-where">
-          in <code>{words.where}</code>
-        </span>
+        <>
+          {' '}
+          <span className="wd-chat-tool-where">
+            in <code>{words.where}</code>
+          </span>
+        </>
       )}
-      {changes && <Changed {...changes} />}
+      {changes && (
+        <>
+          {' '}
+          <Changed {...changes} />
+        </>
+      )}{' '}
       {started ? <StartedState toolId={id} state={state} /> : <State is={state} />}
     </>
   );
@@ -66,9 +77,15 @@ export function ToolCall({
       title={isObj(input) && typeof input.description === 'string' ? `${name}: ${asWritten(input.description)}` : name}
       label={
         <>
+          {/* The spaces aren't drawn: they are for who hears the line, or looks for its words. */}
           <span className="wd-chat-tool-verb">{words.verb}</span>
           {/* A file is a link of its own beside it: here only its words, for who hears the button's name. */}
-          {words.object && <About words={words.object} code={words.code} hidden={!!words.file} />}
+          {words.object && (
+            <>
+              {' '}
+              <About words={words.object} code={words.code} hidden={!!words.file} />
+            </>
+          )}
           {!words.file && how}
         </>
       }
@@ -83,7 +100,7 @@ export function ToolCall({
     >
       {() => (
         <>
-          <ToolInput name={name} input={startsAgent ? besideAgent(input) : input} />
+          <ToolInput name={name} input={startsAgent ? besideAgent(input) : withoutUsual(name, input)} />
           {changes && files && (
             <p className="wd-chat-quiet">
               <a className={buttonClass('link')} href={toHash({ ...DEFAULT_ROUTE, sessionId, sessionSubTab: 'diff' })}>
@@ -91,9 +108,9 @@ export function ToolCall({
               </a>
             </p>
           )}
-          {id && startsAgent && agent(id, startedOf(input))}
+          {id && startsAgent && agent(id, { ...startedOf(input), ...(answered && { answer: result.text }) })}
           {started && <ChatCallOutput toolId={id} />}
-          {result && <Output text={result.text} isError={resultState(result) === 'failed'} />}
+          {result && !(id && answered) && <Output text={result.text} isError={resultState(result) === 'failed'} />}
         </>
       )}
     </Fold>
@@ -103,17 +120,40 @@ export function ToolCall({
 /** The tools that start a subagent. */
 const SUBAGENTS = ['Agent', 'Task'];
 
+/** What the call that started one says of a subagent: its conversation may be gone, and its agent knows only the last few. */
+export interface StartedAgent {
+  type?: string;
+  prompt?: string;
+  /** What it answered; '': it only began. */
+  answer?: string;
+}
+
 /** What it is called and was asked: said over its conversation (`agent`), and what it is for in the call's own line. */
 const startedOf = (input: unknown): StartedAgent => {
   const field = (key: string) => (isObj(input) && typeof input[key] === 'string' ? asWritten(input[key]) : undefined);
   return { type: field('subagent_type'), prompt: field('prompt') };
 };
-/** The rest of what it was given. */
+/** The rest of what it was given. That it went on in the background, its line says. */
 const besideAgent = (input: unknown): unknown => {
   if (!isObj(input)) return input;
-  const rest = Object.entries(input).filter(([key]) => !['subagent_type', 'prompt', 'description'].includes(key));
+  const rest = Object.entries(input).filter(([key]) => !['subagent_type', 'prompt', 'description', 'run_in_background'].includes(key));
   return rest.length ? Object.fromEntries(rest) : undefined;
 };
+
+/** What a tool does anyway (Claude Code's own, 2.1.358): to be given it says nothing. */
+const USUAL: Record<string, Record<string, unknown>> = {
+  Bash: { run_in_background: false, dangerouslyDisableSandbox: false, timeout: 120_000 },
+  Edit: { replace_all: false },
+  ToolSearch: { max_results: 5 },
+};
+USUAL.PowerShell = USUAL.Bash;
+/** What a call that was made was given, but for that. Never of one you are asked about: there you see all of it. */
+function withoutUsual(name: string, input: unknown): unknown {
+  if (!isObj(input) || !Object.hasOwn(USUAL, name)) return input;
+  // In the background a command may run for longer, unless it is told.
+  const says = (key: string) => key === 'timeout' && input.run_in_background === true;
+  return Object.fromEntries(Object.entries(input).filter(([key, v]) => says(key) || USUAL[name][key] !== v));
+}
 
 /** A file, with the line it was read from: its link leads there. */
 const placeIn = (file: string, input: unknown): string =>
@@ -121,7 +161,7 @@ const placeIn = (file: string, input: unknown): string =>
 
 /** What it did it to. */
 const About = ({ words, code, hidden }: { words: string; code: boolean; hidden: boolean }) => {
-  if (hidden) return <span className="wd-visually-hidden"> {words}</span>;
+  if (hidden) return <span className="wd-visually-hidden">{words}</span>;
   return code ? <code className="wd-chat-tool-about">{words}</code> : <span className="wd-chat-tool-about">{words}</span>;
 };
 
@@ -197,8 +237,7 @@ export const LostResult = ({ state, children }: { state: CallState; children: ()
   <Fold
     label={
       <>
-        <span className="wd-chat-tool-verb">Result</span>
-        <span className="wd-chat-tool-where">of a call further up</span>
+        <span className="wd-chat-tool-verb">Result</span> <span className="wd-chat-tool-where">of a call further up</span>{' '}
         <State is={state} />
       </>
     }

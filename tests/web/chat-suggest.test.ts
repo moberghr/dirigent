@@ -60,6 +60,13 @@ describe('needsTerminal', () => {
     for (const text of ['/compact', '/compact keep the plan', '/new', '/Clear', '/work:plan it'])
       expect(needsTerminal(text, about), text).toBeNull();
   });
+  it('`!` for a shell command, which none runs without one, whatever is known', () => {
+    for (const text of ['!git status', '! ls', '!npm test\nplease']) {
+      expect(needsTerminal(text, about), text).toBe('!');
+      expect(needsTerminal(text, null), text).toBe('!');
+    }
+    for (const text of ['!', '! ', ' !ls', 'no!', '']) expect(needsTerminal(text, about), text).toBeNull();
+  });
   it('null for what is no command', () => {
     for (const text of ['/etc/hosts', '/etc/hosts is wrong', '/', '/ config', '//x', '/2 of them', 'see /config', '']) {
       expect(needsTerminal(text, about), text).toBeNull();

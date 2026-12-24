@@ -26,6 +26,8 @@ export interface ChatAsk {
   request?: PermissionRequest;
   /** The tool's whole input, for the card that shows it. */
   input?: unknown;
+  /** Why it asks, in the agent's own words, where it says so: plain text, never Markdown or HTML. */
+  why?: string;
   /**
    * What "Allow and don't ask again" would do, in words, from what the agent itself suggests for this request; absent: it
    * suggests nothing, and that answer isn't offered.
@@ -80,6 +82,8 @@ export interface ChatCommand {
   /** What to write after it, as a hint: `[name]`. */
   argumentHint?: string;
   aliases?: string[];
+  /** Not the agent's own: yours, your project's, a plugin's, an MCP server's. Absent: its own, or it doesn't say which. */
+  yours?: true;
 }
 
 /** What it can be told, as it said at its start. */
@@ -134,6 +138,13 @@ export interface ChatWorkflowAgent {
   /** The start of what it answered. */
   result?: string;
 }
+
+/**
+ * One that may still change files though the agent is idle: a subagent or a workflow goes on after its turn, and after Stop. No
+ * rewind beside it, on the page or in the host. A command isn't one (a dev server would be in the way for good), nor a kind not known.
+ */
+export const stillWrites = (tasks: readonly ChatTask[]): ChatTask | undefined =>
+  tasks.find((t) => t.is === 'running' && (t.kind === 'agent' || t.kind === 'workflow'));
 
 /** A limit of the account's plan. `used`: 0 to 1. */
 export interface ChatLimit {

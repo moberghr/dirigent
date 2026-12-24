@@ -23,12 +23,7 @@
   min-width: 0;
   min-height: calc(2.8em + var(--space-3) + var(--space-1));
   max-height: 33vh;
-  padding: var(--space-3) var(--space-4) var(--space-1);
   overflow-y: auto;
-  border: 0;
-  background: none;
-  box-shadow: none;
-  font-size: var(--text-lg);
   resize: none;
   field-sizing: content;
 }
@@ -68,9 +63,6 @@
   gap: var(--space-2);
   margin-left: var(--space-1);
 }
-.wd-chat-composer-go > .wd-chat-composer-send {
-  border-radius: var(--radius-lg);
-}
 /* A narrow box (`useNarrow`): what it works with on a line of its own, over the tools. Send stays where it is. */
 .wd-chat-composer-card[data-narrow] .wd-chat-composer-foot {
   flex-wrap: wrap;
@@ -79,9 +71,19 @@
 }
 .wd-chat-composer-card[data-narrow] .wd-chat-composer-picks {
   flex: 1 0 100%;
+  flex-wrap: wrap;
   gap: 0;
   order: -1;
   justify-content: flex-start;
+}
+/* The mode gives way here too, but only as far as it can be read: then it goes on a line of its own. */
+.wd-chat-composer-card[data-narrow] .wd-chat-composer-picks > .wd-pill {
+  flex: none;
+  max-width: 100%;
+}
+.wd-chat-composer-card[data-narrow] .wd-chat-composer-picks > .wd-pill:last-of-type {
+  flex: 1 1 16ch;
+  max-width: max-content;
 }
 .wd-chat-composer-card[data-narrow] .wd-chat-composer-tools {
   margin-right: auto;

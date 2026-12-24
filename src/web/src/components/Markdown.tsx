@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import { blockName } from '../state/chat.js';
 
 interface Props {
   source: string;
@@ -112,8 +113,9 @@ const READABLE = /(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/u;
 
 /**
  * Some of a `plain` text can't be read once it is Markdown: HTML (a comment), a link's definition, its title, an address that
- * leads nowhere or whose words have nothing `READABLE`, what stands behind a code block's language, a table's cell past its
- * last column, a character that is written as a `REFERENCE`. For what you allow by reading it.
+ * leads nowhere or whose words have nothing `READABLE`, what a code block's head doesn't say of what stands behind its fence
+ * (`blockName`), a table's cell past its last column, a character that is written as a `REFERENCE`. For what you allow by
+ * reading it.
  */
 export function leavesOut(source: string): boolean {
   const tokens = marked.lexer(source, { gfm: true });
@@ -122,7 +124,7 @@ export function leavesOut(source: string): boolean {
     if (t.type === 'html') some = true;
     // Its `raw`: in its `text`, marked has some of them read already. One with tokens of its own holds code too.
     else if (t.type === 'text') some ||= !t.tokens && REFERENCE.test(t.raw);
-    else if (t.type === 'code') some ||= /\s/.test(t.lang ?? '');
+    else if (t.type === 'code') some ||= !!t.lang && blockName(t.lang) !== t.lang;
     else if (t.type === 'link' || t.type === 'image') {
       // A picture without words is shown as its address (`pictureInWords`).
       const words = t.type === 'link' || !!t.text.trim();

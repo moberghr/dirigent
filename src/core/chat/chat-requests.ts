@@ -9,7 +9,7 @@ import type { ChatAct, ChatFormValues, ChatQuery, ChatSetting } from './chat-liv
 type Body = Record<string, unknown>;
 const bodyOf = (v: unknown): Body => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Body) : {});
 
-/** An agent's id for a task, a call or a subagent. */
+/** An agent's id for a task, a call or a subagent: one check for what it names itself and for what a page asks about. */
 export const isId = (v: unknown): v is string => typeof v === 'string' && /^[\w-]{1,128}$/.test(v);
 /** A name of yours or its (a model, an MCP server): what it knows it by, so nothing is cut from it. */
 const isName = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 200 && !/[\u0000-\u001f\u007f]/.test(v);

@@ -4,6 +4,7 @@ import type { Told, YourMessage } from '../../hooks/use-chat.js';
 import { useChatActs, useChatPage, useChatPart } from '../../hooks/use-chat-page.js';
 import { ConversationContext, useConversation, useItsConversation } from '../../hooks/use-conversation.js';
 import type { PendingMessage } from '../../state/chat.js';
+import { withoutMark } from '../../state/chat-composer.js';
 import { callState, isObj, lastSaid, resultState, rowsOf, type Row, type Step } from '../../state/chat-items.js';
 import { Button, IconButton } from '../../ui/index.js';
 import { ChatSubagent } from './ChatSubagent.js';
@@ -78,7 +79,7 @@ export function ChatItems({ children, ...of }: ItemsProps & { children?: ReactNo
 }
 
 const Items = memo(function Items({ items, yours, loaded, asked = '', working, writes = false }: ItemsProps) {
-  /** The calls you opened or came to: they don't fold into a line with others while you read them. */
+  /** The calls and thoughts you opened, came to or found: they don't fold into a line with others while you read them. */
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
   const keep = useCallback((key: string) => setKept((all) => (all.has(key) ? all : new Set(all).add(key))), []);
   const rows = useMemo(() => {
@@ -92,6 +93,12 @@ const Items = memo(function Items({ items, yours, loaded, asked = '', working, w
     });
   }, [items, asked, working, writes, kept]);
   const ids = useMemo(() => new Map(yours?.map((m) => [m.key, m.id])), [yours]);
+
+  // Older calls can join only the run the oldest one is in. That stays the line it was, with what you opened in it.
+  const [oldest, setOldest] = useState<ReadonlySet<string>>(() => new Set());
+  const first = items.find((i) => i.kind === 'tool')?.key;
+  if (first !== undefined && !oldest.has(first)) setOldest(new Set(oldest).add(first));
+  const lineOf = ({ key, steps }: Row): string => steps.filter((s) => oldest.has(s.item.key)).at(-1)?.item.key ?? key;
 
   // A long conversation shows its end at once. The rest follows bit by bit, so a key pressed meanwhile soon has its turn; not
   // in a transition: while its agent writes, each new word starts one over, and it is never through.
@@ -112,7 +119,7 @@ const Items = memo(function Items({ items, yours, loaded, asked = '', working, w
 
   return rows.slice(Math.max(0, rows.length - drawn)).map((row) => (
     <Line
-      key={row.key}
+      key={lineOf(row)}
       row={row}
       isYours={!!yours}
       id={ids.get(row.key)}
@@ -131,14 +138,14 @@ interface LineProps {
   id: string | undefined;
   /** It isn't news: not announced as it comes in (the list is a log, which reads out what is put in it). */
   quiet: boolean;
-  /** A call was opened, or came to with the keyboard. */
+  /** A call or a thought was opened, come to with the keyboard, or found. */
   onTouch: (key: string) => void;
 }
 
 const Line = memo(
   function Line({ row, isYours, id, quiet, onTouch }: LineProps) {
     const { key, steps, run, day } = row;
-    const touched = !run && steps[0].item.kind === 'tool' ? () => onTouch(key) : undefined;
+    const touched = !run && ['tool', 'thinking'].includes(steps[0].item.kind) ? () => onTouch(key) : undefined;
     return (
       <div
         className="wd-chat-item"
@@ -195,7 +202,7 @@ function ItemBody({ step: { item, state }, isYours, id }: { step: Step; isYours:
     case 'you':
     case 'command':
       return isYours ? (
-        <YourMessageItem text={item.text} time={item.time} command={item.kind === 'command'} id={id} />
+        <YourMessageItem text={withoutMark(item.text)} time={item.time} command={item.kind === 'command'} id={id} />
       ) : (
         <YourText text={item.text} label="What it was told" />
       );
@@ -294,7 +301,7 @@ function Pending({ message }: { message: PendingMessage }) {
       ))}
       {/* Loaded again since: the previews are gone, the pictures are not. */}
       {gone > 0 && <p className="wd-chat-quiet">{gone === 1 ? 'With a picture' : `With ${gone} pictures`}</p>}
-      {message.text && <YourText text={message.text} />}
+      {message.text && <YourText text={withoutMark(message.text)} />}
       {wrong || waits ? (
         // Said once: the list is a log, which would read it out too, and the buttons with it.
         <div aria-live="off">

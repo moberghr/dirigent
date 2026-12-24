@@ -1,5 +1,5 @@
 import type { RunsIn } from '../../../core/api-types.js';
-import type { ChatCommand, ChatQueryAnswers, ChatState } from '../../../core/chat/chat-live.js';
+import type { ChatCommand, ChatModel, ChatQueryAnswers, ChatState } from '../../../core/chat/chat-live.js';
 import { SETTING_UP } from '../../../core/pty/start-refused.js';
 import { timeAgo } from '../utils/time.js';
 
@@ -42,12 +42,12 @@ export type ChatPanel = { is: Exclude<ChatPanelName, 'rewind'>; words?: string }
 
 export const panelTitle = (panel: ChatPanel): string => specOf(panel.is).title;
 
-/** Other names that a command of your own may have too. */
+/** Other names that a command of your own may have too, for an agent that doesn't say whose its commands are. */
 const MAYBE_YOURS = ['stats', 'continue', 'checkpoint', 'undo', 'logout'];
 
 /**
  * The panel a text opens, sent as it is; null: it is a message, or a command of the agent's. `own`: the commands this session's
- * agent has. One of your own that goes by another name of a panel's (`/checkpoint`) is that command.
+ * agent has. One of your own that has a panel's name is that command.
  */
 export function panelOf(text: string, own: readonly ChatCommand[] = []): ChatPanel | null {
   const [, typed, words = ''] = /^\/([a-z]+(?:-[a-z]+)*)(?:[ \t]+(\S.*?))?\s*$/i.exec(text) ?? [];
@@ -55,7 +55,9 @@ export function panelOf(text: string, own: readonly ChatCommand[] = []): ChatPan
   const name = typed.toLowerCase();
   const is = NAMES.find((n) => n === name || specOf(n).also?.includes(name));
   if (!is || (words && !specOf(is).finds)) return null;
-  if (MAYBE_YOURS.includes(name) && own.some((c) => c.name.toLowerCase() === name)) return null;
+  const named = own.filter((c) => c.name.toLowerCase() === name);
+  // Named twice, by you and by itself, its agent runs its own.
+  if (named.length && (MAYBE_YOURS.includes(name) || named.every((c) => c.yours))) return null;
   return { is, ...(words && { words }) };
 }
 
@@ -90,6 +92,12 @@ const SERVER_IS = new Map<string, [words: string, tone: 'neutral' | 'ok' | 'warn
 export function serverInWords({ is }: Pick<McpServer, 'is'>): { words: string; tone: 'neutral' | 'ok' | 'warn' | 'danger' } {
   const [words, tone] = SERVER_IS.get(is) ?? [is, 'neutral'];
   return { words, tone };
+}
+
+/** A model by the name its agent has for it; one it doesn't name, by its id. Not "Default", which stands for one that has a name too. */
+export function modelInWords(id: string, models: readonly ChatModel[]): string {
+  const same = models.filter((m) => m.value === id || m.resolved === id);
+  return (same.find((m) => m.value !== 'default') ?? same[0])?.name ?? id;
 }
 
 export type PermissionRule = ChatQueryAnswers['rules']['rules'][number];

@@ -844,6 +844,37 @@ describe('the conversations of its folder', () => {
     expect(await (await goOn()).json()).toEqual({ id: OTHER, how: 'recorded' });
     expect(now()?.id).toBe(OTHER);
     expect(pool.disposePty).not.toHaveBeenCalled();
+    // No start says it here: every page reads the conversation it is in now.
+    expect(events).toEqual(['sessions-changed']);
+  });
+
+  it('messages sent while it goes on there wait for that, and reach it there, in their order', async () => {
+    const a = app();
+    const reached: string[] = [];
+    pool.sendToChat.mockImplementation(async (_, { text }) => (reached.push(`${text} in ${now()?.id}`), { ok: true }));
+    let gone!: () => void;
+    pool.disposePty.mockImplementationOnce(() => new Promise((resolve) => (gone = resolve)));
+    const moved = post('chat/conversation', { id: OTHER }, { a });
+    await vi.waitFor(() => expect(pool.disposePty).toHaveBeenCalled());
+    const messages = ['one', 'two'].map((text) => post('chat/message', { text }, { a }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(reached).toEqual([]); // the agent there now is about to be stopped
+    gone();
+    for (const m of messages) expect(await (await m).json()).toEqual({ how: 'sent' });
+    expect(reached).toEqual([`one in ${OTHER}`, `two in ${OTHER}`]);
+    expect((await moved).status).toBe(200);
+  });
+
+  it('…and are refused with why where that fails: they were not written for the conversation it goes back to', async () => {
+    const a = app();
+    pool.chatIsUp.mockRejectedValueOnce(new Error('Claude Code ended as soon as it was started'));
+    let sent!: Promise<Response>;
+    pool.disposePty.mockImplementationOnce(async () => void (sent = Promise.resolve(post('chat/message', { text: 'one' }, { a }))));
+    expect((await post('chat/conversation', { id: OTHER }, { a })).status).toBe(502);
+    expect((await sent).status).toBe(409);
+    expect(await errorOf(await sent)).toMatch(/^it waited for the switch to another conversation, which failed: .*ended as soon as/);
+    expect(pool.sendToChat).not.toHaveBeenCalled();
+    expect((await post('chat/message', { text: 'two' }, { a })).status).toBe(200);
   });
 
   it('while it works it is asked first', async () => {
@@ -1128,13 +1159,23 @@ describe('POST /api/sessions/:id/runs-in', () => {
     expect(recorded()).toBe('terminal');
   });
 
-  it('a message sent while it is being switched is refused with that, and reaches no agent', async () => {
+  it('a message sent while it is being switched reaches its agent once it runs in Chat; in its terminal it is refused with that', async () => {
     const a = app();
-    let sent: Response | undefined;
-    pool.disposePty.mockImplementation(async () => void (sent = await post('chat/message', { text: 'hi' }, { a })));
+    let sent!: Promise<Response>;
+    pool.disposePty.mockImplementation(async () => void (sent = Promise.resolve(post('chat/message', { text: 'hi' }, { a }))));
+    pool.ensurePty.mockImplementation(async () => {
+      expect(pool.sendToChat).not.toHaveBeenCalled();
+      host.form = recorded();
+      return HOST_URL;
+    });
     expect((await post('runs-in', { in: 'chat' }, { a })).status).toBe(200);
-    expect(sent!.status).toBe(409);
-    expect(await errorOf(sent!)).toBe('it is being switched right now: send it again in a moment');
+    expect(await (await sent).json()).toEqual({ how: 'sent' });
+    expect(pool.sendToChat).toHaveBeenCalledExactlyOnceWith(id, { text: 'hi' });
+
+    pool.sendToChat.mockClear();
+    expect((await post('runs-in', { in: 'terminal' }, { a })).status).toBe(200);
+    expect((await sent).status).toBe(409);
+    expect(await errorOf(await sent)).toMatch(/^this session is in Terminal, not in Chat/);
     expect(pool.sendToChat).not.toHaveBeenCalled();
   });
 

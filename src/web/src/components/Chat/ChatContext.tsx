@@ -1,6 +1,7 @@
+import { formatTokens } from '../../../../core/usage/usage.js';
 import { useChatPage, useChatPart } from '../../hooks/use-chat-page.js';
 import { useNow } from '../../hooks/use-now.js';
-import { contextOf, FILLING, limitInWords, percent, tokensInWords } from '../../state/chat-status.js';
+import { contextOf, FILLING, limitInWords, percent } from '../../state/chat-status.js';
 import { Button, Ring } from '../../ui/index.js';
 import { LIMITS_EVERY_MS } from './panels/PlanLimits.js';
 
@@ -23,7 +24,7 @@ export function ChatContextRing() {
       aria-haspopup="dialog"
       aria-expanded={open}
       aria-label={`Context ${percent(used)} full`}
-      title={`Context: ${tokensInWords(context.used)} of ${tokensInWords(context.window)} tokens`}
+      title={`Context: ${formatTokens(context.used)} of ${formatTokens(context.window)} tokens`}
       onClick={() => openPanel(open ? null : { is: 'context' })}
     >
       <Ring used={used} tone={used >= FILLING ? 'warn' : 'neutral'} />

@@ -1,7 +1,7 @@
 import type { ContextUsage, RunsIn } from '../../../core/api-types.js';
 import type { ChatLimit, ChatModel, ChatQueryAnswers, ChatState } from '../../../core/chat/chat-live.js';
 import { SETTING_UP } from '../../../core/pty/start-refused.js';
-import { resetPhrase } from '../../../core/usage/usage.js';
+import { formatTokens, resetPhrase } from '../../../core/usage/usage.js';
 import type { SessionSummary } from '../api/client.js';
 import { levelOf } from './usage-view.js';
 
@@ -49,13 +49,6 @@ export function lasted(ms: number): string {
   return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
-/** 950, 2.1k, 48k, 1.2M. */
-export function tokensInWords(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 1_000_000) return `${n < 10_000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') : Math.round(n / 1000)}k`;
-  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-}
-
 export const percent = (part: number): string => `${Math.round(Math.max(0, Math.min(1, part)) * 100)}%`;
 
 // ---- What it does ----
@@ -91,7 +84,7 @@ export function doingInWords({ state, runs, heard, settingUp, now }: Doing): Doi
   const time = turnSince ? [lasted(now - Date.parse(turnSince))] : [];
   const counting = (is: string, ...counts: string[]): DoingWords => (counts.length ? { is, counts: counts.join(' · ') } : { is: `${is}…` });
   if (doing?.is === 'compacting') return counting('Compacting the conversation', ...time);
-  if (thinkingTokens) return { ...counting('Thinking', `${tokensInWords(thinkingTokens)} tokens`, ...time), aloud: 'Working' };
+  if (thinkingTokens) return { ...counting('Thinking', `${formatTokens(thinkingTokens)} tokens`, ...time), aloud: 'Working' };
   return counting('Working', ...time);
 }
 
@@ -123,7 +116,7 @@ export function partsInWords(
   const used = some.filter((p) => p.kind === 'used').sort((a, b) => b.tokens - a.tokens);
   const room = (['buffer', 'free'] as const).flatMap((kind) => some.filter((p) => p.kind === kind));
   return [...used, ...room].map(({ name, tokens, kind }) => ({
-    ...{ name: ROOM[kind] ?? name, tokens: tokensInWords(tokens), room: kind !== 'used' },
+    ...{ name: ROOM[kind] ?? name, tokens: formatTokens(tokens), room: kind !== 'used' },
     share: tokens / window < 0.005 ? '<1%' : percent(tokens / window),
   }));
 }
@@ -131,7 +124,7 @@ export function partsInWords(
 // ---- Your plan ----
 
 /** A limit of the plan is nearly used up from here on. */
-export const NEAR_LIMIT = 0.9;
+const NEAR_LIMIT = 0.9;
 
 /** Those that still hold: one that started over since it was read says nothing any more. */
 export const limitsNow = (limits: readonly ChatLimit[], now: number): ChatLimit[] =>

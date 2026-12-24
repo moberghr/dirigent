@@ -2,8 +2,6 @@
 
 Follows `2026-12-22-session-chat.md`, which built Chat: a session whose agent runs without a terminal. That one talks, asks and answers. This one adds what the terminal still shows and Chat doesn't, and makes it look like a finished page.
 
-The user's words: "i wanted a feature complete chat … add every feature chat should have and make it look nicer".
-
 Read first: `.claude/references/work/chat.md` (how Chat is built), `web-ui.md` (the scale, the shared pieces), rules §1.5, §1.5b, §1.9, §2.x.
 
 ## What Claude Code really gives (recorded on 2.1.358, 2026-12-24)
@@ -21,7 +19,7 @@ Requests go in as `{"type":"control_request","request_id":…,"request":{"subtyp
 | `file_suggestions {query}` | `{suggestions:[{path}]}`, folders end in a separator; `""` lists the top folder |
 | `apply_flag_settings {settings:{effortLevel}}` | success with no body; `get_settings` → `applied.effort` says what holds |
 | `mcp_status` | `{mcpServers:[{name,status,error?,tools?}]}`. Its `config` can hold tokens: never read, never passed on |
-| `mcp_reconnect {serverName}`, `mcp_toggle {serverName,enabled}` | from the SDK's types, not measured: measure first |
+| `mcp_reconnect {serverName}`, `mcp_toggle {serverName,enabled}` | success; how the server stands then says `mcp_status` |
 | `list_permission_rules` | `{state:{rules:[…]}}`; the recording had none: see the SDK's type |
 | `rewind_files {user_message_id, dry_run}` | `{canRewind, filesChanged[], insertions, deletions, error?}`. Needs `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1` in the agent's environment from its start |
 
@@ -33,10 +31,10 @@ Lines it sends:
 - `workflow_progress`: `{type:"workflow_phase",index,title}` and `{type:"workflow_agent",index,label,phaseIndex,phaseTitle,agentId,state:"start"|"done"|…,tokens,toolCalls,durationMs,resultPreview}`: the whole list each time.
 - `system/task_updated {task_id,patch:{status?,is_backgrounded?,end_time?}}`, `system/task_notification {task_id,tool_use_id,status:"completed"|"failed"|"stopped",summary,usage?,duration_ms?}`.
 - `rate_limit_event {rate_limit_info:{status,unifiedWindows:{five_hour,seven_day:{utilization 0–1,resetsAt seconds,status}}}}`. Note the two scales: 0–1 here, 0–100 in `get_usage`.
-- `system/status {status:"compacting"|"requesting"|null, compact_result?, compact_error?}`, `system/thinking_tokens {estimated_tokens}`, `system/api_retry {attempt,max_retries,retry_delay_ms,error}` (types only).
+- `system/status {status:"compacting"|"requesting"|null, compact_result?, compact_error?}`, `system/thinking_tokens {estimated_tokens}`, `system/api_retry {attempt,max_retries,retry_delay_ms,error}`; that the retry got through, no line says.
 - `result {duration_ms,total_cost_usd,num_turns}`.
 - A subagent's own lines carry `parent_tool_use_id`. Its conversation is a file, written as it goes: `<conversation id>/subagents/agent-<agentId>.jsonl`, a workflow's under `subagents/workflows/<run>/`; the `.meta.json` beside it has `toolUseId`.
-- `elicitation` (an MCP server asks for a form or a link): types only, `sdk.d.ts` 4785. Measure with a small MCP server of your own.
+- `elicitation`: an MCP server asks for a form or a link; measured with a small server made for it.
 
 There is no to-do tool for an agent without a terminal (not in `init.tools`), so no to-do list is pinned.
 
@@ -44,7 +42,7 @@ Measured with recordings of the real agent, kept out of the repo. **Copy no reco
 
 ## The contract (`core/chat/chat-live.ts`)
 
-The types are in that file and are the contract; a part that needs one changed says so in its report.
+The types are in that file and are the contract.
 
 - `ChatState` gains `tasks`, `doing`, `turnSince`, `lastTurnMs`, `thinkingTokens`, `context`, `limits`, `effort`; `ChatModel` gains `efforts`; `ChatSetting` takes an effort; a `deny` may carry `words`; an ask may be a form.
 - `ChatQuery` / `ChatQueryAnswers` (changes nothing) and `ChatAct` (a click of yours) are closed unions with one path each through protocol, `ChatProcess`, host, pool and route. There is no open-ended "send this request": a page can only ask what is named.
@@ -62,7 +60,7 @@ Rules that hold (§1.9), and what is added to them:
 
 ## What you see
 
-**Running now** (over the box). Quiet, one line when folded: "2 running: npm run dev · Explore". Open: a row each with a kind icon, name, what it does now, time, tokens and tool uses, **Stop**; a shell's row opens its output (asked every 2 s while open); a workflow's row its phases and agents. Nothing runs: nothing there. A foreground command that takes longer has **Run in background** on its card. A card of a background command says "running in the background", then how it ended; never "done" at once.
+**Running now** (over the box). Quiet, one line when folded: "2 running: npm run dev · Look for the callers". Open: a row each with a kind icon, what it was started for, what it does now, time, tokens and tool uses, **Stop**; a shell's row opens its output (asked every 2 s while open); a workflow's row its phases and agents. Nothing runs: nothing there. A foreground command that takes longer has **Run in background** on its card. A card of a background command says "running in the background", then how it ended; never "done" at once.
 
 **A subagent's card** opens its own conversation (read-only, live while it runs), with its type, time, tokens and tool uses.
 
@@ -82,9 +80,7 @@ Rules that hold (§1.9), and what is added to them:
 
 Switching the Claude account, signing in, and `!` shell commands stay in Terminal; Chat says so where you would look for them. No to-do list (no such tool here).
 
-## Who writes what
-
-One worktree, several builders at once: **write only your own files**; anything needed in another's goes in your report. Ignore a type error in a file that isn't yours. New files are created by "page frame" as empty shells, so nobody waits for another's import.
+## Where it is
 
 | Part | Files |
 |---|---|

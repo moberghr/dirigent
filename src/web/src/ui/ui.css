@@ -134,6 +134,14 @@ textarea {
   min-height: var(--control-h-sm);
 }
 
+/* Words that can be wider than their place (a prompt's answers beside the side pane) go on in a second line. */
+.wd-btn-wrap {
+  max-width: 100%;
+  padding-block: var(--space-1);
+  text-align: start;
+  white-space: normal;
+}
+
 /* ── Icon: a line drawing the size of a line of text, in its colour (ui/Icon.tsx) ───────────────────────── */
 .wd-icon {
   flex: none;
@@ -280,9 +288,6 @@ textarea {
 .wd-ring-warn {
   color: var(--warn-fg);
 }
-.wd-ring-danger {
-  color: var(--del-fg);
-}
 .wd-ring-whole {
   stroke: var(--border);
 }
@@ -348,9 +353,10 @@ textarea {
 /* ── FoldCard: a card with a head that folds it (ui/FoldCard.tsx) ───────────────────────────────────────── */
 .wd-card {
   min-width: 0;
-  border: 1px solid var(--border);
+  /* A step from the page in every theme, light or dark, without a colour of its own. */
+  border: 1px solid color-mix(in srgb, var(--fg) 14%, var(--bg));
   border-radius: var(--radius-xl);
-  background: var(--bg);
+  background: color-mix(in srgb, var(--fg) 4%, var(--bg));
   color: var(--fg);
   font-size: var(--text-md);
 }
@@ -435,6 +441,14 @@ textarea {
 /* One line (a summary beside buttons): a button's height until it is pulled taller. */
 .wd-textarea[rows='1'] {
   padding-block: var(--space-1);
+}
+/* The text of a card that has more in it (a message box with its tools): no frame, the card has one and shows the focus. */
+.wd-textarea.wd-textarea-bare {
+  padding: var(--space-3) var(--space-4) var(--space-1);
+  border: 0;
+  background: none;
+  box-shadow: none;
+  font-size: var(--text-lg);
 }
 /* The search field across the top of a palette (Ctrl+P, code search): no frame, a line under it. */
 .wd-input-bare {

@@ -2,6 +2,7 @@ import { diffLines } from 'diff';
 import { stripAnsi, type ChatItem } from '../../../core/chat/chat-view.js';
 import type { IconName } from '../ui/index.js';
 import { asWritten } from './chat.js';
+import { withoutMark } from './chat-composer.js';
 
 /**
  * PURE — a conversation's items as they are drawn: how each tool call goes and what it did, in words; which calls fold into one
@@ -49,6 +50,15 @@ const nothing = (): string => '';
 const theCommand = ({ command }: Obj): string =>
   firstLine(command) + (typeof command === 'string' && command.trim().includes('\n') ? ' …' : '');
 const theFile = field('file_path', 'notebook_path');
+/** The tools that are looked for: by their names, a server's without what it is called by, or by words. */
+const theTools = ({ query }: Obj): string => {
+  const [, names] = /^select:(.*)/.exec(firstLine(query)) ?? [];
+  if (names === undefined) return firstLine(query).replace(/^\+/, '');
+  return names
+    .split(',')
+    .map((name) => OF_SERVER.exec(name.trim())?.[2] ?? name.trim())
+    .join(', ');
+};
 
 interface Does {
   icon: IconName;
@@ -163,7 +173,7 @@ const TOOLS: Record<string, Does> = {
   ToolSearch: {
     icon: 'search',
     words: ['Look for tools', 'Looking for tools', 'Looked for tools'],
-    to: field('query'),
+    to: theTools,
     many: () => 'looked for tools',
   },
   TodoWrite: LIST,
@@ -197,7 +207,7 @@ const TOOLS: Record<string, Does> = {
 
 const usedOthers = (n: number): string => `used ${n} other tools`;
 /** `mcp__linear__create_issue`: the tool of a server. */
-const OF_SERVER = /^mcp__(.+?)__(.+)$/;
+export const OF_SERVER = /^mcp__(.+?)__(.+)$/;
 
 function doesOf(name: string): Does {
   if (Object.hasOwn(TOOLS, name)) return TOOLS[name];
@@ -465,12 +475,20 @@ export function whenSaid(time: string | undefined): { clock: string; whole: stri
 /** Without what only shapes it: **bold** is found as you read it. */
 const plainly = (words: string): string => words.replace(/[*`]/g, '').toLowerCase();
 
+/** What a call's line may say of how it goes, while the conversation doesn't tell which. */
+const EITHER: Partial<Record<CallState, CallState[]>> = { running: ['running', 'none'], background: ['background', 'stopped'] };
+
 /** What of an item is looked in: what was said, thought or printed, and a call's line; not what a call was given or gave. */
 function saidIn(item: ChatItem, roots: readonly string[]): string {
   if (item.kind === 'tool') {
-    const { object, where } = callWords(item.name, item.input, 'done', roots);
-    return `${item.name} ${object} ${where}`;
+    const state = callState(item, [], true);
+    const lines = (EITHER[state] ?? [state]).map((is) => {
+      const { verb, object, where } = callWords(item.name, item.input, is, roots);
+      return [verb, object, where && `in ${where}`].filter(Boolean).join(' ');
+    });
+    return [...lines, item.name].join('\n');
   }
+  if (item.kind === 'you') return withoutMark(item.text);
   return 'text' in item && item.kind !== 'tool-result' ? stripAnsi(item.text) : '';
 }
 

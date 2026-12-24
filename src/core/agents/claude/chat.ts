@@ -1,5 +1,6 @@
+import { isId } from '../../chat/chat-requests.js';
 import { PICTURE_TYPES, stripAnsi, type ChatRecord, type ChatTaskEnd } from '../../chat/chat-view.js';
-import { isId, isObj, str, type Obj } from './chat-json.js';
+import { isObj, str, type Obj } from './chat-json.js';
 import { DENIED_WITH_WORDS } from './chat-protocol.js';
 import { isMetaLine, NOT_TYPED } from './entries.js';
 import type { TranscriptEntry } from './transcript-entry.js';
@@ -27,7 +28,7 @@ function recordsOf(line: Obj): ChatRecord[] {
   if (isMetaLine(line as TranscriptEntry)) return [];
   switch (line.type) {
     case 'user':
-      return userRecords(isObj(line.message) ? line.message.content : null, wentOn(line.toolUseResult));
+      return userRecords(isObj(line.message) ? line.message.content : null, line.toolUseResult);
     case 'assistant':
       return assistantRecords(isObj(line.message) ? line.message.content : null);
     case 'system':
@@ -66,20 +67,31 @@ export const claudeLineTime = (line: unknown): string | undefined =>
 const wentOn = (result: unknown): boolean =>
   isObj(result) && (!!str(result.backgroundTaskId) || result.isAsync === true || result.status === 'async_launched');
 
+/**
+ * What a subagent answered. Its result's text has that among what is said to Claude alone (a head, its id, how to write to it:
+ * recorded, 2.1.358). '': it only began. Null: this doesn't say it, and the text is shown as it is.
+ */
+function answerOf(result: unknown): string | null {
+  if (!isObj(result) || !isId(result.agentId)) return null;
+  if (result.status === 'async_launched') return '';
+  return (result.status === 'completed' && resultText(result.content).trim()) || null;
+}
+
 /** A message's content as blocks (a plain string is one text block). */
 function blocksOf(content: unknown): Obj[] {
   if (typeof content === 'string') return [{ type: 'text', text: content }];
   return Array.isArray(content) ? content.filter(isObj) : [];
 }
 
-function userRecords(content: unknown, background = false): ChatRecord[] {
+/** `result`: of a line with a tool's result, that result as Claude Code keeps it for itself. */
+function userRecords(content: unknown, result?: unknown): ChatRecord[] {
   const blocks = blocksOf(content);
   // A line with a tool's result is Claude's own loop: a text beside it isn't yours.
   const loop = blocks.some((b) => b.type === 'tool_result');
   return blocks.flatMap((b): ChatRecord[] => {
     switch (b.type) {
       case 'tool_result':
-        return [resultRecord(b, background)];
+        return [resultRecord(b, result)];
       case 'text': {
         const text = str(b.text);
         if (!text.trim()) return [];
@@ -100,9 +112,9 @@ function userRecords(content: unknown, background = false): ChatRecord[] {
  */
 const REFUSED = /^(The user doesn't want to proceed with this tool use\.|\[Request interrupted by user for tool use\]$)/;
 
-function resultRecord(b: Obj, background: boolean): ChatRecord {
-  const text = resultText(b.content);
+function resultRecord(b: Obj, result: unknown): ChatRecord {
   const isError = b.is_error === true;
+  const text = (isError ? null : answerOf(result)) ?? resultText(b.content);
   const denied = isError && REFUSED.test(text);
   return {
     kind: 'tool-result',
@@ -111,7 +123,7 @@ function resultRecord(b: Obj, background: boolean): ChatRecord {
     text: denied && text.startsWith(DENIED_WITH_WORDS) ? text.slice(DENIED_WITH_WORDS.length) : text,
     isError,
     ...(denied && { denied }),
-    ...(background && !isError && { background }),
+    ...(!isError && wentOn(result) && { background: true }),
   };
 }
 
@@ -165,12 +177,13 @@ function resultText(content: unknown): string {
   if (content == null) return '';
   if (typeof content === 'string') return stripAnsi(content);
   if (!Array.isArray(content)) return JSON.stringify(content);
-  return stripAnsi(
-    content
-      .filter(isObj)
-      .map((b) => (b.type === 'text' ? str(b.text) : `[${str(b.type) || 'block'}]`))
-      .join('\n'),
-  );
+  return stripAnsi(content.filter(isObj).map(blockText).join('\n'));
+}
+
+function blockText(b: Obj): string {
+  if (b.type === 'text') return str(b.text);
+  // A tool that a search for tools found (recorded, 2.1.358).
+  return (b.type === 'tool_reference' && str(b.tool_name)) || `[${str(b.type) || 'block'}]`;
 }
 
 const ENDS = new Map<string | undefined, ChatTaskEnd['is']>([
@@ -186,6 +199,9 @@ function endOf(notification: string): { ended?: ChatTaskEnd } {
   const is = ENDS.get(inTag(notification, 'status'));
   return isId(toolId) && is ? { ended: { toolId, is } } : {};
 }
+
+/** What `/compact` prints (recorded, 2.1.358; in a terminal with a key's name behind it): its `compact_boundary` line says it already. */
+const COMPACTED = /^Compacted(?: \([^()\n]+ to see full summary\))?$/;
 
 const TAGGED = /<([a-z][\w-]*)>([\s\S]*?)<\/\1>/g;
 const inTag = (text: string, tag: string): string | undefined => new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(text)?.[1].trim();
@@ -212,7 +228,8 @@ function ownRecords(text: string): ChatRecord[] {
       case 'bash-stderr':
       case 'local-command-stdout':
       case 'local-command-stderr':
-        if (body) out.push({ kind: 'command-output', text: body, isError: tag.endsWith('stderr') });
+        if (!body || (tag === 'local-command-stdout' && COMPACTED.test(body))) break;
+        out.push({ kind: 'command-output', text: body, isError: tag.endsWith('stderr') });
         break;
       case 'task-notification':
         out.push({ kind: 'notice', text: inTag(body, 'summary') || `Background task ${inTag(body, 'status') || 'ended'}`, ...endOf(body) });

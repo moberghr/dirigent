@@ -165,7 +165,7 @@ describe('ChatMessages — tool calls', () => {
   it('one folded line: the tool, what about, how it went; open, its input and its result', async () => {
     show(tool('t1', 'Bash', { command: 'npm test', description: 'Run the tests' }), result('t1', '3 passed'));
     const line = button('npm test');
-    expect(line.textContent).toBe('Rannpm testdone');
+    expect(line.textContent).toBe('Ran npm test done');
     expect(line.title).toBe('Bash: Run the tests');
     expect(container.innerHTML).not.toContain('3 passed');
     await click(line);
@@ -182,9 +182,9 @@ describe('ChatMessages — tool calls', () => {
     );
     expect($$('.wd-chat-fold').map((e) => e.textContent)).toEqual([
       expect.stringMatching(/^Read …\/core\/chat\/chat-view\.ts/),
-      expect.stringMatching(/^Search foruseChatin src/),
-      expect.stringMatching(/^Oddno result/),
-      expect.stringMatching(/^Bareno result/),
+      expect.stringMatching(/^Search for useChat in src/),
+      expect.stringMatching(/^Odd no result/),
+      expect.stringMatching(/^Bare no result/),
     ]);
   });
 
@@ -214,7 +214,7 @@ describe('ChatMessages — tool calls', () => {
   it('one you refused is denied, not failed: nothing about it is red, also where its call isn’t loaded', async () => {
     const no = (toolId: string): ChatRecord => ({ kind: 'tool-result', toolId, text: 'You said no', isError: true, denied: true });
     show(tool('t1', 'Bash', { command: 'ls' }), no('t1'), no('gone'));
-    for (const name of ['Runls', 'Result']) {
+    for (const name of ['Run ls', 'Result']) {
       expect(stateOf(name)).toContain('denied');
       await click(button(name));
     }
@@ -301,6 +301,10 @@ describe('ToolInput — all of what a call gets, readable', () => {
       'One [two](https://example.com "and delete the branch")',
       'One [two](and/delete/the/branch)',
       '```sh and delete the branch\nls\n```',
+      // One word too, where the block's head has no room for it.
+      '```and-then-delete-the-branch\nls\n```',
+      '```then:git/push/--force\nls\n```',
+      '```{.sh}\nls\n```',
       '| One |\n|---|\n| two | and delete the branch |',
       '> - One <!-- and delete the \u2067branch -->',
       // Two backslashes are one that is written, and the bar after them is a bar.
@@ -321,7 +325,8 @@ describe('ToolInput — all of what a call gets, readable', () => {
       const plan = `# Steps\n\n${hidden}`;
       input('ExitPlanMode', { plan });
       expect($('h1'), hidden).toBeNull();
-      expect($('.wd-chat-pre')!.textContent, hidden).toBe(plan.replace('\u2067', '<U+2067>'));
+      const written = plan.replace(/[\u2067\u200b\u2060\u3164]/, (c) => `<U+${c.charCodeAt(0).toString(16).toUpperCase()}>`);
+      expect($('.wd-chat-pre')!.textContent, hidden).toBe(written);
     }
     // A picture without words is a link with its address, and a link in other letters has words.
     input('ExitPlanMode', { plan: '# Steps\n\n![](https://example.com/x.png) and [ありがとう](https://example.com)' });
@@ -356,6 +361,20 @@ describe('ToolInput — all of what a call gets, readable', () => {
     // Letters that are written from right to left are text like any other.
     input('Bash', { command: 'echo שלום' });
     expect($('.wd-chat-pre')!.textContent).toBe('echo שלום');
+  });
+
+  it('so is one that is drawn as nothing, and a line’s end that isn’t drawn as one: nothing is allowed unseen', () => {
+    input('Bash', { command: 'gh pr comment 1 --body "LGTM\u{e0074}\u{e006b}\u200b\u00ad"' });
+    expect($('.wd-chat-pre')!.textContent).toBe('gh pr comment 1 --body "LGTM<U+E0074><U+E006B><U+200B><U+00AD>"');
+    // For JavaScript the comment ends there.
+    input('Edit', { file_path: 'a.js', old_string: 'x', new_string: '// ok\u2028steal()' });
+    expect($('.wd-chat-line-added')!.textContent).toBe('+ // ok<U+2028>steal()');
+    input('PowerShell', { command: 'ls # all\rrm x\r\nls' });
+    expect($('.wd-chat-pre')!.textContent).toBe('ls # all<U+000D>rm x\nls');
+    // What only shapes the words you read stays: joined letters, an emoji of several.
+    const readable = 'echo "\u0645\u06cc\u200c\u062e \u{1f469}\u200d\u{1f4bb} \u2764\ufe0f"';
+    input('Bash', { command: readable });
+    expect($('.wd-chat-pre')!.textContent).toBe(readable);
   });
 
   it('whatever isn’t an object as JSON, and nothing for none', () => {
@@ -561,9 +580,47 @@ describe('ChatMessages — an item is drawn once', () => {
 
   it('what you opened stays open when its result comes, and shows it', async () => {
     show(tool('t', 'Bash', { command: 'ls' }));
-    await click(button('Runls'));
+    await click(button('Run ls'));
     show(tool('t', 'Bash', { command: 'ls' }), result('t', 'a file'));
     expect(container.textContent).toContain('a file');
+  });
+
+  it('thinking you opened stays open and a line of its own as more calls come', async () => {
+    const calls = (n: number) => Array.from({ length: n }, (_, i) => [tool(`c${i}`, 'Bash', { command: `c${i}` }), result(`c${i}`, 'x')]);
+    const [first, ...rest] = calls(4);
+    const thought: ChatRecord = { kind: 'thinking', text: 'is it the redirect?' };
+    show(...first, thought);
+    await click(button('Thinking'));
+    show(...first, thought, ...rest.flat());
+    expect(container.textContent).toContain('is it the redirect?');
+  });
+
+  it('calls you opened, several in one line, stay open and the same line as others join it, older ones and new ones', async () => {
+    const at = (from: number, to: number) =>
+      list(
+        chatItems(
+          Array.from({ length: to - from }, (_, i): ChatMessage => {
+            const n = from + i;
+            return { at: n, records: n % 2 ? [result(`c${n - 1}`, 'x')] : [tool(`c${n}`, 'Bash', { command: `c${n}` })] };
+          }),
+        ),
+        { live: { kind: 'text', text: 'and' } },
+      );
+    // The first line is the result of a call further up.
+    render(at(9, 14));
+    await click(button('Ran 2 commands'));
+    await click(button('Ran c12'));
+    const inIt = button('Ran c12');
+    for (const [from, to, words] of [
+      [6, 14, 'Ran 4 commands'],
+      [2, 14, 'Ran 6 commands'],
+      [2, 18, 'Ran 8 commands'],
+    ] as const) {
+      render(at(from, to));
+      expect(button(words).getAttribute('aria-expanded')).toBe('true');
+      expect(button('Ran c12')).toBe(inIt);
+      expect(inIt.getAttribute('aria-expanded')).toBe('true');
+    }
   });
 
   it('of a long conversation the newest are drawn first, then the rest bit by bit, also while its agent writes', () => {
@@ -1104,6 +1161,10 @@ describe('ChatView — what it puts together', () => {
     key(find, 'Enter');
     expect($('.wd-chat-find')!.textContent).toContain('1 of 2');
     expect(scrolledTo.at(-1)).toContain('one probe');
+    // Pressed again from elsewhere, the keyboard is in it, its words there to be written over.
+    act(() => $('.wd-chat-list')!.focus());
+    key($('.wd-chat-list')!, 'f', { ctrlKey: true });
+    expect([document.activeElement, find.selectionStart, find.selectionEnd]).toEqual([find, 0, 5]);
     key(find, 'Escape');
     expect($('.wd-chat-find')).toBeNull();
     expect(document.activeElement).toBe($('textarea'));
@@ -1466,20 +1527,41 @@ describe('ChatView — answering', () => {
   });
 });
 
+describe('ChatView — answering one of two', () => {
+  it('the first answer comes back while you write in the second prompt: the keyboard stays there', async () => {
+    const { onAnswer, settle } = answering();
+    const later: Ask = { ...bash, id: 'ask-2', at: '2026-12-01T10:00:05Z', toolId: 't2' };
+    const showing = (...asks: Ask[]) => render(view(chatWith({ asks, answer: onAnswer, state: state({ work: 'working', asks }) })));
+    showing(bash, later);
+    button('Allow').focus();
+    await click(button('Allow'));
+    showing(later);
+    const second = $$('.wd-chat-ask')[1];
+    await click([...second.querySelectorAll('button')].find((b) => b.textContent === 'Deny and say what to do instead')!);
+    const field = second.querySelector('input')!;
+    expect(document.activeElement).toBe(field);
+    await settle({ ok: true });
+    expect(document.activeElement).toBe(field);
+  });
+});
+
 describe('ChatView — where you read', () => {
-  /** A layout, which jsdom has none of: the window is 400 px high, and each item 100, or as `tall` says of its text. */
-  const layout = { height: 400, tall: new Map<string, number>() };
+  /** A layout, which jsdom has none of: the window is 400 px high, each item 100, or as `tall` says of its text, and `under` the last is a space. */
+  const layout = { height: 400, under: 0, tall: new Map<string, number>() };
   const sizes = new Set<() => void>();
   const scroller = () => $('.wd-chat-list')!;
   const items = () => $$('.wd-chat-item');
   const heightOf = (item: Element) => layout.tall.get(item.textContent!) ?? (item.querySelector('.wd-chat-fold-body') ? 500 : 100);
   /** The line that asks for older messages stands above the first item. */
   const lead = () => ($('.wd-chat-older') ? 50 : 0);
-  const total = () => items().reduce((sum, i) => sum + heightOf(i), lead());
+  const total = () => items().reduce((sum, i) => sum + heightOf(i), lead()) + layout.under;
+  /** How high all of the list is: its content, or down to where what holds the place ends (chat.css: as high as the window). */
+  const high = () => Math.max(total(), Number.parseFloat($('.wd-chat-held')?.style.top || '0') + layout.height);
   let top = 0;
 
   beforeEach(() => {
     layout.height = 400;
+    layout.under = 0;
     layout.tall.clear();
     top = 0;
     vi.stubGlobal(
@@ -1500,9 +1582,9 @@ describe('ChatView — where you read', () => {
       return only(this, () => layout.height);
     });
     vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
-      return only(this, () => Math.max(layout.height, total()));
+      return only(this, high);
     });
-    const clamped = (to: number) => Math.max(0, Math.min(to, Math.max(layout.height, total()) - layout.height));
+    const clamped = (to: number) => Math.max(0, Math.min(to, high() - layout.height));
     vi.spyOn(Element.prototype, 'scrollTop', 'get').mockImplementation(function (this: Element) {
       return only(this, () => (top = clamped(top)));
     });
@@ -1571,11 +1653,120 @@ describe('ChatView — where you read', () => {
     expect(placeOf('m10')).toBe(-50);
   });
 
+  describe('the list gets shorter and high again before a frame is drawn, and was laid out in between', () => {
+    const shrinks: Array<[string, () => void]> = [
+      ['its content', () => (layout.tall.set('m9', 60), void scroller().scrollTop, layout.tall.set('m9', 130))],
+      ['its window gets higher, and lower again', () => ((layout.height = 460), void scroller().scrollTop, (layout.height = 380))],
+    ];
+    /** A browser moves a list up that got too short for its place, and says so only with the next frame. */
+    const said = () => act(() => void scroller().dispatchEvent(new Event('scroll')));
+
+    it.each(shrinks)('%s: at the end you stay there', (_, shrink) => {
+      draw({ items: messages(0, 10) });
+      for (let i = 0; i < 3; i++) {
+        shrink();
+        said();
+        expect(container.textContent).not.toContain('↓');
+        laidOut();
+        expect(atEnd()).toBe(true);
+      }
+      // A step up of yours in that very frame counts.
+      shrink();
+      scrollTo(top - 5);
+      laidOut();
+      expect(button('To the newest')).toBeTruthy();
+    });
+
+    it.each(shrinks)('%s: what you read near the end keeps its place', (_, shrink) => {
+      draw({ items: messages(0, 10) });
+      scrollTo(590);
+      const was = placeOf('m7');
+      shrink();
+      said();
+      laidOut();
+      expect(placeOf('m7')).toBe(was);
+    });
+
+    it('shorter for a whole frame: what you read near the end is back in its place after it, and it doesn’t follow the end again', () => {
+      draw({ items: messages(0, 10) });
+      scrollTo(590);
+      const was = placeOf('m7');
+      for (const m9 of [40, 150]) {
+        layout.tall.set('m9', m9);
+        laidOut();
+        said();
+      }
+      expect(placeOf('m7')).toBe(was);
+      draw({ items: messages(0, 12) });
+      expect(placeOf('m7')).toBe(was);
+      expect(button('Something new')).toBeTruthy();
+    });
+
+    it('so is a long text that is all there is in view, which goes a frame before its message is there', () => {
+      layout.tall.set('m9', 900).set('m10', 900);
+      draw({ items: messages(0, 10) });
+      scrollTo(top - 5);
+      const was = top;
+      draw({ items: messages(0, 9) });
+      said();
+      draw({ items: [...messages(0, 9), ...messages(10, 11)] });
+      said();
+      laidOut();
+      expect(top).toBe(was);
+      expect(container.textContent).toContain('↓');
+    });
+
+    it('shorter for good, nothing is left under it', () => {
+      draw({ items: messages(0, 10) });
+      draw({ items: messages(0, 8) });
+      expect([top, high()]).toEqual([400, 800]);
+    });
+  });
+
   it('a small step up is enough to be let go: text that grows doesn’t pull you back', () => {
     draw({ items: messages(0, 10) });
     scrollTo(590);
     draw({ items: messages(0, 12) });
     expect(top).toBe(590);
+  });
+
+  it('what stands under it goes, a prompt you answered, and you see the end: you are there again', () => {
+    layout.height = 250;
+    draw({ items: messages(0, 10) });
+    scrollTo(700);
+    expect(button('To the newest')).toBeTruthy();
+    layout.height = 400;
+    laidOut();
+    expect([atEnd(), container.textContent!.includes('↓')]).toEqual([true, false]);
+    draw({ items: messages(0, 14) });
+    expect(atEnd()).toBe(true);
+    // Not where you don't see it.
+    scrollTo(300);
+    layout.height = 500;
+    laidOut();
+    draw({ items: messages(0, 15) });
+    expect(top).toBe(300);
+  });
+
+  it('a place it went to stays, also where that is the end; once that is let go, the end is the end', () => {
+    const scrolls = Element.prototype as { scrollIntoView?: unknown };
+    scrolls.scrollIntoView = () => (top = total() - layout.height);
+    try {
+      draw({ items: messages(0, 10) });
+      act(() => void page().toItem('1009:0'));
+      const was = placeOf('m9');
+      expect(atEnd()).toBe(true);
+      draw({ items: messages(0, 12) });
+      expect([placeOf('m9'), atEnd()]).toEqual([was, false]);
+
+      act(() => void page().toItem('1011:0'));
+      act(() => void $('.wd-chat')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true })));
+      act(() => button('Close the search').click());
+      draw({ items: messages(0, 14) });
+      expect(atEnd()).toBe(true);
+    } finally {
+      delete scrolls.scrollIntoView;
+    }
   });
 
   it('a button leads to the newest, and says when something new came since', async () => {
@@ -1687,6 +1878,35 @@ describe('ChatView — where you read', () => {
     expect(placeOf('n0')).toBe(150);
   });
 
+  it('a press counts also when text that comes in meanwhile moves the button away from under it', async () => {
+    const chat = chatWith({ items: messages(0, 1), pending: [mine('go on', 'waits')], state: state({ work: 'working' }) });
+    render(view(chat));
+    /** Down on it, it moves, and up again. As a browser does it: the button gets a click only where you let go over it. */
+    const press = async (movedBy: number, { upAt = 110, detail = 1 } = {}) => {
+      const back = button('Take back');
+      let y = 100;
+      vi.spyOn(back, 'getBoundingClientRect').mockImplementation(() => ({ left: 10, right: 90, top: y, bottom: y + 24 }) as DOMRect);
+      const mouse = (type: string, to: Element, clientY: number) =>
+        act(async () => void to.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: 50, clientY, detail })));
+      await mouse('mousedown', back, 110);
+      y += movedBy;
+      const over = upAt >= y && upAt <= y + 24;
+      await mouse('mouseup', over ? back : $('.wd-chat-list')!, upAt);
+      if (over) await mouse('click', back, upAt);
+      vi.mocked(back.getBoundingClientRect).mockRestore();
+    };
+    await press(24);
+    expect(chat.remove).toHaveBeenCalledExactlyOnceWith('go on');
+    await press(0);
+    expect(chat.remove).toHaveBeenCalledTimes(2);
+    // Let go elsewhere, as you do when you don't want it after all; and the second click of a double click.
+    await press(0, { upAt: 300 });
+    await press(24, { detail: 2 });
+    // One that is over is over.
+    await act(async () => void document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 50, clientY: 110 })));
+    expect(chat.remove).toHaveBeenCalledTimes(2);
+  });
+
   it('your own message brings you to the end', async () => {
     render(view(chatWith({ items: messages(0, 20) })));
     laidOut();
@@ -1712,11 +1932,11 @@ describe('ChatView — where you read', () => {
 
     it('comes into view, its own line at the top when it is too high for that; folded again, you are at the end', async () => {
       draw({ items: withCall });
-      await click(button('Ranls'));
+      await click(button('Ran ls'));
       laidOut();
-      expect(placeOf('Ranls')).toBe(8);
+      expect(placeOf('Ran ls')).toBe(8);
       expect(button('To the newest')).toBeTruthy();
-      await click(button('Ranls'));
+      await click(button('Ran ls'));
       laidOut();
       expect(atEnd()).toBe(true);
       expect(container.textContent).not.toContain('↓');
@@ -1725,11 +1945,11 @@ describe('ChatView — where you read', () => {
     it('fits: you stay at the end, but its line doesn’t go for what comes after it', async () => {
       layout.height = 560;
       draw({ items: withCall });
-      await click(button('Ranls'));
+      await click(button('Ran ls'));
       laidOut();
-      expect([placeOf('Ranls'), atEnd()]).toEqual([60, true]);
+      expect([placeOf('Ran ls'), atEnd()]).toEqual([60, true]);
       draw({ items: [...messages(0, 9), ...more] });
-      expect([placeOf('Ranls'), atEnd()]).toEqual([8, false]);
+      expect([placeOf('Ran ls'), atEnd()]).toEqual([8, false]);
       expect(button('Something new')).toBeTruthy();
       // Once you scroll, it is as ever.
       scrollTo(total() - layout.height);
@@ -1738,14 +1958,34 @@ describe('ChatView — where you read', () => {
       expect(atEnd()).toBe(true);
     });
 
+    it('the last there is: at the end you stay there, past the space under it too', async () => {
+      layout.height = 600;
+      layout.under = 24;
+      draw({ items: withCall });
+      await click(button('Ran ls'));
+      laidOut();
+      expect([placeOf('Ran ls'), atEnd()]).toEqual([76, true]);
+      expect(container.textContent).not.toContain('↓');
+    });
+
+    it('the last there is, and you read above its end: what is in view already stays there', async () => {
+      layout.height = 700;
+      layout.under = 600;
+      draw({ items: withCall });
+      scrollTo(750);
+      await click(button('Ran ls'));
+      laidOut();
+      expect([placeOf('Ran ls'), button('To the newest')]).toEqual([150, expect.anything()]);
+    });
+
     it('stays where it is when all of it is in view already', async () => {
       const call = itemsOf(tool('t', 'Bash', { command: 'ls' }), result('t', 'x'));
       layout.height = 700;
       draw({ items: [...messages(-3, 0), ...call, ...messages(0, 9)] });
       scrollTo(250);
-      await click(button('Ranls'));
+      await click(button('Ran ls'));
       laidOut();
-      expect(placeOf('Ranls')).toBe(50);
+      expect(placeOf('Ran ls')).toBe(50);
     });
   });
 

@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { asSpoken, forgetSpoken, useChatDictation, type ChatDictation, type Note } from '../../hooks/use-chat-dictation.js';
 import { useChatActs, useChatPage, useChatPart } from '../../hooks/use-chat-page.js';
 import { changeDraft, draftOf, EMPTY_DRAFT, keepDraft, onScreen, type ChatDraft, type PutDraft } from '../../state/chat.js';
-import { commandBegun, mentionOf, modeAfter, needsTerminal, panelOfCommand, yourWords } from '../../state/chat-composer.js';
+import { commandBegun, mentionOf, modeAfter, needsTerminal, panelOfCommand, withoutMark, yourWords } from '../../state/chat-composer.js';
 import { panelOf } from '../../state/chat-panels.js';
 import { modeName } from '../../state/chat-status.js';
 import { modalOpen } from '../../state/modal-open.js';
@@ -25,10 +25,12 @@ const RING = <ChatContextRing />;
  * is there again when you come back. Whatever else writes in the box adds to it or can be undone: nothing you wrote is lost.
  */
 export function ChatComposer() {
-  const { store, session, name, closed, shown, asks, onSwitch, openPanel, toEnd, showPicture, say: sayOver } = useChatPage();
+  const page = useChatPage();
+  const { store, session, name, closed, shown, asks, onSwitch, openPanel, toEnd, showPicture, say: sayOver } = page;
   const { send: sendIt, stop: stopIt, edit, set } = useChatActs();
-  const { working, queued, ownAbout } = useChatPart((chat) => ({
+  const { working, mode, queued, ownAbout } = useChatPart((chat) => ({
     working: chat.state?.work === 'working',
+    mode: chat.state?.mode,
     queued: chat.state?.queued ?? 0,
     ownAbout: chat.ownAbout,
   }));
@@ -77,11 +79,12 @@ export function ChatComposer() {
     // What you say goes at the end of it: there you see it.
     if (mic !== 'off') box.current?.scrollTo?.({ top: box.current.scrollHeight });
   }, [mic, text]);
-  const recall = useRecall(box, now, type);
+  const { recall, recalled } = useRecall(box, text, now, type);
 
   const suggested = useChatSuggest({
     text,
     caret,
+    recalled,
     onCommand: (command, atOnce) => {
       const panel = atOnce && !pictures.length ? panelOfCommand(command, ownAbout?.commands) : null;
       const begun = commandBegun(text) !== null;
@@ -132,6 +135,7 @@ export function ChatComposer() {
   // ---- Sending it ----
 
   const empty = !text.trim() && !pictures.length;
+  const canSend = !closed && !empty;
   const held = heldBack === draft;
   const pictureWaits = pictures.some((p) => p.error)
     ? "A picture couldn't be kept: remove it, or paste it again."
@@ -176,15 +180,18 @@ export function ChatComposer() {
   const [modeSaid, setModeSaid] = useState('');
   /** The one you asked for, until its agent says another one than it did then. */
   const asked = useRef<{ mode: string; was: string | null } | null>(null);
+  useEffect(() => {
+    if (asked.current && asked.current.was !== mode) asked.current = null;
+  }, [mode]);
   const nextMode = async (): Promise<void> => {
     const { about, state } = store.view();
     if (!state || state.work === 'starting' || !about) return tell({ text: 'Its permission mode can be set once its agent runs.' });
-    const mode = modeAfter(about.modes, asked.current?.was === state.mode ? asked.current.mode : state.mode);
-    if (!mode) return;
-    asked.current = { mode, was: state.mode };
-    setModeSaid(`Permission mode: ${modeName(mode)}`);
+    const next = modeAfter(about.modes, asked.current?.was === state.mode ? asked.current.mode : state.mode);
+    if (!next) return;
+    asked.current = { mode: next, was: state.mode };
+    setModeSaid(`Permission mode: ${modeName(next)}`);
     sayOver(null);
-    const told = await set({ mode });
+    const told = await set({ mode: next });
     if (told.ok) return;
     asked.current = null;
     setModeSaid('');
@@ -200,6 +207,10 @@ export function ChatComposer() {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       send();
+    } else if (e.key === 'Escape' && page.panel) {
+      // It stands over the box, and hears its keys only while the focus is in it.
+      e.preventDefault();
+      openPanel(null);
     } else if (e.key === 'Escape' && mic !== 'off') {
       e.preventDefault();
       dictation.settle();
@@ -239,6 +250,7 @@ export function ChatComposer() {
         <div className="wd-chat-composer-row">
           <TextArea
             ref={box}
+            bare
             rows={1}
             className="wd-chat-composer-text"
             aria-label={`Message to ${name}`}
@@ -295,11 +307,10 @@ export function ChatComposer() {
             {(!working || !empty) && (
               <IconButton
                 icon="arrow-up"
-                variant="primary"
-                className="wd-chat-composer-send"
+                variant={canSend ? 'primary' : 'secondary'}
                 label="Send"
                 title="Send (Enter; Shift+Enter is a new line)"
-                disabled={!!closed || empty}
+                disabled={!canSend}
                 onClick={() => send()}
               />
             )}
@@ -341,7 +352,10 @@ export function ChatComposer() {
       )}
       {held && !pictureWaits && command && (
         <div className="wd-chat-composer-terminal" role="alert">
-          <p className="wd-chat-quiet">/{command} isn&apos;t one of the commands that work without a terminal, so it wasn&apos;t sent.</p>
+          <p className="wd-chat-quiet">
+            {command === '!' ? 'A ! command needs a terminal' : `/${command} isn't one of the commands that work without a terminal`}, so it
+            wasn&apos;t sent.
+          </p>
           <Button
             size="sm"
             disabled={!!closed}
@@ -404,7 +418,6 @@ function Stop({ off, queued, onStop }: { off: boolean; queued: number; onStop: (
     <IconButton
       icon="stop"
       variant="secondary"
-      className="wd-chat-composer-send"
       label={stopping ? 'Stopping…' : 'Stop'}
       title="End its turn (Esc)"
       disabled={off || stopping}
@@ -487,26 +500,31 @@ function useClearCorner(shown: boolean, pictures: boolean, hearing: boolean): vo
 /**
  * ↑ in a box without text: your last message, to be written again, and the one before with each ↑ after it; ↓ goes back. As soon
  * as you change it, or move in it, the arrows are the text's again. One that still waits for its turn is taken back for it, as
- * a terminal does: else you would send it twice. Returned: whether the key was used.
+ * a terminal does: else you would send it twice. `recall`: whether the key was used; `recalled`: the text is one of them, as it was.
  */
 function useRecall(
   box: RefObject<HTMLTextAreaElement | null>,
+  text: string,
   now: () => ChatDraft,
   type: (from: number, to: number, words: string) => void,
 ) {
   const { store } = useChatPage();
   const last = useRef<{ words: string; ago: number } | null>(null);
-  return (step: 1 | -1, takeBack: (id: string) => Promise<{ ok: boolean }>): boolean => {
-    const { text } = now();
-    const atEnd = !!box.current && caretOf(box.current) === text.length;
-    const from = text && atEnd && last.current?.words === text ? last.current.ago : 0;
-    if (!from && (text || step < 0)) return false;
+  useEffect(() => {
+    // Changed or sent: the same words again would be typed by you.
+    if (last.current?.words !== now().text) last.current = null;
+  }, [text, now]);
+  const recall = (step: 1 | -1, takeBack: (id: string) => Promise<{ ok: boolean }>): boolean => {
+    const written = now().text;
+    const atEnd = !!box.current && caretOf(box.current) === written.length;
+    const from = written && atEnd && last.current?.words === written ? last.current.ago : 0;
+    if (!from && (written || step < 0)) return false;
     const { items, pending, hasOlder, loadOlder } = store.view();
     const newest = pending.at(-1);
     if (!from && newest?.as === 'waits') {
       void takeBack(newest.id).then((told) => {
         // Its agent took it meanwhile: a copy of it, as of any other.
-        if (!told.ok && !now().text) type(0, 0, newest.text);
+        if (!told.ok && !now().text) type(0, 0, withoutMark(newest.text));
       });
       return true;
     }
@@ -515,10 +533,11 @@ function useRecall(
     const words = ago ? all.at(-ago) : '';
     if (words !== undefined) {
       last.current = { words, ago };
-      type(0, text.length, words);
+      type(0, written.length, words);
     } else if (hasOlder) loadOlder();
     return true;
   };
+  return { recall, recalled: !!text && last.current?.words === text };
 }
 
 // ---- The draft ----

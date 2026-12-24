@@ -8,8 +8,6 @@
   flex-direction: column;
   min-height: calc(var(--control-h-lg) + 2px);
   max-height: min(52vh, 480px);
-  border-color: var(--wd-chat-line);
-  background: var(--wd-chat-surface);
 }
 .wd-chat-running > .wd-card-head {
   flex: none;
