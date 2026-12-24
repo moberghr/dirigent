@@ -256,7 +256,7 @@ describe('formatPendingForPrompt', () => {
         author: 'copilot-pull-request-reviewer',
         body: long(n),
         url: `https://github.com/o/r/pull/1944#discussion_r${n}`,
-        where: `payfac-admin/src/pages/merchants/settlement-detail/tabs/tab-${n}.tsx:50`,
+        where: `shop-admin/src/pages/merchants/settlement-detail/tabs/tab-${n}.tsx:50`,
       })),
       { kind: 'review' as const, author: 'copilot-pull-request-reviewer', state: 'COMMENTED', body: long(7), url: 'u' },
     ];

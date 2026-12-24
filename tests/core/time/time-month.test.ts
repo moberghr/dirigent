@@ -125,7 +125,7 @@ describe('the Month view (monthWireOf)', () => {
     expect(w.tickets.find((t) => t.key === 'NEW-1')).toMatchObject({ placeholder: true });
   });
 
-  it('reported (SD-434 at 130 h, 0.5 h of leave from Sunday commits): a weekend’s own suggestion is shown, not counted', () => {
+  it('reported (APP-434 at 130 h, 0.5 h of leave from Sunday commits): a weekend’s own suggestion is shown, not counted', () => {
     const sat = w.days.find((d) => d.day === '2026-10-10')!;
     expect(sat.entries.length).toBeGreaterThan(0); // shown in its column
     const counted = (key: string) => w.tickets.find((t) => t.key === key)?.days ?? 0;

@@ -7,8 +7,8 @@ const links = (html: string) => [...new DOMParser().parseFromString(html, 'text/
 
 describe('markdownToHtml — links open outside the page', () => {
   it('a URL in a comment opens in a new tab, never in place', () => {
-    const all = links(markdownToHtml('see https://my.adventures.is and [docs](https://example.com/x)'));
-    expect(all.map((l) => l.getAttribute('href'))).toEqual(['https://my.adventures.is', 'https://example.com/x']);
+    const all = links(markdownToHtml('see https://my.example.com and [docs](https://example.com/x)'));
+    expect(all.map((l) => l.getAttribute('href'))).toEqual(['https://my.example.com', 'https://example.com/x']);
     for (const l of all) {
       expect(l.getAttribute('target')).toBe('_blank');
       expect(l.getAttribute('rel')).toBe('noopener noreferrer');

@@ -30,8 +30,12 @@ describe("a session's PR list (pure)", () => {
     expect(a.prs).toEqual([
       { url: url(3644), number: 3644, repoId: 'acme/shop-backend', sources: ['agent'], firstSeen: '2026-11-03T10:00:00.000Z' },
     ]);
-    const b = withPrSightings(a, [{ url: url(3644), number: 3644, branch: 'fix/SD-3999-webhook-nullable-columns', source: 'branch' }], NOW);
-    expect(b.prs[0]).toMatchObject({ sources: ['agent', 'branch'], branch: 'fix/SD-3999-webhook-nullable-columns' });
+    const b = withPrSightings(
+      a,
+      [{ url: url(3644), number: 3644, branch: 'fix/APP-3999-webhook-nullable-columns', source: 'branch' }],
+      NOW,
+    );
+    expect(b.prs[0]).toMatchObject({ sources: ['agent', 'branch'], branch: 'fix/APP-3999-webhook-nullable-columns' });
     // Nothing new: the same object, so nothing is written.
     expect(withPrSightings(b, [{ url: url(3644), number: 3644, source: 'agent' }], NOW)).toBe(b);
   });

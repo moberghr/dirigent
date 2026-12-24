@@ -60,7 +60,7 @@ describe('Restore brings a session back as it was before Archive', () => {
     await takeCheckpoint(scope, [{ name: 'api', root: wt }]);
     write(path.join(wt, 'CreateDoublePaymentCorrection.cs'), 'one-off\n');
     write(path.join(wt, 'appsettings.Development.json'), '{ "local": true }\n');
-    write(path.join(wt, '.vs', 'Payfac', 'v18', '.suo'), 'editor state');
+    write(path.join(wt, '.vs', 'Shop', 'v18', '.suo'), 'editor state');
     write(path.join(wt, 'bin', 'Debug', 'App.dll'), 'build output');
     const turnsBefore = loadManifest(scope).entries.map((e) => e.id);
     expect(turnsBefore).toHaveLength(2);
@@ -85,7 +85,7 @@ describe('Restore brings a session back as it was before Archive', () => {
     expect(read(path.join(wt, 'src', 'App.cs'))).toBe('changed, not committed\n');
     expect(read(path.join(wt, 'CreateDoublePaymentCorrection.cs'))).toBe('one-off\n');
     expect(read(path.join(wt, 'appsettings.Development.json'))).toBe('{ "local": true }\n');
-    expect(read(path.join(wt, '.vs', 'Payfac', 'v18', '.suo'))).toBe('editor state');
+    expect(read(path.join(wt, '.vs', 'Shop', 'v18', '.suo'))).toBe('editor state');
     expect(fs.existsSync(path.join(wt, 'bin'))).toBe(false);
     // Its turns are still there for the Diff tab: the refs and their manifest outlived the archive.
     expect(loadManifest(scope).entries.map((e) => e.id)).toEqual(turnsBefore);

@@ -339,8 +339,8 @@ describe('a long file name in the tree', () => {
   });
 
   it('a folder wraps only after a slash, never inside a name; the parts put back are the folder', () => {
-    const folder = 'src/Payfac.Services.Admin/Handlers/Onboarding';
-    expect(folderParts(folder)).toEqual(['src/', 'Payfac.Services.Admin/', 'Handlers/', 'Onboarding']);
+    const folder = 'src/Shop.Services.Admin/Handlers/Onboarding';
+    expect(folderParts(folder)).toEqual(['src/', 'Shop.Services.Admin/', 'Handlers/', 'Onboarding']);
     expect(folderParts(folder).join('')).toBe(folder);
     expect(folderParts('')).toEqual([]);
     expect(folderParts('one')).toEqual(['one']);

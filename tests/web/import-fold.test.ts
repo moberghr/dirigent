@@ -3,7 +3,7 @@ import { leadingImports } from '../../src/web/src/state/import-fold.js';
 
 describe('the import lines a new file starts with', () => {
   it('C#: the using block (blank lines inside it fold too, not the blank after it)', () => {
-    const lines = ['using MediatR;', 'using Microsoft.EntityFrameworkCore;', '', 'using Payfac.Core.Data;', '', 'namespace X;'];
+    const lines = ['using MediatR;', 'using Microsoft.EntityFrameworkCore;', '', 'using Shop.Core.Data;', '', 'namespace X;'];
     expect(leadingImports(lines)).toEqual({ first: 0, last: 3, count: 3 });
   });
 

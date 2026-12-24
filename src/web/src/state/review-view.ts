@@ -318,7 +318,7 @@ export function nameParts(name: string): string[] {
 }
 
 /**
- * A folder in the places it may wrap — after each `/`, never inside a folder's name: "src/|Payfac.Services.Admin/|
+ * A folder in the places it may wrap — after each `/`, never inside a folder's name: "src/|Shop.Services.Admin/|
  * Handlers". The views draw a break opportunity between the parts and let no word break (`.wd-review-folder`).
  */
 export function folderParts(folder: string): string[] {
