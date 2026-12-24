@@ -141,7 +141,7 @@ const realDeps: ChatRouteDeps = {
     // What it returns is where the host is reached with the host's own token: never passed on.
     if (!(await ensurePty(id))) throw new Error('its agent could not be started');
   },
-  markStopped: (id) => markAgentStopped(id).catch(() => {}),
+  markStopped: (id) => markAgentStopped(id).catch(swallow('record an agent a switch stopped')),
   isUp: chatIsUp,
   endReason: chatEndReason,
   picture: pastedImagePath,

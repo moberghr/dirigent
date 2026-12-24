@@ -204,8 +204,8 @@ export type ChatEvent =
   /** The answer to one of our requests, by its id. `said`: all that came with it, for the protocol alone to read (`told`, `did`,
    *  `holds`): it can hold an account, folders and tokens. */
   | { type: 'reply'; id: string; error?: string; model?: string; mode?: string; said?: unknown }
-  /** It asks something we don't know: `answer` is the line to write back, so it never waits on us. */
-  | { type: 'unknown'; answer: unknown };
+  /** It asks something we don't know: `answer` is the line to write back, so it never waits on us; `why` is for the log. */
+  | { type: 'unknown'; answer: unknown; why: string };
 
 /**
  * The lines between the PTY host and an agent without a terminal: one JSON value each way per line. Pure: the process and

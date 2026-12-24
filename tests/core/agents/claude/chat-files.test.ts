@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeProjectDir } from '../../../../src/core/agents/claude/activity.js';
 import { claudeAgent } from '../../../../src/core/agents/claude/adapter.js';
 import { readChatPage } from '../../../../src/core/chat/chat-page.js';
@@ -166,6 +166,16 @@ describe('the conversations it could go on with', () => {
     fs.writeFileSync(path.join(other, `${C}.jsonl`), lines([you('hi')]));
     expect(chat.conversations(session).map((c) => c.id)).toEqual([A]);
     fs.rmSync(other, { recursive: true });
+  });
+
+  it('one that can’t be read for a moment isn’t taken for an empty one from then on', () => {
+    conversation(A, [you('Fix the login')]);
+    vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('in use'), { code: 'EBUSY' });
+    });
+    expect(chat.conversations(session)).toEqual([]);
+    vi.restoreAllMocks();
+    expect(chat.conversations(session).map((c) => c.title)).toEqual(['Fix the login']);
   });
 
   it('at most the 50 newest, and a title that changed is read again', () => {

@@ -381,6 +381,7 @@ export class ChatProcess {
         this.replies.get(e.id)?.(e);
         return;
       case 'unknown':
+        logSwallowed(`answer ${this.name}`, new Error(e.why));
         return this.put(e.answer);
     }
   }
@@ -725,10 +726,7 @@ export class ChatProcess {
     if (this.childEnded()) return;
     const first = !this.stopping;
     this.stopping = true;
-    if (when === 'now') {
-      killTree(this.pty.pid);
-      return;
-    }
+    if (when === 'now') return this.killed(killTree(this.pty.pid));
     if (!first) return;
     if (this.turn) this.put(this.protocol.interrupt(randomUUID()));
     if (!this.turn && this.waiting) this.stopNext = true;
@@ -739,8 +737,12 @@ export class ChatProcess {
   private killAfter(ms: number): void {
     this.killTimer ??= setTimeout(() => {
       // Ours for certain: its exit isn't collected yet, so its pid is nobody else's. Without blocking the other sessions.
-      if (!this.childEnded()) killTreeAsync(this.pty.pid).catch(swallow(`stop ${this.name} (${this.pty.pid})`));
+      if (!this.childEnded()) void killTreeAsync(this.pty.pid).then((ok) => this.killed(ok));
     }, ms);
+  }
+
+  private killed(ok: boolean): void {
+    if (!ok) logSwallowed(`stop ${this.name}`, new Error(`its process ${this.pty.pid} couldn't be ended`));
   }
 
   /** Its process is gone and its output read: the last state to the followers, with what became of each message, then its exit to

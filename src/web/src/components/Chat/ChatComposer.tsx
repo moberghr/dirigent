@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { asSpoken, forgetSpoken, useChatDictation, type ChatDictation, type Note } from '../../hooks/use-chat-dictation.js';
+import type { Told } from '../../hooks/use-chat.js';
 import { useChatActs, useChatPage, useChatPart } from '../../hooks/use-chat-page.js';
 import { changeDraft, draftOf, EMPTY_DRAFT, keepDraft, onScreen, type ChatDraft, type PutDraft } from '../../state/chat.js';
 import { commandBegun, mentionOf, modeAfter, needsTerminal, panelOfCommand, withoutMark, yourWords } from '../../state/chat-composer.js';
@@ -222,7 +223,7 @@ export function ChatComposer() {
     } else if (e.key === 'Tab' && e.shiftKey) {
       e.preventDefault();
       void nextMode();
-    } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && recall(e.key === 'ArrowUp' ? 1 : -1, edit)) {
+    } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && recall(e.key === 'ArrowUp' ? 1 : -1, edit, sayOver)) {
       e.preventDefault();
     }
   };
@@ -514,7 +515,7 @@ function useRecall(
     // Changed or sent: the same words again would be typed by you.
     if (last.current?.words !== now().text) last.current = null;
   }, [text, now]);
-  const recall = (step: 1 | -1, takeBack: (id: string) => Promise<{ ok: boolean }>): boolean => {
+  const recall = (step: 1 | -1, takeBack: (id: string) => Promise<Told>, say: (why: string | null) => void): boolean => {
     const written = now().text;
     const atEnd = !!box.current && caretOf(box.current) === written.length;
     const from = written && atEnd && last.current?.words === written ? last.current.ago : 0;
@@ -522,9 +523,13 @@ function useRecall(
     const { items, pending, hasOlder, loadOlder } = store.view();
     const newest = pending.at(-1);
     if (!from && newest?.as === 'waits') {
+      say(null);
       void takeBack(newest.id).then((told) => {
-        // Its agent took it meanwhile: a copy of it, as of any other.
-        if (!told.ok && !now().text) type(0, 0, withoutMark(newest.text));
+        if (told.ok) return;
+        // Its agent took it meanwhile: a copy of it, as of any other. One that still waits there would be sent twice.
+        const waits = store.view().pending.some((m) => m.id === newest.id && m.as === 'waits');
+        if (waits) say(told.error);
+        else if (!now().text) type(0, 0, withoutMark(newest.text));
       });
       return true;
     }

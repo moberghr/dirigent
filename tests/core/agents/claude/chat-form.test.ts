@@ -121,7 +121,7 @@ describe('a form', () => {
       // Not a decline: that would say that you said no.
       const error = "Dirigent can't show this form or link, so nobody can answer it";
       const response = { subtype: 'error', request_id: 'form-1', error };
-      expect(e, JSON.stringify(x)).toEqual({ type: 'unknown', answer: { type: 'control_response', response } });
+      expect(e, JSON.stringify(x)).toEqual({ type: 'unknown', answer: { type: 'control_response', response }, why: error });
     }
   });
 });

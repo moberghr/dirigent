@@ -169,7 +169,7 @@ export interface Answer<A> {
   away: string | null;
   /** Why it didn't answer. */
   error: string | null;
-  /** Ask it (once more). What it said before stays until then. */
+  /** Ask it (once more). What it said before stays until then, but not once it can't be asked: what it does then may change it. */
   again: () => void;
 }
 
@@ -181,7 +181,7 @@ export function useAnswer<Q extends ChatQuery>(question: Q, not: string | null =
   const [n, setN] = useState(0);
   const asked = JSON.stringify(question);
   useEffect(() => {
-    if (away) return;
+    if (away) return setHeard({ answer: null, error: null });
     let gone = false;
     void ask(JSON.parse(asked) as Q).then((h) => {
       if (!gone) setHeard((was) => (h.ok ? { answer: h.answer, error: null } : { ...was, error: h.error }));

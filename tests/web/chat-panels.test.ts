@@ -675,6 +675,45 @@ describe('ChatPanels', () => {
       expect($('.wd-btn-danger')).toBeNull();
     });
 
+    it('after a turn only what is known since then is shown: never the files from before it, nor their button', async () => {
+      const ask = vi.fn(async () => ({ ok: true, answer: structuredClone(rewind) }) as unknown);
+      const page = await open(at, { yours, ask: ask as unknown as Chat['ask'] });
+      expect(rows()).toEqual(['src/a.ts', 'src/b.ts']);
+      const turn = async () => {
+        await act(async () => page.store.say({ state: stateWith({ work: 'working' }) }));
+        await act(async () => page.store.say({ state: stateWith() }));
+      };
+      let tell = (_: unknown): void => {};
+      ask.mockReturnValueOnce(new Promise((resolve) => (tell = resolve)));
+      await turn();
+      expect([said().includes('Asking Claude'), rows(), $('.wd-btn-danger')]).toEqual([true, [], null]);
+      await act(async () => tell({ ok: true, answer: { ...rewind, files: ['src/a.ts', 'src/b.ts', 'src/new.ts'] } }));
+      expect(rows()).toEqual(['src/a.ts', 'src/b.ts', 'src/new.ts']);
+
+      ask.mockResolvedValueOnce({ ok: false, error: 'it did not answer' });
+      await turn();
+      expect([$('.wd-chat-bad')!.textContent, rows(), $('.wd-btn-danger')]).toEqual(['it did not answer', [], null]);
+      await click(button('Try again'));
+      expect(button('Put these files back')).toBeTruthy();
+    });
+
+    it('other files than you were shown are never put back: you see them first', async () => {
+      const now = { ...rewind, files: ['src/a.ts', 'src/mine.ts'] };
+      const ask = vi.fn(async () => ({ ok: true, answer: structuredClone(now) }) as unknown);
+      ask.mockResolvedValueOnce({ ok: true, answer: rewind });
+      const page = await open(at, { yours, ask: ask as unknown as Chat['ask'] });
+      await click(button('Put these files back'));
+      expect(page.store.view().act).not.toHaveBeenCalled();
+      expect($('.wd-chat-bad')!.textContent).toMatch(/^Nothing was put back: this has changed/);
+      expect(rows()).toEqual(['src/a.ts', 'src/mine.ts']);
+      ask.mockResolvedValueOnce({ ok: false, error: 'it did not answer' });
+      await click(button('Put these files back'));
+      expect(page.store.view().act).not.toHaveBeenCalled();
+      expect($('.wd-chat-bad')!.textContent).toBe('it did not answer');
+      await click(button('Put these files back'));
+      expect(page.store.view().act).toHaveBeenCalledExactlyOnceWith({ do: 'rewind', messageId: 'm1' });
+    });
+
     it('nor while a subagent or a workflow runs on in the background: it is named, and has a Stop of its own; a command isn’t in the way', async () => {
       const ask = answers({ rewind });
       const task = { id: 't1', name: 'Tidy <b>up</b>', background: true, is: 'running' as const, startedAt: '2026-12-24T10:00:00Z' };

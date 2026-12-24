@@ -337,7 +337,7 @@ function requestEvents(line: Obj): ChatEvent[] {
     what.subtype === 'elicitation'
       ? "Dirigent can't show this form or link, so nobody can answer it"
       : `Dirigent does not know this request: ${str(what.subtype) || 'it has no name'}`;
-  return [{ type: 'unknown', answer: { type: 'control_response', response: { subtype: 'error', request_id: id, error } } }];
+  return [{ type: 'unknown', answer: { type: 'control_response', response: { subtype: 'error', request_id: id, error } }, why: error }];
 }
 
 /** A permission prompt or a question menu, with `at` left '' for the process to stamp (a pure reader has no clock); null: it doesn't say what it asks. */

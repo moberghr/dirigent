@@ -3,6 +3,7 @@ import { findSession } from '../../core/sessions/web-state.js';
 import { loadHistory } from '../../core/sessions/history.js';
 import { chatIsUp, disposePty, ensurePty, peekPty, ptyForm, ptyPids, readPtyScreen } from '../../core/pty/pty-pool.js';
 import { internalRunPids } from '../../core/diff/checkpoint-summary.js';
+import { swallow } from '../../core/platform/best-effort.js';
 import { isPidAlive } from '../../core/platform/process.js';
 import { agentsBySession } from '../../core/sessions/live-agents.js';
 import { liveAgents } from '../../core/agents/index.js';
@@ -138,8 +139,8 @@ function realDeps(app: Hono): ControlDeps {
       await disposePty(id);
       if (!ran) return;
       // Stopped mid-turn it says no more: its turn is over, as at a switch.
-      await markTurnStopped(id).catch(() => {});
-      await markAgentStopped(id).catch(() => {});
+      await markTurnStopped(id).catch(swallow('record the turn a stop cut off'));
+      await markAgentStopped(id).catch(swallow('record a stop'));
     },
     screen: readPtyScreen,
     lastReply: (id) => {

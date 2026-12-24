@@ -16,6 +16,7 @@ import {
 } from '../../../src/core/chat/chat-live.js';
 import { getAiTool } from '../../../src/core/platform/ai-launcher.js';
 import { getConfigPath } from '../../../src/core/platform/config.js';
+import { getLogPath } from '../../../src/core/platform/logger.js';
 import { collectingReporter, withReporter } from '../../../src/core/platform/report.js';
 import { ChatProcess } from '../../../src/core/pty/chat-process.js';
 import { PtyHostClient } from '../../../src/core/pty/pty-host-client.js';
@@ -24,6 +25,12 @@ import { PtyRegistry, type PtyLike } from '../../../src/core/pty/pty-registry.js
 import { savePastedImage, pastedImagePath } from '../../../src/core/sessions/pasted-images.js';
 import { readReadings, usageDir } from '../../../src/core/usage/usage-store.js';
 import { isAlive, killTree, runAll } from '../../functional/fixtures/processes.js';
+
+const kill = vi.hoisted(() => ({ fails: false }));
+vi.mock('../../../src/core/platform/process.js', async (original) => {
+  const own = await original<typeof import('../../../src/core/platform/process.js')>();
+  return { ...own, killTree: (pid: number) => !kill.fails && own.killTree(pid) };
+});
 
 /**
  * An agent without a terminal, on a stand-in for `claude` (tests/fixtures/fake-claude-stream.cjs: what it does is chosen
@@ -65,6 +72,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  kill.fails = false;
   if (fs.existsSync(pids)) started.push(...fs.readFileSync(pids, 'utf-8').split('\n').filter(Boolean).map(Number));
   await runAll([...started.map((pid) => () => killTree(pid)), () => fs.rmSync(getConfigPath(), { force: true })]);
 });
@@ -74,7 +82,9 @@ type Spec = ConstructorParameters<typeof ChatProcess>[0];
 
 /** The environment a shell gives, with the stand-in first on PATH. */
 function env(more: Record<string, string> = {}): Record<string, string> {
-  const own = Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined && e[0].toUpperCase() !== 'PATH');
+  // What a Claude these tests are run from says of itself is none of a shell's.
+  const others = /^(PATH|CLAUDE.*)$/i;
+  const own = Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined && !others.test(e[0]));
   const PATH = [bin, process.env.PATH ?? ''].join(path.delimiter);
   return { ...Object.fromEntries(own), PATH, FAKE_CLAUDE_PIDS: pids, FAKE_CLAUDE_LOG: log, ...more };
 }
@@ -193,6 +203,7 @@ const lines = (file: string): unknown[] =>
     .filter(Boolean)
     .map((l) => JSON.parse(l) as unknown);
 const logged = () => lines(log) as Logged[];
+const debugLog = () => fs.readFileSync(getLogPath(), 'utf-8');
 const requestOf = (line: Record<string, unknown>) => (line.request as { subtype?: string } | undefined)?.subtype ?? '';
 /** What Dirigent asks it by itself, beside whatever it does. */
 const OWN_QUESTIONS = ['get_settings', 'get_context_usage'];
@@ -781,6 +792,7 @@ describe('what it asks', () => {
   it('something nobody knows is answered, so it never waits on us', async () => {
     const c = await ready();
     expect(await c.say('unknown request')).toBe('It was answered: Dirigent does not know this request: made_up_request');
+    expect(debugLog()).toMatch(/answer .*does not know this request: made_up_request/);
   });
 });
 
@@ -1198,6 +1210,13 @@ describe('its end', () => {
     expect(late[0]).toEqual({ type: 'state', state: c.state });
     c.process.dispose();
     expect(c.exits).toEqual([3]);
+  });
+
+  it('one that couldn’t be killed is in the debug log', async () => {
+    const c = await ready();
+    kill.fails = true;
+    c.process.dispose('now');
+    expect(debugLog()).toContain(`its process ${c.process.pty.pid} couldn't be ended`);
   });
 
   it('what waits and what is taken is lost with it, said in the last state; what was done stays so', async () => {

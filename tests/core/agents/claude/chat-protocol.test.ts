@@ -775,6 +775,7 @@ describe('what it does not know', () => {
     {
       type: 'unknown',
       answer: { type: 'control_response', response: { subtype: 'error', request_id: id, error: expect.stringMatching(/does not know/) } },
+      why: expect.stringMatching(/does not know/),
     },
   ];
 

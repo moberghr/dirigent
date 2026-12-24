@@ -50,11 +50,13 @@ function Messages({ yours, onPick }: { yours: YourMessage[]; onPick: (id: string
   );
 }
 
+const CHANGED = 'Nothing was put back: this has changed since you were shown it. Look at it again first.';
+
 const filesInWords = (n: number): string => `${n} ${n === 1 ? 'file' : 'files'}`;
 
 function Before({ messageId, message, toList }: { messageId: string; message: YourMessage | undefined; toList: () => void }) {
   const { name, closed, say } = useChatPage();
-  const { act } = useChatActs();
+  const { act, ask } = useChatActs();
   // What it does now may change the files, and it is refused meanwhile (chat-process.ts).
   const works = useChatPart((chat) => chat.state?.work === 'working');
   const goesOn = useChatPart((chat) => stillWrites(chat.state?.tasks ?? [])?.name);
@@ -74,8 +76,12 @@ function Before({ messageId, message, toList }: { messageId: string; message: Yo
   const putBack = async (): Promise<void> => {
     setDoing(true);
     tell(null);
-    const told = await act({ do: 'rewind', messageId });
+    // It is told the message, not the files: only while they are still those you were shown (a turn may have gone by unheard).
+    const now = await ask({ ask: 'rewind', messageId });
+    const same = now.ok && JSON.stringify(now.answer) === JSON.stringify(answer);
+    const told = !now.ok ? now : same ? await act({ do: 'rewind', messageId }) : { ok: false as const, error: CHANGED };
     setDoing(false);
+    if (now.ok && !same) asked.again();
     if (!told.ok) return tell(told.error);
     done();
     say(told.but ? `The files are back, but ${told.but}.` : null);

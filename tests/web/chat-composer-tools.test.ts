@@ -24,6 +24,7 @@ import { SILENCE_MS } from '../../src/web/src/components/Terminal/DictationBox.j
 import { forgetSpoken } from '../../src/web/src/hooks/use-chat-dictation.js';
 import { changeDraft, draftOf, EMPTY_DRAFT, keepDraft } from '../../src/web/src/state/chat.js';
 import { DICTATED_MARKER } from '../../src/web/src/state/dictation.js';
+import { DESTINATIONS } from '../../src/web/src/state/dictation-engine.js';
 import { chatWith, FakeChat, inPage, pageWith, stateWith, type TestPage } from './chat-parts.js';
 import { FakeRecognition } from './dictation-fake.js';
 
@@ -324,18 +325,33 @@ describe('your last messages', () => {
 
   it('one that still waits is taken back, not written a second time; taken meanwhile, it is a copy', async () => {
     const pending = [{ id: 'm1', text: 'and then this', at: 1, pictures: 0, as: 'waits' }] as unknown as Chat['pending'];
-    const { chat } = await show({ items, pending });
+    const { chat, store } = await show({ items, pending });
     await press('ArrowUp');
     expect(chat().edit).toHaveBeenCalledExactlyOnceWith('m1');
     expect(box().value).toBe(''); // `edit` writes it, with its pictures
-    vi.mocked(chat().edit).mockResolvedValue({ ok: false, error: 'it has it' });
+    vi.mocked(chat().edit).mockImplementation(async () => {
+      store.say({ pending: pending.map((m) => ({ ...m, as: 'taken' as const })) });
+      return { ok: false, error: 'it has it' };
+    });
     await press('ArrowUp');
     expect(box().value).toBe('and then this');
   });
 
+  it('one that couldn’t be taken back and still waits isn’t written a second time: why is said', async () => {
+    const pending = [{ id: 'm1', text: 'and then this', at: 1, pictures: [], as: 'waits' }] as Chat['pending'];
+    const { page } = await show({ items, pending, edit: vi.fn(async () => ({ ok: false as const, error: 'the host did not answer' })) });
+    await press('ArrowUp');
+    expect(box().value).toBe('');
+    expect(page.say).toHaveBeenLastCalledWith('the host did not answer');
+  });
+
   it('that copy is in your words too: the mark of a dictated one is for its agent', async () => {
     const pending = [{ id: 'm1', text: `${DICTATED_MARKER}and then this`, at: 1, pictures: [], as: 'waits' }] as Chat['pending'];
-    await show({ pending, edit: vi.fn(async () => ({ ok: false as const, error: 'it has it' })) });
+    const { chat, store } = await show({ pending });
+    vi.mocked(chat().edit).mockImplementation(async () => {
+      store.say({ pending: [] });
+      return { ok: false, error: 'it has it' };
+    });
     await press('ArrowUp');
     expect(box().value).toBe('and then this');
   });
@@ -529,6 +545,31 @@ describe('dictation', () => {
     await hear('four', false);
     await render(null);
     expect(draftOf('s1').text).toBe('two one three four');
+  });
+
+  it('the page hidden turns it off, with what it was still hearing', async () => {
+    await show();
+    await dictate();
+    await hear('one', false);
+    const seen = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const changes = () => act(async () => void document.dispatchEvent(new Event('visibilitychange')));
+    await changes();
+    expect(listens()).toBe(true);
+    seen.mockReturnValue('hidden');
+    await changes();
+    expect([box().value, listens(), FakeRecognition.last.aborted]).toEqual(['one', false, true]);
+  });
+
+  it('says who recognizes your speech while it listens, and the first time all of what that means', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0) Chrome/140.0 Safari/537.36');
+    await show();
+    const where = () => document.querySelector('.wd-chat-hearing > .wd-chat-quiet')?.textContent;
+    await dictate();
+    expect(where()).toBe(DESTINATIONS.google.notice);
+    await press('Escape');
+    expect(where()).toBeUndefined();
+    await dictate();
+    expect(where()).toBe(DESTINATIONS.google.label);
   });
 
   it('its key works from anywhere on the page, not in a dialog', async () => {

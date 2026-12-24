@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import type { Hono } from 'hono';
+import { logSwallowed } from '../../core/platform/best-effort.js';
 import { loadConfig } from '../../core/platform/config.js';
 import { isOwnCheckout } from '../../core/worktree/own-checkout.js';
 import { createCiStore, createSeenStores } from '../../core/pr/pr-watch-store.js';
@@ -34,7 +35,7 @@ export const WAKE_PROMPT = NOTE_NUDGE;
  * gets the note from the comment path. Config `prWatch.wakeClaude: false`
  * turns this off.
  */
-async function wakeForNote(id: string): Promise<WakeResult> {
+export async function wakeForNote(id: string): Promise<WakeResult> {
   if (loadConfig()?.prWatch?.wakeClaude === false) return 'off';
   if (peekPty(id)) return 'running';
   const hostPids = ptyPids();
@@ -44,7 +45,8 @@ async function wakeForNote(id: string): Promise<WakeResult> {
     if (!(await ensurePty(id, { initialPrompt: WAKE_PROMPT }))) return 'failed';
     await chatIsUp(id);
     return 'started';
-  } catch {
+  } catch (err) {
+    logSwallowed("start a session's agent for a note", err);
     return 'failed';
   }
 }

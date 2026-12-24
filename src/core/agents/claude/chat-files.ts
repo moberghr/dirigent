@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ChatConversation } from '../../chat/chat-wire.js';
 import { isConversationId } from '../../platform/ai-launcher.js';
+import { logSwallowed } from '../../platform/best-effort.js';
 import type { WorktreeSession } from '../../sessions/session-types.js';
 import { encodeProjectDir, projectsRootOf, projectTranscripts, sessionRunFolders, type ProjectFile } from './activity.js';
 import { isObj, str, words, type Obj } from './chat-json.js';
@@ -101,7 +102,14 @@ export function conversationsOf(session: WorktreeSession): ChatConversation[] {
 function titleOf({ file, mtimeMs, size }: ProjectFile): string {
   const known = titles.get(file);
   if (known?.mtimeMs === mtimeMs && known.size === size) return known.title;
-  const title = givenTitle(linesOf(file, Math.max(0, size - END_BYTES), size)) || firstWords(linesOf(file, 0, START_BYTES));
+  let title: string;
+  try {
+    title = givenTitle(linesOf(file, Math.max(0, size - END_BYTES), size)) || firstWords(linesOf(file, 0, START_BYTES));
+  } catch (err) {
+    // Not kept: it may be read the next time.
+    logSwallowed('read the title of a conversation', err);
+    return '';
+  }
   if (titles.size > 1000) titles.clear();
   titles.set(file, { mtimeMs, size, title });
   return title;
@@ -120,19 +128,15 @@ function firstWords(lines: readonly Obj[]): string {
   return records.some((r) => r.kind === 'picture') ? 'A picture' : '';
 }
 
-/** The whole lines between two places of a file, parsed; none when it can't be read. */
+/** The whole lines between two places of a file, parsed. */
 function linesOf(file: string, from: number, to: number): Obj[] {
   let text: string;
+  const fd = fs.openSync(file, 'r');
   try {
-    const fd = fs.openSync(file, 'r');
-    try {
-      const buf = Buffer.alloc(to - from);
-      text = buf.toString('utf-8', 0, fs.readSync(fd, buf, 0, buf.length, from));
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return [];
+    const buf = Buffer.alloc(to - from);
+    text = buf.toString('utf-8', 0, fs.readSync(fd, buf, 0, buf.length, from));
+  } finally {
+    fs.closeSync(fd);
   }
   // One that is cut at either end isn't JSON.
   return text.split('\n').flatMap((raw) => {
