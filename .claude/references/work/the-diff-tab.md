@@ -81,7 +81,7 @@ History that arrives later adds places and the search goes on. Past the last, th
 
 ## Since branch's base, and a diff too big to draw
 
-**Since branch's base, and a diff too big to draw** (reported: opening grunnur `feat/more-ui`'s Diff grew the page to 10 GB and blocked work web for 218 s).
+**Since branch's base, and a diff too big to draw** (reported: opening one very large branch's Diff grew the page to 10 GB and blocked work web for 218 s).
 The base is the session's recorded one (`baseBranch`, at its freshest: the branch or its `origin/` copy, `recordedBase`), except when the branch has moved past it: when a mainline's merge-base with HEAD is a descendant of the recorded base's (`merge-base --is-ancestor`), that base's work already reached the mainline and the branch took the mainline in since, so Since branch diffs from the mainline (`repoDiffSteps`, `core/diff/diff-scope.ts`).
 
 That branch was made from `kb-answer-quality`, which merged later; Since branch kept diffing from the old fork point and showed 713 of main's commits as its own (2,482 files instead of 77). A stacked branch whose base is not in the mainline keeps it.

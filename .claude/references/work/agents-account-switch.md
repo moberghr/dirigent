@@ -62,7 +62,7 @@ In both cases `continue` is typed only while `failedTurn` is still on the row (`
 
 ## The follow-up a switch leaves for a session's next start
 
-**The follow-up a switch leaves for a session's next start** (reported: straumur feat/webhook-admin, recorded for its next start by Move all sessions here, opened 51 s later, sat at "This session belongs to another account" — that time inside the consent's 10 minutes, and answered by hand before the 5-second watch got to it; but any start after those minutes, the usual case for a session asleep, had no consent at all, which lived only in dirigent web's memory).
+**The follow-up a switch leaves for a session's next start** (reported: a session recorded for its next start by Move all sessions here, opened 51 s later, sat at "This session belongs to another account" — that time inside the consent's 10 minutes, and answered by hand before the 5-second watch got to it; but any start after those minutes, the usual case for a session asleep, had no consent at all, which lived only in dirigent web's memory).
 
 A switch of a session not running in the host (`recorded`) leaves `WorktreeSession.switchFollowUp { to, at, failed? }` on the session's own record (`AccountSwitchDeps.awaitStart` → `setSwitchFollowUp`, history.ts; the CLI's own switch with no dirigent web too) — kept until its next start however late, across restarts of dirigent web;
 another switch drops it (`setSessionAccount`). dirigent web's 5-second startup-question tick (`followNextStarts`, not the dev server) looks at the host's terminals: every start goes through the host (opening it, `dirigent start`, a message to it asleep, a wake, a restore), so that is where any of them shows.

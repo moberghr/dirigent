@@ -118,7 +118,7 @@ Asked for: a session told "use work to talk to the perf runner" asked whether "w
 
 ### A child shares its coordinator's scratch folder
 
-**A child shares its coordinator's scratch folder** (reported: a child of grunnur's main session sat at Claude Code's "read outside the working directories?" over a screenshot in its coordinator's scratch folder, and its coordinator may not answer for it — `dirigent answer` is never part of the grant): a child (`parentOf`) is started with its coordinator's scratch folders as folders of its own (`coordinatorFolders` in `spawnSpecFor` → the agent's `tempFolders` of the parent — `sessionTempFolders`: under a trusted root, real folders only — handed to `AgentLaunch.withFolders`;
+**A child shares its coordinator's scratch folder** (reported: a child of a repo's main session sat at Claude Code's "read outside the working directories?" over a screenshot in its coordinator's scratch folder, and its coordinator may not answer for it — `dirigent answer` is never part of the grant): a child (`parentOf`) is started with its coordinator's scratch folders as folders of its own (`coordinatorFolders` in `spawnSpecFor` → the agent's `tempFolders` of the parent — `sessionTempFolders`: under a trusted root, real folders only — handed to `AgentLaunch.withFolders`;
 Claude: `--add-dir <folder>` each, never twice), so the task files the coordinator writes there and what the child hands back are read and written without a question; its brief names them (`childBrief`'s `shared`).
 
 Every start goes through it (spawn, restart, restore, wake).
