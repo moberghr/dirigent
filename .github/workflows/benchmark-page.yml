@@ -1,0 +1,18 @@
+name: Benchmark page
+# Keeps the terminal engines' results page as an artifact of the PR that changes it, unzipped.
+on:
+  pull_request:
+    paths: [docs/benchmarks/terminal-engines.html]
+permissions:
+  contents: read
+jobs:
+  upload:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/upload-artifact@v7
+        with:
+          path: docs/benchmarks/terminal-engines.html
+          archive: false
+          if-no-files-found: error
+          retention-days: 90
