@@ -778,7 +778,9 @@ snapshot is the same layout (`START`, screen, state, never 2026, no palette), wh
 
 ### The two engines measured
 
-`docs/benchmarks/terminal-engines.html` has every number with its spread (libghostty 1.1.0, M3 Pro, 23–24 December 2026). In short:
+libghostty 1.1.0, M3 Pro, 23–24 December 2026. Every number with its spread is an artifact of
+[PR #93](https://github.com/moberghr/dirigent/actions/runs/51550520424/artifacts/17752339367), which GitHub deletes on 24 March 2027;
+after that, `scripts/terminal-engines.ts` and `scripts/terminal-bench/` measure them again. In short:
 
 | | xterm.js | libghostty |
 |---|---|---|
