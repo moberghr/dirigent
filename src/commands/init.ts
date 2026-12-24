@@ -10,6 +10,7 @@ import { setupCompletions, printCompletionResults, printManualInstructions } fro
 import { DEFAULT_COPY_FILES, suggestFolders } from '../core/setup/first-run.js';
 import { enrollProblem, scanForRepos, suggestAlias } from '../core/worktree/repo-scan.js';
 import { chooseWorktreesRoot } from '../core/worktree/worktrees-root.js';
+import { editConfig } from '../core/worktree/repo-admin.js';
 
 export const initCommand: CommandModule = {
   command: 'init',
@@ -22,6 +23,10 @@ export const initCommand: CommandModule = {
 
     const configPath = getConfigPath();
     let config = loadConfig();
+    const reconfiguring = config !== null;
+    // What is answered below, for a config that exists already: only these are written to it.
+    const addedRepos: Record<string, string> = {};
+    let scanRoots: string[] | undefined;
 
     if (config) {
       console.log(chalk.yellow(`Configuration file already exists at: ${configPath}`));
@@ -98,7 +103,8 @@ export const initCommand: CommandModule = {
       await input({ message: 'Folder with your repos', default: config.scanRoots?.[0] ?? suggested.reposFolder ?? '' })
     ).trim();
     if (reposFolder) {
-      config.scanRoots = [path.resolve(reposFolder)];
+      scanRoots = [path.resolve(reposFolder)];
+      config.scanRoots = scanRoots;
       const found = scanForRepos(reposFolder, { skip: [config.worktreesRoot] }).filter(
         (r) => !Object.values(config!.repos).some((p) => path.resolve(p) === path.resolve(r.path)),
       );
@@ -116,6 +122,7 @@ export const initCommand: CommandModule = {
             continue;
           }
           config.repos[alias] = p;
+          addedRepos[alias] = p;
           console.log(chalk.green(`  Added: ${alias} -> ${p}`));
         }
       } else console.log(chalk.gray(`  No git repos found in ${reposFolder}.`));
@@ -154,6 +161,7 @@ export const initCommand: CommandModule = {
       }
 
       config.repos[alias.trim()] = repoPath.trim();
+      addedRepos[alias.trim()] = repoPath.trim();
       console.log(chalk.green(`  Added: ${alias.trim()} -> ${repoPath.trim()}`));
       console.log('');
 
@@ -165,8 +173,16 @@ export const initCommand: CommandModule = {
       });
     }
 
-    // Save configuration
-    saveConfig(config);
+    // Save configuration. The questions take a while: whatever else changed the file meanwhile (the dashboard) is kept.
+    if (reconfiguring) {
+      const { worktreesRoot, aiCommand } = config;
+      await editConfig((raw) => {
+        raw.worktreesRoot = worktreesRoot;
+        raw.aiCommand = aiCommand;
+        if (scanRoots) raw.scanRoots = scanRoots;
+        Object.assign(raw.repos!, addedRepos);
+      });
+    } else saveConfig(config);
 
     console.log('');
     console.log(chalk.green(`Configuration saved to: ${configPath}`));

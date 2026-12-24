@@ -45,6 +45,24 @@ type Raw = {
 };
 const raw = () => JSON.parse(fs.readFileSync(path.join(home, '.dirigent', 'config.json'), 'utf8')) as Raw;
 
+describe('dirigent config remove', () => {
+  it('takes the repo out and keeps a setting this version does not know', async () => {
+    const file = path.join(home, '.dirigent', 'config.json');
+    fs.writeFileSync(file, JSON.stringify({ ...raw(), fromANewerVersion: { on: true } }));
+    await run('remove', ['api']);
+    expect(process.exitCode).toBeUndefined();
+    expect(loadConfig()!.repos).toEqual({});
+    expect(raw()).toMatchObject({ fromANewerVersion: { on: true } });
+  });
+
+  it('refuses an alias it does not have', async () => {
+    await run('remove', ['web']);
+    expect(process.exitCode).toBe(1);
+    expect(errors.join('')).toContain('Repository alias not found: web');
+    expect(loadConfig()!.repos).toEqual({ api: repoDir });
+  });
+});
+
 describe('dirigent config repo', () => {
   it('shows its settings; --json gives them', async () => {
     await run('repo', ['api'], { json: true });

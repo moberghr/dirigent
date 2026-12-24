@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import chalk from 'chalk';
 import type { CommandModule } from 'yargs';
-import { loadConfig, saveConfig, getConfigPath, getConfigDir, ensureConfig } from '../core/platform/config.js';
+import { loadConfig, getConfigPath, getConfigDir, ensureConfig } from '../core/platform/config.js';
 import { generateGroupInstructions } from '../core/agents/group-instructions.js';
 import { openInEditor } from '../core/platform/launch.js';
-import { enrollRepo, RepoAdminError, repoInventory } from '../core/worktree/repo-admin.js';
+import { editConfig, enrollRepo, RepoAdminError, repoInventory } from '../core/worktree/repo-admin.js';
 import { scanForRepos } from '../core/worktree/repo-scan.js';
 import { loadHistory } from '../core/sessions/history.js';
 import { handleIgnoreOrRoot, handleRepoSettings } from './shared/config-repo.js';
@@ -45,13 +45,13 @@ export const configCommand: CommandModule = {
         handleScan(extra, argv.json === true);
         break;
       case 'remove':
-        handleRemove(extra);
+        await handleRemove(extra);
         break;
       case 'list':
         handleList();
         break;
       case 'group':
-        handleGroup(extra);
+        await handleGroup(extra);
         break;
       case 'repo':
         await handleRepoSettings(extra, {
@@ -136,7 +136,7 @@ function handleScan(args: string[], json: boolean): void {
   console.log(chalk.dim(`\n${enrolled} enrolled · ${ignored} ignored · the dashboard's Repos page adds, removes and ignores them.`));
 }
 
-function handleRemove(args: string[]): void {
+async function handleRemove(args: string[]): Promise<void> {
   const [alias] = args;
   if (!alias) {
     console.error('Usage: dirigent config remove <alias>');
@@ -152,8 +152,9 @@ function handleRemove(args: string[]): void {
     return;
   }
 
-  delete config.repos[alias];
-  saveConfig(config);
+  await editConfig((raw) => {
+    delete raw.repos![alias];
+  });
   console.log(chalk.green(`Removed: ${alias}`));
 }
 
@@ -194,14 +195,14 @@ function handleList(): void {
   console.log('');
 }
 
-function handleGroup(args: string[]): void {
+async function handleGroup(args: string[]): Promise<void> {
   const [subAction, ...rest] = args;
   switch (subAction) {
     case 'add':
-      handleAddGroup(rest);
+      await handleAddGroup(rest);
       break;
     case 'remove':
-      handleRemoveGroup(rest);
+      await handleRemoveGroup(rest);
       break;
     case 'regen':
       handleRegenGroup(rest);
@@ -211,7 +212,7 @@ function handleGroup(args: string[]): void {
   }
 }
 
-function handleAddGroup(args: string[]): void {
+async function handleAddGroup(args: string[]): Promise<void> {
   const [groupName, ...repoAliases] = args;
   if (!groupName) {
     console.error('Usage: dirigent config group add <name> <alias1> <alias2> [alias3...]');
@@ -254,14 +255,16 @@ function handleAddGroup(args: string[]): void {
   }
 
   config.groups[groupName] = repoAliases;
-  saveConfig(config);
+  await editConfig((raw) => {
+    raw.groups![groupName] = repoAliases;
+  });
   console.log(chalk.green(`Added group: ${groupName} -> [${repoAliases.join(', ')}]`));
 
   // Generate combined CLAUDE.md
   generateGroupInstructions(groupName, repoAliases, config);
 }
 
-function handleRemoveGroup(args: string[]): void {
+async function handleRemoveGroup(args: string[]): Promise<void> {
   const [groupName] = args;
   if (!groupName) {
     console.error('Usage: dirigent config group remove <name>');
@@ -277,8 +280,9 @@ function handleRemoveGroup(args: string[]): void {
     return;
   }
 
-  delete config.groups[groupName];
-  saveConfig(config);
+  await editConfig((raw) => {
+    delete raw.groups![groupName];
+  });
 
   // Delete the .claude.md file
   const claudeMdPath = path.join(getConfigDir(), `${groupName}.claude.md`);
