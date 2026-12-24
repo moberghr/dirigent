@@ -8,7 +8,20 @@ import type { EnvDelta } from '../platform/env-delta.js';
 import type { PidTable } from '../platform/pid-names.js';
 import type { AccountIdentity } from '../sessions/account-identity.js';
 import type { ChatRecord, PictureType } from '../chat/chat-view.js';
-import type { ChatAbout, ChatAnswer, ChatAsk, ChatSentState, ChatSetting } from '../chat/chat-live.js';
+import type { ChatConversation } from '../chat/chat-wire.js';
+import type {
+  ChatAbout,
+  ChatAct,
+  ChatAnswer,
+  ChatAsk,
+  ChatDoing,
+  ChatLimit,
+  ChatQuery,
+  ChatQueryAnswer,
+  ChatSentState,
+  ChatSetting,
+  ChatTask,
+} from '../chat/chat-live.js';
 
 /**
  * What work needs from a coding agent (Claude Code today; Codex, Copilot CLI
@@ -106,12 +119,27 @@ export interface AgentChat {
   records(line: unknown): ChatRecord[];
   /** The id a message of yours on that line was sent with (`ChatSend.id`); undefined for any other line. */
   sentId(line: unknown): string | undefined;
+  /** When that line was written (ISO); undefined: it doesn't say. */
+  time(line: unknown): string | undefined;
+  /**
+   * The conversation of a subagent of the one `conversation` finds, by the call that started it (`tool`) or, a workflow's, by
+   * its own id (`agent`). Found by listing where they are kept: neither is ever made into a path. Null: none is there (yet).
+   */
+  subagent(session: WorktreeSession, by: { tool: string } | { agent: string }): { id: string; file: string } | null;
+  /** As `records`, for a line of a subagent's file: `you` is what it was asked, by the agent that started it. */
+  subagentRecords(line: unknown): ChatRecord[];
+  /** The conversations a start in Chat could go on with: those of the session's own folders, on its account. Newest first. */
+  conversations(session: WorktreeSession): ChatConversation[];
   /** Whether the installed agent can be run this way, and why not (its version). Asks the binary: awaited, and remembered. */
   available(): Promise<{ ok: boolean; why?: string }>;
   /** The folder is trusted on the session's account. Without a terminal the agent doesn't ask, so an untrusted one isn't started. */
   trusted(session: Pick<WorktreeSession, 'account'> | null, cwd: string): boolean;
   /** The same for the environment it is started with: asked where its process is started, so by the PTY host's own starts too. */
   trustedWith(env: Readonly<NodeJS.ProcessEnv>, cwd: string): boolean;
+  /** What its process has in its environment besides. */
+  env?: Readonly<Record<string, string>>;
+  /** It said how full its plan's limits are: kept as a reading (core/usage/) of the account it runs on, known by its environment. */
+  heardLimits?(env: Readonly<NodeJS.ProcessEnv>, limits: readonly ChatLimit[]): void;
   /** What is written to its input and read from its output. */
   protocol: ChatProtocol;
 }
@@ -129,6 +157,12 @@ export interface HeldAsk {
   held: unknown;
 }
 
+/** What a line says of something it runs beside its own words: only what it names, put over what is known of it. */
+export type ChatTaskNews = Partial<Omit<ChatTask, 'id' | 'is'>> & {
+  /** It ended, and how. */
+  is?: Exclude<ChatTask['is'], 'running'>;
+};
+
 /** What one line of its output says (`ChatProtocol.read`): none, one or several. */
 export type ChatEvent =
   /** It answered `hello`: it takes messages, and this is what it can be told. */
@@ -138,8 +172,8 @@ export type ChatEvent =
   /** What became of a message of ours, by the id it was sent with (`ChatSentState`). `lost` of one it had taken: that turn was
    *  cut, and with it is over. */
   | { type: 'sent'; id: string; is: Exclude<ChatSentState, 'waits'> }
-  /** The turn ended, however it did. */
-  | { type: 'turn-end' }
+  /** The turn ended, however it did. `ms`: how long it took. */
+  | { type: 'turn-end'; ms?: number }
   | { type: 'mode'; mode: string }
   /** A block of text (or thinking) starts, goes on, is done. Never a subagent's. */
   | { type: 'live'; kind: 'text' | 'thinking' }
@@ -150,8 +184,24 @@ export type ChatEvent =
   | { type: 'ask'; ask: HeldAsk }
   /** It no longer waits on this one (the turn was interrupted). */
   | { type: 'ask-gone'; id: string }
-  /** The answer to one of our requests, by its id. */
-  | { type: 'reply'; id: string; error?: string; model?: string; mode?: string }
+  /** Something it runs beside its own words. `starts`: it begins, or begins again; else news of one that began. */
+  | { type: 'task'; id: string; starts?: true; news: ChatTaskNews }
+  /** All that runs in the background now: one that was in the last such list and isn't in this one has ended. */
+  | { type: 'background'; tasks: Array<{ id: string; news: ChatTaskNews }> }
+  /** Limits of its plan; one that isn't named is as it was. */
+  | { type: 'limits'; limits: ChatLimit[] }
+  /** `inMs`: how long until it tries again. */
+  | {
+      type: 'doing';
+      doing: { is: 'compacting' } | (Omit<Extract<ChatDoing, { is: 'retrying' }>, 'until'> & { inMs: number }) | null;
+    }
+  /** Of the thinking that goes on: how much so far. */
+  | { type: 'thinking'; tokens: number }
+  /** Its conversation was compacted: its context is another size now. */
+  | { type: 'compacted' }
+  /** The answer to one of our requests, by its id. `said`: all that came with it, for the protocol alone to read (`told`, `did`,
+   *  `holds`): it can hold an account, folders and tokens. */
+  | { type: 'reply'; id: string; error?: string; model?: string; mode?: string; said?: unknown }
   /** It asks something we don't know: `answer` is the line to write back, so it never waits on us. */
   | { type: 'unknown'; answer: unknown };
 
@@ -168,8 +218,18 @@ export interface ChatProtocol {
   /** The answer to an ask; null: it doesn't fit (a pick that isn't an option, `always` with nothing suggested, answers for a prompt). */
   answer(ask: HeldAsk, answer: ChatAnswer): unknown;
   interrupt(id: string): unknown;
-  /** Null: never sent (a mode that skips permission checks). */
+  /** Null: never sent (a mode that skips permission checks, an effort there isn't). */
   set(id: string, setting: ChatSetting): unknown;
+  ask(id: string, query: ChatQuery): unknown;
+  /** The answer to `ask`, from its reply's `said`: only what `ChatQueryAnswers` names. Null: not a shape it knows. */
+  told<Q extends ChatQuery>(query: Q, said: unknown): ChatQueryAnswer<Q> | null;
+  act(id: string, act: ChatAct): unknown;
+  /** Why it didn't do what `act` asked, in words, from its reply's `said`; null: it did. */
+  undone(act: ChatAct, said: unknown): string | null;
+  /** What it left though it did the rest, in words; null: nothing. */
+  left(act: ChatAct, said: unknown): string | null;
+  /** Asks what it is set to; `read` takes that from the reply's `said`. Its answer to an effort doesn't say whether it took it. */
+  holds: { ask(id: string): unknown; read(said: unknown): { effort: string | null; model?: string } | null };
   /** What a parsed line says. Never throws: a shape it doesn't know says nothing. */
   read(line: unknown): ChatEvent[];
 }

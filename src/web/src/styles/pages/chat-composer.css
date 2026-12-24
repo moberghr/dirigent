@@ -1,103 +1,194 @@
-/* ── A session in Chat: the line over the message box (components/Chat/ChatBar.tsx), the box (ChatComposer.tsx), and the
-   switch between Terminal and Chat in the session's strip (RunsInSwitch.tsx) ──────────────────────────────── */
-
-/* What its agent does, and Stop, take what the picks leave; in a narrow split the picks go under them. Stop comes and goes
-   without a line or a pick moving. */
-.wd-chat-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-2);
-  padding: var(--space-2) 0 var(--space-1);
-}
-.wd-chat-bar-work,
-.wd-chat-bar-picks {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
-  min-width: 0;
-}
-.wd-chat-bar-work {
-  flex: 1 1 26ch;
-  min-height: var(--control-h-sm);
-}
-.wd-chat-bar-picks {
-  flex: 0 1 auto;
-  flex-wrap: wrap;
-}
-.wd-chat-bar-now {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-.wd-chat-bar-waits {
-  color: var(--cue-fg);
-  font-weight: 600;
-}
-.wd-chat-bar-pick {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: min(32ch, 100%);
-}
-
-/* ── The box ── */
+/* ── A session in Chat: the box you write in (components/Chat/ChatComposer.tsx, ChatComposerTools.tsx, ChatPictures.tsx) and
+   what it suggests (ChatSuggest.tsx). The frame: chat.css ───────────────────────────────────────────────────────────── */
 
 .wd-chat-composer {
   position: relative;
 }
+/* One card: the text, and its tools under it. The text has no frame of its own; the card shows where the keyboard is. */
+.wd-chat-composer-card {
+  position: relative;
+  border: 1px solid var(--wd-chat-line);
+  border-radius: var(--radius-xl);
+  background: var(--wd-chat-surface);
+}
+.wd-chat-composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--wd-chat-line));
+}
 .wd-chat-composer-row {
   display: flex;
-  align-items: flex-end;
-  gap: var(--space-2);
 }
 /* Two lines, then as tall as its text, to a third of the window; there it scrolls. */
-.wd-chat-composer-text {
+.wd-chat-composer-row .wd-chat-composer-text {
   flex: 1;
   min-width: 0;
-  min-height: calc(2.8em + 2 * var(--space-2) + 2px);
+  min-height: calc(2.8em + var(--space-3) + var(--space-1));
   max-height: 33vh;
+  padding: var(--space-3) var(--space-4) var(--space-1);
   overflow-y: auto;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  font-size: var(--text-lg);
   resize: none;
   field-sizing: content;
 }
+
+/* Under the text: what you can add on the left; what it works with, and Send, on the right. */
+.wd-chat-composer-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2) var(--space-2);
+}
+.wd-chat-composer-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+.wd-chat-composer-picks {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.wd-chat-composer-picks > .wd-pill {
+  max-width: 24ch;
+}
+/* Short of room the mode gives way first: its words are the longest, and are read from their start. So much of it that the
+   others lose less than a pixel: that would cut their last letters. (Of its type: the menu of an open one is in this row too.) */
+.wd-chat-composer-picks > .wd-pill:last-of-type {
+  flex-shrink: 1000000;
+  min-width: 10ch;
+}
+.wd-chat-composer-go {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  margin-left: var(--space-1);
+}
+.wd-chat-composer-go > .wd-chat-composer-send {
+  border-radius: var(--radius-lg);
+}
+/* A narrow box (`useNarrow`): what it works with on a line of its own, over the tools. Send stays where it is. */
+.wd-chat-composer-card[data-narrow] .wd-chat-composer-foot {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  column-gap: 0;
+}
+.wd-chat-composer-card[data-narrow] .wd-chat-composer-picks {
+  flex: 1 0 100%;
+  gap: 0;
+  order: -1;
+  justify-content: flex-start;
+}
+.wd-chat-composer-card[data-narrow] .wd-chat-composer-tools {
+  margin-right: auto;
+}
+/* On a phone the ring alone says how full it is (its tooltip has the number): there Stop and Send need the room. */
+.wd-chat-composer-card[data-narrow='very'] .wd-chat-composer-go {
+  margin-left: 0;
+}
+.wd-chat-composer-card[data-narrow='very'] .wd-chat-context-words {
+  display: none;
+}
+
 /* The cards in the window's corner (dashboard.css: an update, a restart, the tour) stand clear of the box at its tallest and
-   of the line over it: what you write, Send, the model and the mode are never under one. */
-body:has(.wd-term-split:not([hidden]) .wd-chat-composer) .wd-update-strip {
-  bottom: calc(33vh + 2 * var(--space-8));
+   of the line over it: what you write, Send, the model and the mode are never under one. `useClearCorner` says what the box
+   has: a `:has()` would look through the whole conversation for it at every key. */
+body[data-chat-box] .wd-update-strip {
+  bottom: calc(33vh + 4 * var(--space-8) + var(--space-4) + var(--wd-chat-pictures-h, 0px) + var(--wd-chat-hearing-h, 0px));
 }
-/* With pictures to send, a row of them stands between the two: 48px, its border and its margin. */
-body:has(.wd-term-split:not([hidden]) .wd-chat-composer-pictures) .wd-update-strip {
-  bottom: calc(33vh + 2 * var(--space-8) + 50px + var(--space-2));
+body[data-chat-box~='pictures'] .wd-update-strip {
+  --wd-chat-pictures-h: calc(50px + var(--space-3));
 }
+body[data-chat-box~='hearing'] .wd-update-strip {
+  --wd-chat-hearing-h: calc(4 * var(--space-6));
+}
+
+/* ── Its pictures: one line of them, over the text ── */
+
 .wd-chat-composer-pictures {
   display: flex;
-  flex-wrap: wrap;
   gap: var(--space-2);
-  margin: 0 0 var(--space-2);
-  padding: 0;
+  margin: 0;
+  padding: var(--space-3) var(--space-3) 0;
+  overflow-x: auto;
   list-style: none;
 }
 .wd-chat-composer-pictures li {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--space-1);
-  min-width: 0;
   max-width: 100%;
-  border: 1px solid var(--border);
+  border: 1px solid var(--wd-chat-line);
   border-radius: var(--radius);
-  overflow-wrap: anywhere;
+  background: var(--bg);
 }
 .wd-chat-composer-pictures img {
-  flex: none;
+  display: block;
   width: 48px;
   height: 48px;
   border-radius: var(--radius);
   object-fit: cover;
 }
 .wd-chat-composer-pictures .wd-chat-bad {
+  max-width: 24ch;
   margin: 0;
+  line-height: 1.3;
 }
+
+/* Files dragged over the Chat: where they go. */
+.wd-chat-composer-drop {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  margin: 0;
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  font-weight: 600;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* ── The mic is on: what it hears. The newest words are the ones you see ── */
+
+.wd-chat-hearing {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: var(--space-2);
+  padding: var(--space-1) var(--space-4);
+}
+.wd-chat-hearing::before {
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: 50%;
+  background: var(--accent);
+  content: '';
+}
+.wd-chat-hearing-words {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.wd-chat-hearing-words > span {
+  margin-right: auto;
+}
+.wd-chat-hearing .wd-chat-quiet {
+  grid-column: 2;
+}
+
+/* ── What is said of it, under the card ── */
+
 .wd-chat-composer-terminal {
   display: flex;
   flex-wrap: wrap;
@@ -114,31 +205,41 @@ body:has(.wd-term-split:not([hidden]) .wd-chat-composer-pictures) .wd-update-str
   margin-top: var(--space-2);
 }
 
-/* The commands for a `/`: over the conversation, so nothing moves when they open. */
+/* ── The commands for a `/`, the files for an `@`: over the conversation, so nothing moves when they open ── */
+
 .wd-chat-commands {
   position: absolute;
   right: 0;
   bottom: calc(100% + var(--space-1));
   left: 0;
   z-index: 2;
-  max-height: min(320px, 40vh);
+  container-type: inline-size;
+  max-height: min(320px, 40vh, var(--wd-chat-commands-room, 40vh));
   margin: 0;
   padding: var(--space-1);
   overflow-y: auto;
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--bg);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.2);
   list-style: none;
+}
+.wd-chat-commands-nothing {
+  padding: var(--space-2) var(--space-4);
+  color: var(--muted);
+  font-size: var(--text-sm);
 }
 .wd-chat-commands-item {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-sm);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-lg);
   font-size: var(--text-sm);
   cursor: pointer;
+}
+.wd-chat-commands-item > .wd-icon {
+  align-self: center;
 }
 .wd-chat-commands-active {
   background: var(--hover);
@@ -166,67 +267,9 @@ body:has(.wd-term-split:not([hidden]) .wd-chat-composer-pictures) .wd-update-str
   flex: 1 1 0;
   color: var(--muted);
 }
-
-/* ── The switch, in the session's strip ── */
-
-/* The right end of the strip on that tab: the switch, Dictate, Open side pane. Short of room it goes under the tabs, whole. */
-.wd-session-strip-end {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-1) var(--space-4);
-  margin: var(--space-1) 0 var(--space-1) auto;
-}
-.wd-session-strip-end > :is(.wd-session-dictate, .wd-session-beside) {
-  margin-left: 0;
-}
-.wd-session-subtabs:has(.wd-runs-in) {
-  flex-wrap: wrap;
-  overflow: visible;
-}
-/* What the switch says, over what is below it. */
-.wd-runs-in-said {
-  position: absolute;
-  top: calc(100% + var(--space-1));
-  right: 0;
-  z-index: 30;
-  width: max-content;
-  max-width: min(420px, 100vw - 2 * var(--space-6));
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-}
-/* Nothing to see, but not display: none, which would take it from a screen reader too. */
-.wd-runs-in-said:empty {
-  padding: 0;
-  border: 0;
-  box-shadow: none;
-}
-.wd-runs-in-error {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  border-color: var(--del-fg);
-  color: var(--del-fg);
-}
-.wd-runs-in-error p {
-  margin: 0;
-  padding: var(--space-1) 0;
-}
-
-/* ── Beside the side pane: as narrow as the terminal's place gets (dashboard.css, .wd-term-split) ── */
-
-.wd-term-split-shown > .wd-chat {
-  flex: 1 1 0;
-  min-width: 240px;
-}
-/* Kept behind another tab. */
-.wd-term-split[hidden] {
-  display: none;
+/* Narrow, there is room for one of the two: what it does says more. */
+@container (max-width: 480px) {
+  .wd-chat-commands-hint {
+    display: none;
+  }
 }

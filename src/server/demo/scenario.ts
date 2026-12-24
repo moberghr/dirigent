@@ -135,8 +135,8 @@ export class DemoConversation {
   }
 
   /** `id`: the one a message of yours was sent with. */
-  add(records: ChatRecord[], id?: string): void {
-    this.messages.push({ at: this.end, ...(id ? { id } : {}), records });
+  add(records: ChatRecord[], time: string, id?: string): void {
+    this.messages.push({ at: this.end, time, ...(id ? { id } : {}), records });
     this.end += JSON.stringify(records).length + 1;
   }
 }
@@ -441,7 +441,7 @@ export class DemoScenario {
       archivedAt: null,
       comments: createCommentStore(),
       transcript,
-      conversation: conversationOf(id, transcript, repos),
+      conversation: conversationOf(id, transcript, repos, (n) => this.iso((state?.minutesAgo ?? lastAccessedMinutesAgo) + n / 2)),
       port: 3000 + this.sessions.size * 7,
       dev: 'stopped',
     };
@@ -700,7 +700,13 @@ export class DemoScenario {
       40,
     );
     webhooks.runsIn = 'chat';
-    webhooks.conversation = conversationOf(webhooks.id, webhooks.transcript, webhooks.repos, WEBHOOKS_SO_FAR);
+    // Its first pull request was yesterday's.
+    const today = webhooks.conversation.messages.length;
+    webhooks.conversation = conversationOf(
+      ...([webhooks.id, webhooks.transcript, webhooks.repos] as const),
+      (n) => this.iso(35 + n / 2 + (n < today ? 0 : 24 * 60)),
+      WEBHOOKS_SO_FAR,
+    );
     // A fork of the invoice export, stacked on it (and two commits behind it).
     this.add(
       'api',
@@ -866,7 +872,7 @@ export class DemoScenario {
   say(id: string, records: ChatRecord[], messageId?: string): void {
     const s = this.sessions.get(id);
     if (!s) return;
-    s.conversation.add(records, messageId);
+    s.conversation.add(records, this.iso(0), messageId);
     s.transcript.push(...records.flatMap(screenLines));
     this.changed();
   }
@@ -877,7 +883,7 @@ export class DemoScenario {
     if (!s || s.runsIn === 'chat') return;
     const msg = FINISH_MESSAGES[s.branch] ?? 'Done.';
     s.transcript.push('', `● ${msg}`);
-    s.conversation.add([{ kind: 'text', text: msg }]);
+    s.conversation.add([{ kind: 'text', text: msg }], this.iso(0));
     this.emitTerminal(id, `\r\n\r\n● ${msg}\r\n`);
     this.setState(id, 'idle', msg);
   }
@@ -892,7 +898,7 @@ export class DemoScenario {
       return 'The request changed since you saw it. Look again before answering.';
     const denied = answer === 'deny';
     for (const records of toolCall(`toolu_demo_${s.conversation.end}`, req.tool, req.detail, denied ? 'The user said no.' : '', [], denied))
-      s.conversation.add(records);
+      s.conversation.add(records, this.iso(0));
     if (denied) {
       s.transcript.push('  ⎿  User rejected the request');
       this.emitTerminal(id, '\r\n  ⎿  User rejected the request\r\n> ');
@@ -942,8 +948,8 @@ export class DemoScenario {
     );
     const reply = answered ? '● Thanks — continuing.' : '● On it.';
     s.transcript.push(reply);
-    if (text && !answered) s.conversation.add([{ kind: 'you', text }]);
-    s.conversation.add([{ kind: 'text', text: reply.slice(2) }]);
+    if (text && !answered) s.conversation.add([{ kind: 'you', text }], this.iso(0));
+    s.conversation.add([{ kind: 'text', text: reply.slice(2) }], this.iso(0));
     this.emitTerminal(id, `\r\n${reply}\r\n✻ Working…\r\n`);
     this.after(8_000, () => this.finishTurn(id));
   }
@@ -2069,20 +2075,28 @@ type RepoDiffs = Partial<Pick<DemoRepo, 'uncommitted' | 'sinceBranch'>>;
 
 /**
  * A session's conversation, read off its screen: your prompt, each tool call with its result, and what its agent said, the
- * last of it with what the session's diff holds. `before`: what was said earlier, message by message.
+ * last of it with what the session's diff holds. `when`: the time of the message that so many came after. `before`: what was
+ * said earlier, message by message.
  */
-function conversationOf(id: string, screen: string[], repos: RepoDiffs[], before: ChatRecord[][] = []): DemoConversation {
-  const conversation = new DemoConversation(id);
-  for (const records of before) conversation.add(records);
+function conversationOf(
+  id: string,
+  screen: string[],
+  repos: RepoDiffs[],
+  when: (after: number) => string,
+  before: ChatRecord[][] = [],
+): DemoConversation {
+  const said = [...before];
   const files = repos.flatMap((r) => parseGitDiff(r.uncommitted || r.sinceBranch || ''));
   screen.forEach((line, i) => {
     const prompt = /^> (.+)$/.exec(line)?.[1];
     const [, tool, detail, printed] = /^● (Read|Write|Update|Bash)\((.*)\)(?:\s+⎿\s+(.*))?$/.exec(line) ?? [];
     const text = /^● (.+)$/.exec(line)?.[1];
-    if (prompt) conversation.add([{ kind: 'you', text: prompt }]);
-    else if (tool) for (const records of toolCall(`toolu_demo_${i}`, tool, detail, printed, files)) conversation.add(records);
-    else if (text) conversation.add([{ kind: 'text', text: i === screen.length - 1 ? text + changesText(files) : text }]);
+    if (prompt) said.push([{ kind: 'you', text: prompt }]);
+    else if (tool) said.push(...toolCall(`toolu_demo_${i}`, tool, detail, printed, files));
+    else if (text) said.push([{ kind: 'text', text: i === screen.length - 1 ? text + changesText(files) : text }]);
   });
+  const conversation = new DemoConversation(id);
+  said.forEach((records, i) => conversation.add(records, when(said.length - 1 - i)));
   return conversation;
 }
 

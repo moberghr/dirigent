@@ -1,16 +1,34 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import type { RunsIn } from '../../../core/api-types.js';
-import type { ChatAbout, ChatAnswer, ChatAsk, ChatFrame, ChatSetting, ChatState } from '../../../core/chat/chat-live.js';
+import {
+  NOTHING_SAID,
+  type ChatAbout,
+  type ChatAct,
+  type ChatAnswer,
+  type ChatAsk,
+  type ChatFrame,
+  type ChatQuery,
+  type ChatQueryAnswer,
+  type ChatSetting,
+  type ChatState,
+} from '../../../core/chat/chat-live.js';
 import { chatItems, type ChatItem, type ChatMessage } from '../../../core/chat/chat-view.js';
+import type { ChatConversation, ChatConversationWire } from '../../../core/chat/chat-wire.js';
 import {
   answerChat,
+  askChat,
+  doInChat,
   fetchChatPage,
+  fetchConversations,
   followChat,
+  goOnInConversation,
   sendChatMessage,
   setChat,
   stopChat,
   waitAfter,
   type ChatLink,
+  type Heard,
+  type Switched,
   type Told,
 } from '../api/chat-api.js';
 import type { SessionSummary } from '../api/client.js';
@@ -34,10 +52,12 @@ import {
   withoutAgent,
   withoutAnswered,
   withoutSent,
+  withoutTakenBack,
   withoutWaitingText,
   withRefusal,
   withSent,
   withState,
+  withTakenBack,
   withText,
   wordsNow,
   type Known,
@@ -46,18 +66,60 @@ import {
   type SentPicture,
 } from '../state/chat.js';
 
-export type { Told } from '../api/chat-api.js';
+export type { Heard, Told } from '../api/chat-api.js';
 
-export interface Chat {
+/** What you can do in it. The same functions as long as it is the same session. */
+export interface ChatActs {
+  /** Read what couldn't be read, and follow its agent, now. */
+  retry: () => void;
+  loadOlder: () => void;
+  /**
+   * The message is in `pending` at once, and what becomes of it is said there. Its pictures' object URLs aren't the composer's
+   * any more: they are revoked here once it is gone.
+   */
+  send: (message: { text: string; pictures: SentPicture[] }) => void;
+  /** One of `pending`, by its id, goes for a new message with the same text and pictures. */
+  sendAgain: (id: string) => void;
+  /** It goes from `pending` into the box, in front of what is there. One its agent holds is taken back first: refused once it was taken. */
+  edit: (id: string) => Promise<Told>;
+  /** It goes from `pending`, taken back as `edit` does it. */
+  remove: (id: string) => Promise<Told>;
+  /** Any answer to an ask: a prompt's, with what to do instead (`words`), a menu's, a form's. The ask is hidden at once; refused, it is in `asks` again. */
+  answer: (answer: ChatAnswer) => Promise<Told>;
+  /** End its turn. */
+  stop: () => Promise<Told>;
+  /** Its model, its permission mode or its effort. */
+  set: (setting: ChatSetting) => Promise<Told>;
+  /** What its running agent says to a question of the page's. Changes nothing, and starts nothing. */
+  ask: <Q extends ChatQuery>(query: Q) => Promise<Heard<ChatQueryAnswer<Q>>>;
+  /** Have it do something. Only for a click of yours. */
+  act: (act: ChatAct) => Promise<Told>;
+  /** The conversations it could go on with, newest first. */
+  conversations: () => Promise<Heard<ChatConversation[]>>;
+  /** Go on in another one: its agent is stopped and started there. `force`: also while it works or waits on you. */
+  goOnIn: (conversation: string, force?: boolean) => Promise<Switched<ChatConversationWire>>;
+}
+
+/** A message of yours in the conversation: what a rewind goes back to. */
+export interface YourMessage {
+  /** Its id for its agent (`ChatQuery` and `ChatAct` `rewind`). */
+  id: string;
+  /** Its item, by its key. */
+  key: string;
+  text: string;
+  time?: string;
+}
+
+export interface Chat extends ChatActs {
   /** False until the first page was read; a session seen before shows what it had at once, then the news. */
   loaded: boolean;
   /** Why the conversation can't be read, or its agent not followed; null: fine. It is tried again by itself; `retry` does it now. */
   error: string | null;
-  retry: () => void;
   items: ChatItem[];
   hasOlder: boolean;
   loadingOlder: boolean;
-  loadOlder: () => void;
+  /** The messages you wrote among `items`, oldest first; not commands, and not those that came without an id. */
+  yours: YourMessage[];
   /** What you sent that isn't in the conversation, and what is known of each (state/chat.ts). */
   pending: PendingMessage[];
   live: { kind: 'text' | 'thinking'; text: string } | null;
@@ -74,20 +136,13 @@ export interface Chat {
   about: ChatAbout | null;
   /** The same, of this session's own agent only: another session's repo has other commands. */
   ownAbout: ChatAbout | null;
-  /**
-   * The message is in `pending` at once, and what becomes of it is said there. Its pictures' object URLs aren't the composer's
-   * any more: they are revoked here once it is gone.
-   */
-  send: (message: { text: string; pictures: SentPicture[] }) => void;
-  /** One of `pending`, by its id, goes for a new message with the same text and pictures. */
-  sendAgain: (id: string) => void;
-  /** It goes from `pending` into the box, in front of what is there. */
-  edit: (id: string) => void;
-  remove: (id: string) => void;
-  /** The ask is hidden at once; refused, it is in `asks` again. */
-  answer: (answer: ChatAnswer) => Promise<Told>;
-  stop: () => Promise<Told>;
-  set: (setting: ChatSetting) => Promise<Told>;
+}
+
+/** A session's Chat, to read from (`usePart`): the same object as long as it is the same session. */
+export interface ChatStore {
+  subscribe: (listener: () => void) => () => void;
+  /** What is known of it now. Another object at every change, with each part of it that is the same still the same one. */
+  view: () => Chat;
 }
 
 /** What is new is in the file, or will be within a moment: how long that moment is given before the last look. */
@@ -110,17 +165,44 @@ function chatOf(session: SessionSummary): SessionChat {
 
 /**
  * A session's Chat: its conversation, read a page at a time, and its agent, followed while it is shown. An archived session
- * is read, not followed. Nothing here ever starts an agent but `send`.
+ * is read, not followed. Nothing here ever starts an agent but `send` and `goOnIn`. It renders nothing by itself: what shows
+ * some of it takes that with `usePart`.
  */
-export function useChat(session: SessionSummary): Chat {
+export function useChat(session: SessionSummary): ChatStore {
   // The session's own, never this component's: nothing of another session can show, whatever arrives late.
   const chat = chatOf(session);
   const archived = !!session.archivedAt;
-  const shown = useSyncExternalStore(chat.subscribe, chat.view);
   useEffect(() => chat.show(archived), [chat, archived]);
   // Also when the stream is back: what it said meanwhile is lost.
   useSse('/events', { events: { 'sessions-changed': chat.changed }, onOpen: chat.changed });
-  return shown;
+  return chat;
+}
+
+/**
+ * What `pick` takes of a Chat. It renders again only when that changed: a value, or a list or an object with another thing in it.
+ * So what doesn't pick `live` isn't drawn again for each word its agent writes.
+ */
+export function usePart<Part>({ subscribe, view }: ChatStore, pick: (chat: Chat) => Part): Part {
+  const last = useRef<{ chat: Chat; pick: (chat: Chat) => Part; part: Part }>(undefined);
+  return useSyncExternalStore(subscribe, () => {
+    const chat = view();
+    const was = last.current;
+    // Picked from the same Chat, it is the same part: React asks more than once, and draws for ever when a pick makes a new list each time.
+    if (was?.chat === chat && was.pick === pick) return was.part;
+    const part = pick(chat);
+    last.current = { chat, pick, part: was && sameParts(was.part, part) ? was.part : part };
+    return last.current.part;
+  });
+}
+
+const isPlain = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === 'object' && (Array.isArray(v) || Object.getPrototypeOf(v) === Object.prototype);
+
+function sameParts(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!isPlain(a) || !isPlain(b) || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && Object.is(a[k], b[k]));
 }
 
 /** `make`, asked again only when what it is made from changed. */
@@ -165,8 +247,15 @@ class SessionChat {
   private frame?: number;
 
   private readonly itemsOf = memo(chatItems);
-  private readonly pendingOf = memo((sent: Known['sent'], said: Known['said'], checked: Known['checked']) =>
-    pendingOf({ sent, said, checked }),
+  private readonly yoursOf = memo((messages: ChatMessage[]) =>
+    messages.flatMap(({ at, id, time, records }): YourMessage[] => {
+      const i = records.findIndex((r) => r.kind === 'you');
+      const said = records[i];
+      return id && said?.kind === 'you' ? [{ id, key: `${at}:${i}`, text: said.text, ...(time && { time }) }] : [];
+    }),
+  );
+  private readonly pendingOf = memo((sent: Known['sent'], said: Known['said'], checked: Known['checked'], takenBack: Known['takenBack']) =>
+    pendingOf({ sent, said, checked, takenBack }),
   );
   private readonly asksOf = memo((state: Known['state'], answered: Known['answered']) => openAsks({ state, answered }));
   private readonly liveOf = memo((block: Known['block'], read: Known['read']) => liveText({ block, read }));
@@ -293,17 +382,18 @@ class SessionChat {
   }
 
   private draw(): Chat {
-    const { read, state, runs, ended, about, block, answered, sent, said, checked } = this.known;
+    const { read, state, runs, ended, about, block, answered, sent, said, checked, takenBack } = this.known;
     const { trouble } = this;
     return {
       loaded: read !== null,
       error: trouble.read ?? trouble.link ?? trouble.older,
       retry: this.retry,
       items: this.itemsOf(read?.messages ?? NO_MESSAGES),
+      yours: this.yoursOf(read?.messages ?? NO_MESSAGES),
       hasOlder: !!read?.before,
       loadingOlder: this.loadingOlder,
       loadOlder: this.loadOlder,
-      pending: this.pendingOf(sent, said, checked),
+      pending: this.pendingOf(sent, said, checked, takenBack),
       live: this.liveOf(block, read),
       asks: this.asksOf(state, answered),
       state,
@@ -319,6 +409,10 @@ class SessionChat {
       answer: this.answer,
       stop: this.stop,
       set: this.set,
+      ask: this.ask,
+      act: this.act,
+      conversations: this.conversations,
+      goOnIn: this.goOnIn,
     };
   }
 
@@ -352,7 +446,7 @@ class SessionChat {
         // Of the demo only: what its agent does comes with the page, drawn in one go with it.
         const { live } = page.wire;
         const next = withNews(this.known, page.wire, this.link?.follows());
-        if (live) this.hear({ ...withState(next, live.state), about: this.keepAbout(live.about) });
+        if (live) this.hear({ ...withState(next, { ...NOTHING_SAID, ...live.state }), about: this.keepAbout(live.about) });
         else if (this.fallback) this.hear(withoutAgent(next, next.ended));
         else this.put(next);
       }
@@ -509,17 +603,37 @@ class SessionChat {
     if (message) this.send(message, withoutSent(this.known, id));
   };
 
-  private edit = (id: string): void => {
+  /** Its agent holds it: it is asked to let it go. Any other is only here. */
+  private async takeBack({ id }: SentMessage): Promise<Told> {
+    if (this.known.said.get(id) !== 'waits') return { ok: true };
+    this.put(withTakenBack(this.known, id));
+    const told = await doInChat(this.id, { do: 'take-back', messageId: id });
+    if (!told.ok) this.put(withoutTakenBack(this.known, id));
+    return told;
+  }
+
+  private edit = async (id: string): Promise<Told> => {
     const message = this.known.sent.find((m) => m.id === id);
-    if (!message) return;
+    if (!message) return { ok: true };
+    const told = await this.takeBack(message);
+    if (told.ok) this.toBox(message);
+    return told;
+  };
+
+  private toBox(message: SentMessage): void {
     const pictures = message.pictures.flatMap((p) => (p.url ? [{ n: 0, id: p.id, url: p.url }] : []));
     const gone =
       pictures.length < message.pictures.length ? 'Its pictures are gone since the page was loaded again: paste them again.' : null;
-    this.put(withoutSent(this.known, id), previewsOf([message]));
+    this.put(withoutSent(withoutTakenBack(this.known, message.id), message.id), previewsOf([message]));
     changeDraft(this.id, (box) => together({ text: message.text, pictures }, box), gone);
-  };
+  }
 
-  private remove = (id: string): void => this.put(withoutSent(this.known, id));
+  private remove = async (id: string): Promise<Told> => {
+    const message = this.known.sent.find((m) => m.id === id);
+    const told = message ? await this.takeBack(message) : { ok: true as const };
+    if (told.ok) this.put(withoutSent(withoutTakenBack(this.known, id), id));
+    return told;
+  };
 
   private answer = async (answer: ChatAnswer): Promise<Told> => {
     this.put(withAnswered(this.known, answer.askId));
@@ -530,4 +644,13 @@ class SessionChat {
 
   private stop = (): Promise<Told> => stopChat(this.id);
   private set = (setting: ChatSetting): Promise<Told> => setChat(this.id, setting);
+  private ask = <Q extends ChatQuery>(query: Q): Promise<Heard<ChatQueryAnswer<Q>>> => askChat(this.id, query);
+  private act = (act: ChatAct): Promise<Told> => doInChat(this.id, act);
+  private conversations = (): Promise<Heard<ChatConversation[]>> => fetchConversations(this.id);
+  private goOnIn = async (conversation: string, force = false): Promise<Switched<ChatConversationWire>> => {
+    const r = await goOnInConversation(this.id, conversation, force);
+    this.link?.again();
+    this.look();
+    return r;
+  };
 }

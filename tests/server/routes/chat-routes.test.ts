@@ -6,7 +6,16 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { WebSocket } from 'ws';
-import type { ChatAnswer, ChatSend, ChatSetting, ChatSettingOutcome } from '../../../src/core/chat/chat-live.js';
+import type {
+  ChatAct,
+  ChatActOutcome,
+  ChatAnswer,
+  ChatQuery,
+  ChatQueryOutcome,
+  ChatSend,
+  ChatSetting,
+  ChatSettingOutcome,
+} from '../../../src/core/chat/chat-live.js';
 import type { ChatTold, PtyForm } from '../../../src/core/pty/pty-pool.js';
 
 /**
@@ -20,6 +29,8 @@ const pool = vi.hoisted(() => ({
   answerChat: vi.fn<(id: string, answer: ChatAnswer) => Promise<ChatTold>>(),
   interruptChat: vi.fn<(id: string) => Promise<ChatTold>>(),
   setChat: vi.fn<(id: string, setting: ChatSetting) => Promise<ChatTold<ChatSettingOutcome>>>(),
+  queryChat: vi.fn<(id: string, query: ChatQuery) => Promise<ChatTold<ChatQueryOutcome>>>(),
+  actInChat: vi.fn<(id: string, act: ChatAct) => Promise<ChatTold<ChatActOutcome>>>(),
   chatTicketUrl: vi.fn<(id: string, origin: string) => Promise<string | null>>(),
   chatStartRefusal: vi.fn<() => Promise<string | null>>(),
   askPtyForm: vi.fn<(id: string) => Promise<PtyForm | null>>(),
@@ -118,6 +129,8 @@ beforeEach(() => {
   pool.answerChat.mockResolvedValue({ ok: true });
   pool.interruptChat.mockResolvedValue({ ok: true });
   pool.setChat.mockResolvedValue({ ok: true });
+  pool.queryChat.mockResolvedValue({ ok: true, answer: { files: [] } });
+  pool.actInChat.mockResolvedValue({ ok: true });
   pool.chatTicketUrl.mockResolvedValue('ws://127.0.0.1:1/ptys/x/chat?ticket=once');
   pool.chatStartRefusal.mockResolvedValue(null);
   pool.askPtyForm.mockImplementation(async () => host.form);
@@ -175,6 +188,7 @@ describe('GET /api/sessions/:id/chat', () => {
     const p = (await res.json()) as Page;
     expect(p).toMatchObject({ conversation: CONVERSATION, runs: 'chat', reset: false, before: null, more: false });
     expect(p.messages).toHaveLength(1);
+    expect(p.messages[0]).toMatchObject({ time: '2026-12-22T10:00:00Z' });
     expect(JSON.stringify(p.messages[0].records)).toContain('first');
 
     fs.appendFileSync(file, said('second'));
@@ -516,6 +530,8 @@ describe('POST /api/sessions/:id/chat/answer', () => {
       [{ askId: 'a2', answer: 'always' }, 'working'],
       [{ askId: 'a3', answer: 'deny' }, 'idle'],
       [{ askId: 'a4', answers: [{ picks: [1, 3], text: 'and more' }] }, 'working'],
+      [{ askId: 'a5', form: { city: 'Rijeka', nights: 2, extras: ['wifi'] } }, 'working'],
+      [{ askId: 'a6', decline: true }, 'working'],
     ];
     for (const [answer, state] of cases) {
       await asksPermission();
@@ -536,9 +552,32 @@ describe('POST /api/sessions/:id/chat/answer', () => {
       { answer: 'allow' },
       { askId: 'a', answer: 'yes' },
       { askId: 'a', answer: 'allow', answers: [] },
+      { askId: 'a', answer: 'allow', words: 'but not there' },
+      { askId: 'a', form: { city: { deep: 1 } } },
+      { askId: 'a', form: {}, decline: true },
+      { askId: 'a', answer: 'deny', words: 'x'.repeat(MAX_SEND_CHARS + 1) },
     ])
       expect((await post('chat/answer', bad)).status).toBe(400);
     expect(pool.answerChat).not.toHaveBeenCalled();
+  });
+
+  it('a no with words is a no whose turn goes on; a host that would drop them says what to do', async () => {
+    await asksPermission();
+    const answer = { askId: 'a1', answer: 'deny', words: 'Put it in docs/ instead.' } as const;
+    expect(await (await post('chat/answer', answer)).json()).toEqual({ ok: true });
+    expect(pool.answerChat).toHaveBeenLastCalledWith(id, answer);
+    expect(readStatus(id)?.state).toBe('working');
+    pool.answerChat.mockResolvedValueOnce({ ok: false, why: 'old-host' });
+    const res = await post('chat/answer', answer);
+    expect(res.status).toBe(409);
+    expect(await errorOf(res)).toMatch(/dirigent pty-host --restart.*The rest of Chat goes on/);
+  });
+
+  it('a form that wasn’t filled in as it was asked for says so', async () => {
+    pool.answerChat.mockResolvedValueOnce({ ok: false, why: 'bad-answer' });
+    const res = await post('chat/answer', { askId: 'a1', form: { nights: 0 } });
+    expect(res.status).toBe(400);
+    expect(await errorOf(res)).toMatch(/something in the form/);
   });
 
   it('an agent that is gone, or an ask that is: refused in words, and it still needs you', async () => {
@@ -612,8 +651,8 @@ describe('POST /api/sessions/:id/chat/stop', () => {
 });
 
 describe('POST /api/sessions/:id/chat/settings', () => {
-  it('a model or a mode, one of the two', async () => {
-    for (const setting of [{ model: 'opus' }, { mode: 'plan' }, { mode: 'acceptEdits' }]) {
+  it('a model, a mode or an effort, one of the three', async () => {
+    for (const setting of [{ model: 'opus' }, { mode: 'plan' }, { mode: 'acceptEdits' }, { effort: 'xhigh' }]) {
       expect(await (await post('chat/settings', setting)).json()).toEqual({ ok: true });
       expect(pool.setChat).toHaveBeenLastCalledWith(id, setting);
     }
@@ -626,6 +665,8 @@ describe('POST /api/sessions/:id/chat/settings', () => {
       { mode: 3 },
       { model: null },
       { model: 'x'.repeat(201) },
+      { effort: 'more than ever' }, // its agent would say yes and do nothing
+      { effort: 'high', model: 'opus' },
     ];
     for (const body of bad) expect((await post('chat/settings', body)).status).toBe(400);
     expect(pool.setChat).not.toHaveBeenCalled();
@@ -644,7 +685,7 @@ describe('POST /api/sessions/:id/chat/settings', () => {
     pool.setChat.mockResolvedValueOnce({ ok: false, why: 'gone' });
     const gone = await post('chat/settings', { model: 'opus' });
     expect(gone.status).toBe(409);
-    expect(await errorOf(gone)).toMatch(/starts with your next message, or with Start/);
+    expect(await errorOf(gone)).toMatch(/starts with your next message$/);
     expect(pool.ensurePty).not.toHaveBeenCalled();
     pool.setChat.mockResolvedValueOnce({ ok: false, error: "There's an issue with the selected model (opsu)." });
     const refused = await post('chat/settings', { model: 'opsu' });
@@ -657,16 +698,201 @@ describe('POST /api/sessions/:id/chat/settings', () => {
   });
 });
 
+describe('POST /api/sessions/:id/chat/ask and chat/do', () => {
+  it('a question goes to its agent as one of those there are, and only its answer comes back', async () => {
+    pool.queryChat.mockResolvedValueOnce({ ok: true, answer: { servers: [{ name: 'tiny', is: 'connected' }] } });
+    const res = await post('chat/ask', { ask: 'mcp', config: true });
+    expect(await res.json()).toEqual({ answer: { servers: [{ name: 'tiny', is: 'connected' }] } });
+    expect(pool.queryChat).toHaveBeenCalledWith(id, { ask: 'mcp' });
+    expect(events).toEqual([]); // nothing changed
+  });
+
+  it('something to do goes to its agent', async () => {
+    expect(await (await post('chat/do', { do: 'take-back', messageId: CONVERSATION })).json()).toEqual({ ok: true });
+    expect(pool.actInChat).toHaveBeenCalledWith(id, { do: 'take-back', messageId: CONVERSATION });
+    expect(pool.ensurePty).not.toHaveBeenCalled();
+    pool.actInChat.mockResolvedValueOnce({ ok: true, but: '1 file was left as it is' });
+    const back = await post('chat/do', { do: 'rewind', messageId: CONVERSATION });
+    expect(await back.json()).toEqual({ ok: true, but: '1 file was left as it is' });
+  });
+
+  it('two closed lists: anything else, or an id that is none, is refused here and reaches nothing', async () => {
+    const asks = [
+      {},
+      { ask: 'get_settings' },
+      { subtype: 'mcp_status' },
+      { ask: 'output', taskId: '../../x' },
+      { ask: 'rewind', messageId: 'x' },
+    ];
+    const acts = [
+      {},
+      { do: 'set_permission_mode', mode: 'bypassPermissions' },
+      { do: 'mcp-add', server: 'x' },
+      { do: 'stop-task', taskId: '' },
+      { do: 'rewind', messageId: '../x' },
+      { do: 'mcp-toggle', server: 'x', on: 'yes' },
+    ];
+    for (const body of asks) expect((await post('chat/ask', body)).status, JSON.stringify(body)).toBe(400);
+    for (const body of acts) expect((await post('chat/do', body)).status, JSON.stringify(body)).toBe(400);
+    expect(pool.queryChat).not.toHaveBeenCalled();
+    expect(pool.actInChat).not.toHaveBeenCalled();
+  });
+
+  it('its own no is said in its words; no agent, an older host, a terminal and a host that broke each in ours', async () => {
+    const no = [
+      [{ ok: false, error: 'Server not found: x' }, 409, /^Server not found: x$/],
+      [{ ok: false, why: 'gone' }, 409, /isn't running in this session/],
+      [{ ok: false, why: 'old-host' }, 409, /dirigent pty-host --restart.*The rest of Chat goes on/],
+    ] as const;
+    for (const [outcome, status, words] of no) {
+      pool.queryChat.mockResolvedValueOnce(outcome);
+      pool.actInChat.mockResolvedValueOnce(outcome);
+      for (const res of [await post('chat/ask', { ask: 'context' }), await post('chat/do', { do: 'mcp-reconnect', server: 'x' })]) {
+        expect(res.status).toBe(status);
+        expect(await errorOf(res)).toMatch(words);
+      }
+    }
+    pool.queryChat.mockRejectedValueOnce(new Error('socket hang up'));
+    pool.actInChat.mockRejectedValueOnce(new Error('socket hang up'));
+    expect((await post('chat/ask', { ask: 'context' })).status).toBe(502);
+    expect(await errorOf(await post('chat/do', { do: 'stop-task', taskId: 'b1' }))).toMatch(/may have arrived/);
+    expect(pool.ensurePty).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /api/sessions/:id/chat/agent', () => {
+  type Page = { messages: Array<{ records: unknown[] }>; before: string | null; after: string; reset: boolean };
+  const agentPage = async (query: string) => {
+    const res = await get(`/agent?${query}`);
+    return { status: res.status, page: (await res.json()) as Page };
+  };
+  const line = (text: string) => said(text).replace('{', '{"isSidechain":true,"agentId":"a11",');
+  let its: string;
+  beforeEach(() => {
+    write('first');
+    const dir = path.join(file.replace(/\.jsonl$/, ''), 'subagents');
+    fs.mkdirSync(dir, { recursive: true });
+    its = path.join(dir, 'agent-a11.jsonl');
+    fs.writeFileSync(path.join(dir, 'agent-a11.meta.json'), JSON.stringify({ agentType: 'Explore', toolUseId: 'toolu_1' }));
+  });
+
+  it('a page of its conversation, by its call or its id; then what was written since', async () => {
+    fs.writeFileSync(its, line('Look for it'));
+    const { page: p } = await agentPage('tool=toolu_1');
+    expect(p.messages.map((m) => m.records)).toEqual([[{ kind: 'you', text: 'Look for it' }]]);
+    expect((await agentPage('agent=a11')).page).toEqual(p);
+    fs.appendFileSync(its, line('And there'));
+    const { page: next } = await agentPage(`tool=toolu_1&after=${encodeURIComponent(p.after)}`);
+    expect(next).toMatchObject({ reset: false, messages: [{ records: [{ kind: 'you', text: 'And there' }] }] });
+    expect(pool.queryChat).not.toHaveBeenCalled();
+    expect(pool.askPtyForm).not.toHaveBeenCalled();
+  });
+
+  it('one that has written nothing yet is an empty page, asked again with its cursor', async () => {
+    const { page: empty } = await agentPage('tool=toolu_1');
+    expect(empty).toEqual({ messages: [], before: null, after: '', more: false, reset: false });
+    fs.writeFileSync(its, line('Look for it'));
+    expect((await agentPage('tool=toolu_1&after=')).page.messages).toHaveLength(1);
+  });
+
+  it('an id that is none, both, or neither: 400, and no file is looked at', async () => {
+    fs.writeFileSync(its, line('Look for it'));
+    const none = ['', 'tool=toolu_1&agent=a11', 'tool=', 'agent=..%2F..%2Fx', 'agent=a11.jsonl', 'tool=a%00b'];
+    for (const query of none) expect((await agentPage(query)).status, query).toBe(400);
+    expect((await agentPage('tool=toolu_1&before=a&after=b')).status).toBe(400);
+    // Another conversation's cursor names no file here either.
+    expect((await agentPage('tool=toolu_1&after=..%2Fother%3A0')).page).toMatchObject({ reset: true });
+  });
+});
+
+describe('the conversations of its folder', () => {
+  const OTHER = '7a7a7a7a-6f0e-4b52-9a35-0d6c5a1f7e11';
+  const now = () => loadHistory().find((x) => x.branch === s.branch)?.conversation;
+  const goOn = (body: object = {}) => post('chat/conversation', { id: OTHER, ...body });
+  beforeEach(() => {
+    write('first');
+    fs.writeFileSync(path.join(path.dirname(file), `${OTHER}.jsonl`), said('The other one'));
+    s = { ...s, conversation: { id: CONVERSATION, chat: true } };
+    saveHistory([s]);
+  });
+
+  it('are listed, with the one it is in; nothing is started for it', async () => {
+    const res = await get('/conversations');
+    const { conversations } = (await res.json()) as { conversations: Array<{ id: string; title: string; current?: true }> };
+    expect(conversations.map(({ id: at, title, current }) => [at, title, current]).sort()).toEqual([
+      [CONVERSATION, 'first', true],
+      [OTHER, 'The other one', undefined],
+    ]);
+    expect(pool.askPtyForm).not.toHaveBeenCalled();
+    expect(pool.ensurePty).not.toHaveBeenCalled();
+  });
+
+  it('go on in another: its agent is stopped, the other recorded, and one started in it', async () => {
+    const order: string[] = [];
+    pool.disposePty.mockImplementation(async () => void order.push('stop'));
+    pool.ensurePty.mockImplementation(async () => (order.push(`start in ${now()?.id}`), HOST_URL));
+    const res = await goOn();
+    expect(await res.json()).toEqual({ id: OTHER, how: 'restarted' });
+    expect(order).toEqual(['stop', `start in ${OTHER}`]);
+    expect(now()).toEqual({ id: OTHER, chat: true });
+    expect(events).toContain('sessions-changed');
+    expect(await (await goOn()).json()).toEqual({ id: OTHER, how: 'same' });
+  });
+
+  it('while no agent runs it is only recorded', async () => {
+    pool.askPtyForm.mockResolvedValue(null);
+    expect(await (await goOn()).json()).toEqual({ id: OTHER, how: 'recorded' });
+    expect(now()?.id).toBe(OTHER);
+    expect(pool.disposePty).not.toHaveBeenCalled();
+  });
+
+  it('while it works it is asked first', async () => {
+    pool.chatAtWork.mockResolvedValue(true);
+    for (const force of [undefined, 'true', 1]) {
+      const res = await goOn({ force });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ working: true, error: expect.stringMatching(/cuts that turn off/) });
+    }
+    expect(now()?.id).toBe(CONVERSATION);
+    expect(await (await goOn({ force: true })).json()).toEqual({ id: OTHER, how: 'restarted' });
+  });
+
+  it('one that isn’t its own, or no id: refused, and nothing is touched', async () => {
+    for (const bad of [undefined, '', '../../x', 7, `${OTHER}.jsonl`]) expect((await goOn({ id: bad })).status).toBe(400);
+    const res = await goOn({ id: '99999999-6f0e-4b52-9a35-0d6c5a1f7e11' });
+    expect(res.status).toBe(404);
+    expect(await errorOf(res)).toMatch(/no such conversation/);
+    saveHistory([{ ...s, runsIn: undefined }]);
+    const terminal = await goOn();
+    expect(terminal.status).toBe(409);
+    expect(await errorOf(terminal)).toMatch(/\/resume/);
+    expect(now()?.id).toBe(CONVERSATION);
+    expect(pool.disposePty).not.toHaveBeenCalled();
+  });
+
+  it('one that doesn’t start leaves it in the conversation it had, running there again', async () => {
+    pool.chatIsUp.mockRejectedValueOnce(new Error('Claude Code ended as soon as it was started'));
+    const res = await goOn();
+    expect(res.status).toBe(502);
+    expect(await errorOf(res)).toMatch(/ended as soon as it was started.*it stays in the conversation it had, where its agent runs/);
+    expect(now()?.id).toBe(CONVERSATION);
+  });
+});
+
 it('a session switched to Terminal in another window: an answer, a Stop and a setting are refused with that, not told to stop its agent', async () => {
   saveHistory([{ ...s, runsIn: undefined }]);
   const refused = { ok: false, why: 'terminal' } as const;
   pool.answerChat.mockResolvedValueOnce(refused);
   pool.interruptChat.mockResolvedValueOnce(refused);
   pool.setChat.mockResolvedValueOnce(refused);
+  pool.queryChat.mockResolvedValueOnce(refused);
+  pool.actInChat.mockResolvedValueOnce(refused);
   for (const [what, body] of [
     ['answer', { askId: 'a1', answer: 'allow' }],
     ['stop', {}],
     ['settings', { mode: 'plan' }],
+    ['ask', { ask: 'context' }],
+    ['do', { do: 'stop-task', taskId: 'b1' }],
   ] as const) {
     const res = await post(`chat/${what}`, body);
     expect(res.status, what).toBe(409);
@@ -945,6 +1171,9 @@ describe('every route', () => {
     ['chat/answer', { askId: 'a', answer: 'allow' }],
     ['chat/stop', {}],
     ['chat/settings', { model: 'opus' }],
+    ['chat/ask', { ask: 'context' }],
+    ['chat/do', { do: 'stop-task', taskId: 'b1' }],
+    ['chat/conversation', { id: CONVERSATION }],
     ['runs-in', { in: 'terminal', force: true }],
   ];
 
@@ -990,8 +1219,14 @@ describe.skipIf(!hasBuild)('in dirigent web itself (startWebServer)', () => {
     const own = new URL(server.url).origin;
     expect(await (await fetch(`${server.url}api/sessions/${id}/chat`)).json()).toMatchObject({ conversation: CONVERSATION, runs: 'chat' });
 
-    expect((await ask(`sessions/${id}/chat/message`, { text: 'go' }, 'https://evil.example')).status).toBe(403);
-    expect(pool.sendToChat).not.toHaveBeenCalled();
+    for (const [at, body] of [
+      ['message', { text: 'go' }],
+      ['ask', { ask: 'mcp' }],
+      ['do', { do: 'mcp-toggle', server: 'x', on: false }],
+      ['conversation', { id: CONVERSATION }],
+    ] as const)
+      expect((await ask(`sessions/${id}/chat/${at}`, body, 'https://evil.example')).status, at).toBe(403);
+    for (const told of [pool.sendToChat, pool.queryChat, pool.actInChat]) expect(told).not.toHaveBeenCalled();
     expect(await (await ask(`sessions/${id}/chat/message`, { text: 'go' }, own)).json()).toEqual({ how: 'sent' });
 
     for (const body of [{}, { force: true }, { attachOnly: true }]) {

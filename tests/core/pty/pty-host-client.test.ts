@@ -237,6 +237,36 @@ describe('PtyHostClient for a session in Chat', () => {
     ]);
   });
 
+  /** What only a host with `chat-ask` does. */
+  const newer = (c: PtyHostClient) => [
+    () => c.askChat('a/b', { ask: 'mcp' }),
+    () => c.actInChat('a/b', { do: 'stop-task', taskId: 'b1' }),
+    () => c.setChat('a/b', { effort: 'high' }),
+    () => c.answerChat('a/b', { askId: 'x', answer: 'deny', words: 'not there' }),
+  ];
+
+  it('a question, something to do, an effort and a no with words: to a host that has them', async () => {
+    const { client, seen } = await host(['chat', 'chat-ask'], 200, { ok: false, error: 'no such thing' });
+    for (const call of newer(client)) expect(await call()).toEqual({ ok: false, error: 'no such thing' });
+    expect(seen).toEqual([
+      'POST /ptys/a%2Fb/chat-ask {"ask":"mcp"}',
+      'POST /ptys/a%2Fb/chat-do {"do":"stop-task","taskId":"b1"}',
+      'POST /ptys/a%2Fb/chat-settings {"effort":"high"}',
+      'POST /ptys/a%2Fb/chat-answer {"askId":"x","answer":"deny","words":"not there"}',
+    ]);
+  });
+
+  it('a host with the first Chat only: those are `unsupported`, the no never sent without its words; the rest goes on', async () => {
+    const old = await host(['chat'], 200);
+    const [, , effort, words] = newer(old.client);
+    for (const call of [effort, words]) expect(await call()).toEqual({ ok: false, why: 'unsupported' });
+    expect(old.seen).toEqual([]);
+    for (const call of calls(old.client)) expect(await call()).toEqual({ ok: true });
+    await new Promise<void>((r) => server!.close(() => r()));
+    const { client } = await host(['chat'], 404, { error: 'not found' });
+    for (const call of newer(client)) expect(await call()).toEqual({ ok: false, why: 'unsupported' });
+  });
+
   it("a host from before Chat (404) is `unsupported`, never `gone`: that one's caller would start it, in a terminal", async () => {
     const { client } = await host([], 404, { error: 'not found' });
     for (const call of calls(client)) expect(await call()).toEqual({ ok: false, why: 'unsupported' });

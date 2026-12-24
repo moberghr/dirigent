@@ -29,7 +29,8 @@ import {
   type WorktreeSession,
 } from '../../../src/core/sessions/history.js';
 import { sessionIdFor } from '../../../src/core/sessions/session-id.js';
-import type { ChatAnswer, ChatFrame, ChatState, LiveChat } from '../../../src/core/chat/chat-live.js';
+import { readStatus } from '../../../src/core/status/session-status.js';
+import { NOTHING_SAID, type ChatAnswer, type ChatFrame, type ChatState, type LiveChat } from '../../../src/core/chat/chat-live.js';
 import type { TypeOutcome } from '../../../src/core/pty/prompt-gate.js';
 import { isAlive, killTree, runAll } from '../../functional/fixtures/processes.js';
 
@@ -2248,13 +2249,24 @@ describe('what an agent started ends with it (reported: `dotnet run` a Claude st
 
 /** An agent without a terminal, as ChatProcess is one to the registry: as it ends, its followers are told before the registry is. */
 class FakeChat extends FakePty {
-  private state: ChatState = { work: 'idle', conversation: null, live: null, asks: [], queued: 0, sent: [], model: null, mode: null };
+  private state: ChatState = {
+    work: 'idle',
+    conversation: null,
+    live: null,
+    asks: [],
+    queued: 0,
+    sent: [],
+    model: null,
+    mode: null,
+    ...NOTHING_SAID,
+  };
   readonly followers = new Set<(frame: ChatFrame) => void>();
   readonly sent: string[] = [];
   readonly answered: ChatAnswer[] = [];
   readonly disposals: Array<'now' | undefined> = [];
   onActivity?: () => void;
   onConversation?: (conversation: string) => void;
+  onForm?: (asks: string) => void;
   readonly chat: LiveChat = {
     follow: (listener) => {
       this.followers.add(listener);
@@ -2272,6 +2284,8 @@ class FakeChat extends FakePty {
     asks: () => this.state.asks,
     interrupt: () => false,
     set: async () => ({ ok: true }),
+    ask: async () => ({ ok: false, why: 'gone' }),
+    act: async () => ({ ok: true }),
   };
   become(change: Partial<ChatState>) {
     this.state = { ...this.state, ...change };
@@ -2389,6 +2403,28 @@ describe('a session in Chat: its agent runs without a terminal', () => {
       reg.spawn(sessionIdFor(s), { cwd: '/x', tool, form: 'chat' });
       chats[0].onConversation?.(conversation);
       expect(findSessionById(sessionIdFor(s))?.conversation).toEqual({ id: conversation, chat: true });
+    } finally {
+      saveHistory([]);
+    }
+  });
+
+  it('an MCP server that asks you for something: its session needs your input, as a prompt has it', async () => {
+    const s: WorktreeSession = { target: 'api', branch: 'feat/x', isGroup: false, paths: [dir], createdAt: '', lastAccessedAt: '' };
+    saveHistory([s]);
+    try {
+      const reg = registry();
+      for (const id of [sessionIdFor(s), 'no session']) {
+        reg.spawn(id, { cwd: dir, tool, form: 'chat' });
+        chats.at(-1)!.onForm?.('The MCP server linear asks: Which team?');
+      }
+      await vi.waitFor(() =>
+        expect(readStatus(sessionIdFor(s))).toMatchObject({
+          state: 'needs_input',
+          seen: false,
+          summary: 'The MCP server linear asks: Which team?',
+        }),
+      );
+      expect(readStatus('no session')).toBeNull();
     } finally {
       saveHistory([]);
     }

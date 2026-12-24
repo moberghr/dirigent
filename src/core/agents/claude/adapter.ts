@@ -13,7 +13,9 @@ import { claudePrLinks } from './pr-links.js';
 import { getAiTool } from '../../platform/ai-launcher.js';
 import { claudeProjectsRoots, encodeProjectDir, getClaudeActivityMs, hasClaudeConversation, projectsRootOf } from './activity.js';
 import { claudeConversationToResume, claudeResumeLaunch, configDirVia, conversationToShow } from './conversation.js';
-import { claudeChatRecords, claudeSentId } from './chat.js';
+import { claudeChatRecords, claudeLineTime, claudeSentId, claudeSubagentRecords } from './chat.js';
+import { conversationsOf, subagentConversation } from './chat-files.js';
+import { keepChatLimits } from './chat-limits.js';
 import { claudeChatProtocol } from './chat-protocol.js';
 import { withoutParentSession } from './env.js';
 import { accountDir, accountEnv, defaultAccountName, sessionAccount } from './accounts.js';
@@ -117,10 +119,17 @@ export const claudeAgent: AgentAdapter = {
     conversation: conversationToShow,
     records: claudeChatRecords,
     sentId: claudeSentId,
+    time: claudeLineTime,
+    subagent: subagentConversation,
+    subagentRecords: claudeSubagentRecords,
+    conversations: conversationsOf,
     // Loaded when a start in Chat asks, as the read-only run's below.
     available: async () => (await import('./version.js')).claudeChatAvailable(),
     trusted: (s, cwd) => folderTrusted(s, cwd),
     trustedWith: (env, cwd) => folderTrustedWith(env, cwd),
+    // So it keeps each file as it was before a message of yours, for "Rewind files to here". Its terminal does so by itself.
+    env: { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' },
+    heardLimits: keepChatLimits,
     protocol: claudeChatProtocol,
   },
   events: claudeEvents,

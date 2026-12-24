@@ -14,8 +14,11 @@
 export const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
 export type PictureType = (typeof PICTURE_TYPES)[number];
 
-/** `denied`: you refused the call, so it never ran, which is no failure. */
-type CallResult = { text: string; isError: boolean; denied?: true };
+/** `denied`: you refused the call, so it never ran, which is no failure. `background`: it only began, and goes on beside the turn. */
+type CallResult = { text: string; isError: boolean; denied?: true; background?: true };
+
+/** How something that ran in the background ended, and the call that started it. */
+export type ChatTaskEnd = { toolId: string; is: 'done' | 'failed' | 'stopped' };
 
 /** One thing in a conversation. Only `you`, `picture` and `command` are the user's own. */
 export type ChatRecord =
@@ -34,7 +37,7 @@ export type ChatRecord =
   | { kind: 'tool'; id: string; name: string; input: unknown }
   | ({ kind: 'tool-result'; toolId: string } & CallResult)
   /** A short line of the agent's program, nobody's words: "Interrupted", "Conversation compacted". */
-  | { kind: 'notice'; text: string }
+  | { kind: 'notice'; text: string; ended?: ChatTaskEnd }
   /** Something the adapter doesn't know, as it came. */
   | { kind: 'raw'; label: string; raw: unknown };
 
@@ -42,6 +45,8 @@ export type ChatRecord =
 export interface ChatMessage {
   /** Where its line starts in the file, in bytes: its order, and the same whichever page brought it. */
   at: number;
+  /** When it was written (ISO); absent: its line doesn't say. */
+  time?: string;
   /** Yours: the id it was sent with, so the page knows the one it showed at once is here now. */
   id?: string;
   records: ChatRecord[];
@@ -65,10 +70,14 @@ type ToolRecord = Extract<ChatRecord, { kind: 'tool' }>;
 
 /**
  * A record to draw. `key` stays the same when older pages are put in front.
- * A `tool` carries its result (null: none yet); a `tool-result` by itself is
- * one whose call is on an older page that isn't loaded.
+ * A `tool` carries its result (null: none yet), and for one that went on in the
+ * background (`result.background`) how that ended (absent: it hasn't, or its end
+ * isn't loaded); a `tool-result` by itself is one whose call is on an older page
+ * that isn't loaded. `time`: its message's.
  */
-export type ChatItem = { key: string } & (Exclude<ChatRecord, ToolRecord> | (ToolRecord & { result: CallResult | null }));
+export type ChatItem = { key: string; time?: string } & (
+  Exclude<ChatRecord, ToolRecord> | (ToolRecord & { result: CallResult | null; ended?: ChatTaskEnd['is'] })
+);
 
 /** Terminal colour and cursor codes, which read as garbage outside a terminal. */
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-B]/g;
@@ -80,16 +89,22 @@ export function chatItems(messages: readonly ChatMessage[]): ChatItem[] {
   const calls = new Map<string, Extract<ChatItem, { kind: 'tool' }>>();
   for (const m of messages) {
     m.records.forEach((r, i) => {
-      const key = `${m.at}:${i}`;
+      const place = { key: `${m.at}:${i}`, ...(m.time && { time: m.time }) };
       if (r.kind === 'tool') {
-        const call = { ...r, key, result: null };
+        const call = { ...r, ...place, result: null };
         if (r.id) calls.set(r.id, call);
         items.push(call);
         return;
       }
+      if (r.kind === 'notice' && r.ended) {
+        const started = calls.get(r.ended.toolId);
+        if (started) started.ended = r.ended.is;
+      }
       const call = r.kind === 'tool-result' ? calls.get(r.toolId) : undefined;
-      if (r.kind === 'tool-result' && call) call.result = { text: r.text, isError: r.isError, ...(r.denied && { denied: true }) };
-      else items.push({ ...r, key });
+      if (r.kind === 'tool-result' && call) {
+        const { text, isError, denied, background } = r;
+        call.result = { text, isError, ...(denied && { denied }), ...(background && { background }) };
+      } else items.push({ ...r, ...place });
     });
   }
   return items;

@@ -1,7 +1,7 @@
 import { agentOf } from '../agents/index.js';
 import { isArchiving } from '../archive/archiving.js';
 import { isConversationId } from '../platform/ai-launcher.js';
-import { OLD_HOST_ACCOUNTS, OLD_HOST_CHAT, OTHER_FORM, type ChatTold } from '../pty/pty-pool.js';
+import { OLD_HOST_ACCOUNTS, OLD_HOST_CHAT, OLD_HOST_CHAT_ASK, OTHER_FORM, type ChatTold } from '../pty/pty-pool.js';
 import { isFinalStart, SETTING_UP } from '../pty/start-refused.js';
 import { stillUnsafeMessage, type LegacyUnsafe } from '../sessions/legacy-unsafe.js';
 import { MAX_PASTED_IMAGES } from '../sessions/pasted-images.js';
@@ -145,10 +145,14 @@ function messageFrom(body: unknown, picture: ChatSendDeps['picture']): ChatSend 
 
 /**
  * The host refused a message, an answer, a stop or a setting: why, as it is now. The session comes first: it may have been
- * switched to Terminal or archived since it was asked, and the host's refusals are put for one in Chat.
+ * switched to Terminal or archived since it was asked, and the host's refusals are put for one in Chat. `newer`: it was
+ * asked for what hosts can do only since `chat-ask` (HOST_FEATURES).
  */
-export function chatRefused(why: ChatRefusal | 'old-host', id: string, deps: ChatSendDeps): Refused {
-  return stateRefusal(id, deps) ?? { ok: false, ...chatRefusal(why, agentOf(deps.session(id)).name) };
+export function chatRefused(why: ChatRefusal | 'old-host', id: string, deps: ChatSendDeps, { newer = false } = {}): Refused {
+  const refused = stateRefusal(id, deps);
+  if (refused) return refused;
+  if (newer && why === 'old-host') return no(409, OLD_HOST_CHAT_ASK);
+  return { ok: false, ...chatRefusal(why, agentOf(deps.session(id)).name) };
 }
 
 /** What a refusal of the host's means to you, in words, for a session that is in Chat. `agent`: its name. */

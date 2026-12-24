@@ -1,0 +1,190 @@
+/* ── A session in Chat: what is in the panels over the box (components/Chat/ChatPanels.tsx, panels/). The panel itself is the
+   shared Popover (ui.css), the frame: chat.css ───────────────────────────────────────────────────────── */
+
+/* It has the keyboard while nothing in it does: the panel around it is what you see. */
+.wd-chat-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  outline: none;
+}
+.wd-chat-panel > *,
+.wd-chat-panel p {
+  flex: none;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ── Rows to pick one of ── */
+
+/* Their words stand under the panel's name; what lights up under the pointer reaches past them. */
+.wd-chat-panel > .wd-chat-panel-picks {
+  display: flex;
+  flex-direction: column;
+  margin: 0 calc(-1 * var(--space-3));
+}
+.wd-chat-panel > .wd-chat-panel-picks:empty {
+  display: none;
+}
+.wd-chat-panel-pick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.wd-chat-panel-pick > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wd-chat-panel-pick-off {
+  color: var(--muted);
+}
+.wd-chat-panel > .wd-chat-panel-more {
+  align-self: flex-start;
+}
+
+/* ── A list of what there is: its name, and what is said of it or done with it on the right ── */
+
+.wd-chat-rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+.wd-chat-panel .wd-chat-rows {
+  margin: 0;
+}
+.wd-chat-rows > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+  padding: var(--space-1) 0;
+  overflow-wrap: anywhere;
+}
+.wd-chat-rows code {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.wd-chat-rows-about {
+  display: block;
+}
+.wd-chat-rows-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.wd-chat-panel-group {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.wd-chat-panel > * + .wd-chat-panel-group {
+  margin-top: var(--space-2);
+}
+
+/* An MCP server: as wide as it needs beside its buttons, and over them where there is no room for both. */
+.wd-chat-panel-server {
+  flex: 1 1 16ch;
+  min-width: 0;
+}
+.wd-chat-rows > li > .wd-chat-bad {
+  flex-basis: 100%;
+}
+
+/* ── How much is used: its context, your plan, what each model read and wrote ── */
+
+.wd-chat-fill {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.wd-chat-fill > p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--space-3);
+}
+.wd-chat-fill-words {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.wd-chat-compact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
+.wd-chat-compact > p {
+  flex: 1 1 32ch;
+}
+/* The limits beside each other where there is room. */
+.wd-chat-plan {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 40ch), 1fr));
+  gap: var(--space-3) var(--space-6);
+}
+.wd-chat-plan > :is(.wd-chat-panel-group, .wd-chat-quiet) {
+  grid-column: 1 / -1;
+}
+.wd-chat-panel > * + .wd-chat-plan {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--wd-chat-line);
+}
+
+.wd-chat-panel-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-md);
+  font-variant-numeric: tabular-nums;
+}
+.wd-chat-panel-table :is(th, td) {
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  font-weight: 400;
+  text-align: right;
+  vertical-align: baseline;
+}
+.wd-chat-panel-table :is(th, td):first-child {
+  padding-left: 0;
+  text-align: left;
+}
+.wd-chat-panel-table thead th,
+.wd-chat-panel-table-room > * {
+  color: var(--muted);
+}
+.wd-chat-panel-table thead th {
+  font-size: var(--text-sm);
+}
+.wd-chat-panel-table tfoot > tr > * {
+  border-top: 1px solid var(--wd-chat-line);
+  font-weight: 600;
+}
+
+/* ── Files as they were ── */
+
+/* Your message, as much of it as tells which one. */
+.wd-chat-panel > .wd-chat-panel-before {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* ── Where something is done ── */
+
+.wd-chat-panel-places dt {
+  font-weight: 600;
+}
+.wd-chat-panel-places dd {
+  margin: 0;
+}
+.wd-chat-panel-places dd + dt {
+  margin-top: var(--space-3);
+}

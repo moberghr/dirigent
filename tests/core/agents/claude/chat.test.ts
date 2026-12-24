@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { claudeChatRecords, claudeSentId } from '../../../../src/core/agents/claude/chat.js';
+import { claudeChatRecords, claudeLineTime, claudeSentId, claudeSubagentRecords } from '../../../../src/core/agents/claude/chat.js';
+import { DENIED_WITH_WORDS } from '../../../../src/core/agents/claude/chat-protocol.js';
 import { chatItems } from '../../../../src/core/chat/chat-view.js';
 
 /** Claude Code's transcript lines, read into Dirigent's terms (agents/claude/chat.ts). */
@@ -129,6 +130,19 @@ describe('what Claude Code writes as yours, and you did not type', () => {
     expect(notYours(note(''))).toEqual([{ kind: 'notice', text: 'Background task ended' }]);
   });
 
+  it('that end says which call’s work it was, and how it went; none it can’t tell', () => {
+    const end = (status: string, call = 'toolu_01A') =>
+      notYours(user(`<task-notification>\n<tool-use-id>${call}</tool-use-id>\n<status>${status}</status>\n</task-notification>`))[0];
+    for (const [status, is] of [
+      ['completed', 'done'],
+      ['failed', 'failed'],
+      ['killed', 'stopped'],
+      ['stopped', 'stopped'],
+    ])
+      expect(end(status)).toMatchObject({ kind: 'notice', ended: { toolId: 'toolu_01A', is } });
+    for (const none of [end('something new'), end('completed', ''), end('completed', '../x')]) expect(none).not.toHaveProperty('ended');
+  });
+
   it('an interrupt', () => {
     expect(notYours(user([{ type: 'text', text: '[Request interrupted by user]' }]))).toEqual([{ kind: 'notice', text: 'Interrupted' }]);
     expect(notYours(user([{ type: 'text', text: '[Request interrupted by user for tool use]' }]))).toEqual([
@@ -245,6 +259,26 @@ describe('Claude’s part', () => {
     expect(of(result(`${interrupted}: not found`, { is_error: true }))).not.toHaveProperty('denied');
   });
 
+  it('where you said what to do instead, the result is only your words', () => {
+    const [r] = claudeChatRecords(user([result(`${DENIED_WITH_WORDS}Put it in docs/ instead.`, { is_error: true })]));
+    expect(r).toMatchObject({ kind: 'tool-result', text: 'Put it in docs/ instead.', isError: true, denied: true });
+  });
+
+  it('a call that only began something says it goes on; one that failed to doesn’t', () => {
+    const of = (toolUseResult: unknown, isError = false) =>
+      claudeChatRecords(user([result('Started', { is_error: isError })], { toolUseResult }))[0];
+    // Recorded, 2.1.358: a command, a subagent, a workflow.
+    for (const began of [
+      { stdout: '', backgroundTaskId: 'b1' },
+      { isAsync: true, agentId: 'a11' },
+      { status: 'async_launched', taskId: 'w1' },
+    ]) {
+      expect(of(began)).toMatchObject({ text: 'Started', background: true });
+      expect(of(began, true)).not.toHaveProperty('background');
+    }
+    for (const over of [undefined, 'text', { stdout: 'ok' }, { status: 'completed' }]) expect(of(over)).not.toHaveProperty('background');
+  });
+
   it('a call and its result, from two lines, are one item', () => {
     const lines = [assistant({ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } }), user([result('a.txt')])];
     expect(chatItems(lines.map((l, i) => ({ at: i, records: claudeChatRecords(l) })))).toEqual([
@@ -255,6 +289,15 @@ describe('Claude’s part', () => {
   it('a subagent’s own conversation is not part of this one', () => {
     expect(claudeChatRecords({ ...assistant({ type: 'text', text: 'subagent' }), isSidechain: true })).toEqual([]);
     expect(claudeChatRecords(user('its task', { isSidechain: true }))).toEqual([]);
+    // Read from its own file it is.
+    expect(claudeSubagentRecords(user('its task', { isSidechain: true }))).toEqual([{ kind: 'you', text: 'its task' }]);
+    for (const none of [null, 'x', user('x', { isMeta: true })]) expect(claudeSubagentRecords(none)).toEqual([]);
+  });
+
+  it('when a line was written, where it says so in a way that can be read', () => {
+    expect(claudeLineTime(user('x', { timestamp: '2026-12-24T09:15:00.000Z' }))).toBe('2026-12-24T09:15:00.000Z');
+    for (const none of [user('x'), user('x', { timestamp: 'soon' }), user('x', { timestamp: 5 }), null, 'x'])
+      expect(claudeLineTime(none)).toBeUndefined();
   });
 });
 

@@ -3,34 +3,33 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement, StrictMode, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { marked } from 'marked';
-import type { ChatAsk as Ask, ChatState } from '../../src/core/chat/chat-live.js';
+import type { ChatAsk as Ask, ChatForm, ChatFormField } from '../../src/core/chat/chat-live.js';
 import { chatItems, type ChatItem, type ChatMessage, type ChatRecord } from '../../src/core/chat/chat-view.js';
 import { SETTING_UP } from '../../src/core/pty/start-refused.js';
 import type { SessionSummary } from '../../src/web/src/api/client.js';
 import type { Chat, Told } from '../../src/web/src/hooks/use-chat.js';
+import type { ChatPage } from '../../src/web/src/hooks/use-chat-page.js';
 import type { PendingMessage, SentAs } from '../../src/web/src/state/chat.js';
+import { chatWith, FakeChat, inPage, pageWith, session, stateWith as state } from './chat-parts.js';
 
-/** What `useChat` and `useSetupState` give, what the composer part's pieces were handed, and each Markdown text drawn, as often as it was. */
+/** What `useChat` and `useSetupState` give, the page its parts were given, and each Markdown text drawn, as often as it was. */
 const seen = vi.hoisted(() => ({
-  chat: null as unknown,
+  store: null as unknown,
   setup: null as unknown,
-  bar: null as unknown,
-  composer: null as unknown,
+  page: null as unknown,
   drawn: [] as string[],
 }));
-vi.mock('../../src/web/src/hooks/use-chat.js', () => ({ useChat: () => seen.chat }));
-vi.mock('../../src/web/src/components/Dashboard/SetupChip.js', () => ({ useSetupState: () => ({ state: seen.setup }) }));
-vi.mock('../../src/web/src/components/Chat/ChatBar.js', () => ({
-  ChatBar: (props: unknown) => {
-    seen.bar = props;
-    return null;
-  },
+vi.mock('../../src/web/src/hooks/use-chat.js', async (original) => ({
+  ...(await original<typeof import('../../src/web/src/hooks/use-chat.js')>()),
+  useChat: () => seen.store,
 }));
+vi.mock('../../src/web/src/components/Dashboard/SetupChip.js', () => ({ useSetupState: () => ({ state: seen.setup }) }));
 vi.mock('../../src/web/src/components/Chat/ChatComposer.js', async () => {
   const react = await import('react');
+  const { useChatPage } = await import('../../src/web/src/hooks/use-chat-page.js');
   return {
-    ChatComposer: (props: unknown) => {
-      seen.composer = props;
+    ChatComposer: () => {
+      seen.page = useChatPage();
       const [text, setText] = react.useState('');
       return react.createElement('textarea', { value: text, onChange: (e) => setText((e.target as HTMLTextAreaElement).value) });
     },
@@ -48,7 +47,8 @@ vi.mock('../../src/web/src/components/Markdown.js', async (original) => {
   };
 });
 
-const { ChatMessages, ToolInput, FIRST_DRAWN, LIVE_MS } = await import('../../src/web/src/components/Chat/ChatMessages.js');
+const { ChatMessages, FIRST_DRAWN, LIVE_MS } = await import('../../src/web/src/components/Chat/ChatMessages.js');
+const { ToolInput } = await import('../../src/web/src/components/Chat/ChatTool.js');
 const { ChatAsk } = await import('../../src/web/src/components/Chat/ChatAsk.js');
 const { ChatView } = await import('../../src/web/src/components/Chat/ChatView.js');
 
@@ -56,7 +56,9 @@ const { ChatView } = await import('../../src/web/src/components/Chat/ChatView.js
 
 let container: HTMLDivElement;
 let root: Root;
+let store: FakeChat;
 beforeEach(() => {
+  seen.store = store = new FakeChat();
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -70,11 +72,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-const render = (el: ReactNode) => act(() => root.render(el));
+const render = (el: ReactNode) =>
+  act(() => {
+    root.render(el);
+    store.tell();
+  });
 const $ = <E extends Element = HTMLElement>(selector: string) => container.querySelector<E>(selector);
 const $$ = <E extends Element = HTMLElement>(selector: string) => [...container.querySelectorAll<E>(selector)];
+/** By its words, or by its name where it has only an icon. */
 const button = (words: string): HTMLButtonElement => {
-  const found = $$<HTMLButtonElement>('button').find((b) => b.textContent!.includes(words));
+  const found = $$<HTMLButtonElement>('button').find((b) => (b.textContent || b.getAttribute('aria-label')!).includes(words));
   if (!found) throw new Error(`no button "${words}" in: ${container.textContent}`);
   return found;
 };
@@ -87,23 +94,14 @@ const text = (words: string): ChatRecord => ({ kind: 'text', text: words });
 const tool = (id: string, name: string, input: unknown): ChatRecord => ({ kind: 'tool', id, name, input });
 const result = (toolId: string, words: string, isError = false): ChatRecord => ({ kind: 'tool-result', toolId, text: words, isError });
 
-type ListProps = ComponentProps<typeof ChatMessages>;
-const list = (items: ChatItem[], over: Partial<ListProps> = {}) =>
-  createElement(ChatMessages, {
-    items,
-    loaded: true,
-    pending: [],
-    onSendAgain: () => {},
-    onEdit: () => {},
-    onRemove: () => {},
-    onLeft: () => {},
-    name: 'Claude',
-    archived: false,
-    live: null,
-    asks: [],
-    working: false,
-    ...over,
-  });
+/** The conversation by itself, with this in it. */
+const list = (
+  items: ChatItem[],
+  { working, asks, archived, ...over }: Partial<Chat> & { working?: boolean } & Partial<Pick<ChatPage, 'asks' | 'archived'>> = {},
+) => {
+  store.is(chatWith({ items, state: state({ work: working ? 'working' : 'idle' }), ...over }));
+  return inPage(createElement(ChatMessages), pageWith({ store, asks: asks ?? [], archived: archived ?? false }));
+};
 /** One you sent that isn't in the conversation, its text its id too. */
 const mine = (text: string, as: SentAs, over: Partial<PendingMessage> = {}): PendingMessage => ({
   id: text,
@@ -120,24 +118,6 @@ describe('ChatMessages — each kind of record', () => {
     show(you('fix **this**\n  and <b>that</b>'));
     expect($('.wd-chat-you')!.textContent).toBe('fix **this**\n  and <b>that</b>');
     expect($('.wd-chat-you strong, .wd-chat-you b')).toBeNull();
-  });
-
-  it('a picture is shown small and opened large by a click; one of another type is only said', async () => {
-    show({ kind: 'picture', mediaType: 'image/png', data: 'AAAA' }, {
-      kind: 'picture',
-      mediaType: 'image/svg+xml',
-      data: 'PHN2Zy8+',
-    } as unknown as ChatRecord);
-    expect($$('img')).toHaveLength(1);
-    expect($<HTMLImageElement>('.wd-chat-picture img')!.src).toBe('data:image/png;base64,AAAA');
-    expect(container.textContent).toContain("A picture that can't be shown here");
-    await click($('.wd-chat-picture')!);
-    const large = document.querySelector<HTMLImageElement>('[role="dialog"] img')!;
-    expect(large.src).toBe('data:image/png;base64,AAAA');
-    // Outside the items: one that isn't painted while out of view would clip the dialog to itself.
-    expect(large.closest('.wd-chat-item')).toBeNull();
-    await click(document.querySelector<HTMLElement>('[role="dialog"] .wd-modal-close')!);
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('a command and what it printed are text, the colour codes taken out', () => {
@@ -184,13 +164,13 @@ describe('ChatMessages — each kind of record', () => {
 describe('ChatMessages — tool calls', () => {
   it('one folded line: the tool, what about, how it went; open, its input and its result', async () => {
     show(tool('t1', 'Bash', { command: 'npm test', description: 'Run the tests' }), result('t1', '3 passed'));
-    const line = button('Bash');
-    expect(line.textContent).toContain('Run the tests');
-    expect(line.textContent).toContain('done');
-    expect(container.innerHTML).not.toContain('npm test');
+    const line = button('npm test');
+    expect(line.textContent).toBe('Rannpm testdone');
+    expect(line.title).toBe('Bash: Run the tests');
     expect(container.innerHTML).not.toContain('3 passed');
     await click(line);
     expect($$('.wd-chat-fold-body .wd-chat-pre').map((p) => p.textContent)).toEqual(['npm test', '3 passed']);
+    expect($('.wd-chat-fold-body')!.textContent).toContain('Run the tests');
   });
 
   it('a file by the end of its path, else the first words there are', () => {
@@ -200,7 +180,12 @@ describe('ChatMessages — tool calls', () => {
       tool('c', 'Odd', { n: 4 }),
       tool('d', 'Bare', null),
     );
-    expect($$('.wd-chat-tool-about').map((e) => e.textContent)).toEqual(['…/core/chat/chat-view.ts', 'useChat', '', '']);
+    expect($$('.wd-chat-fold').map((e) => e.textContent)).toEqual([
+      expect.stringMatching(/^Read …\/core\/chat\/chat-view\.ts/),
+      expect.stringMatching(/^Search foruseChatin src/),
+      expect.stringMatching(/^Oddno result/),
+      expect.stringMatching(/^Bareno result/),
+    ]);
   });
 
   const stateOf = (name: string) => button(name).querySelector('.wd-chat-tool-state')!.textContent;
@@ -229,7 +214,7 @@ describe('ChatMessages — tool calls', () => {
   it('one you refused is denied, not failed: nothing about it is red, also where its call isn’t loaded', async () => {
     const no = (toolId: string): ChatRecord => ({ kind: 'tool-result', toolId, text: 'You said no', isError: true, denied: true });
     show(tool('t1', 'Bash', { command: 'ls' }), no('t1'), no('gone'));
-    for (const name of ['Bash', 'Result']) {
+    for (const name of ['Runls', 'Result']) {
       expect(stateOf(name)).toContain('denied');
       await click(button(name));
     }
@@ -240,7 +225,7 @@ describe('ChatMessages — tool calls', () => {
   it('a long result stands there with its start; Show all brings the rest', async () => {
     const long = Array.from({ length: 300 }, (_, i) => `line ${i + 1}`).join('\n');
     show(tool('t', 'Bash', {}), result('t', long), { kind: 'command-output', text: 'x'.repeat(9000), isError: false });
-    await click(button('Bash'));
+    await click(button('Ran'));
     const box = $('.wd-chat-fold-body .wd-chat-pre')!;
     expect(box.textContent).toContain('line 20');
     expect(box.textContent).not.toContain('line 21');
@@ -257,7 +242,7 @@ describe('ChatMessages — tool calls', () => {
 
   it('one that printed nothing says so', async () => {
     show(tool('t', 'Bash', {}), result('t', '\x1b[0m\n'));
-    await click(button('Bash'));
+    await click(button('Ran'));
     expect($('.wd-chat-fold-body')!.textContent).toBe('It printed nothing.');
   });
 });
@@ -438,7 +423,7 @@ describe('ChatMessages — what isn’t in the conversation yet', () => {
       'before',
       'firstSending…',
       expect.stringContaining('I am **on'),
-      'secondWaits until this turn is over',
+      'secondWaits until this turn is overEditTake back',
       'thirdSending…',
     ]);
     expect($<HTMLImageElement>('.wd-chat-pending img')!.src).toBe('blob:a');
@@ -467,16 +452,16 @@ describe('ChatMessages — what isn’t in the conversation yet', () => {
     const pictures = [{ id: 'p1' }, { id: 'p2' }];
     render(list([], { pending: [mine('look', 'waits', { pictures }), mine('', 'waits', { id: 'x', pictures: [{ id: 'p3' }] })] }));
     expect($$('.wd-chat-pending').map((i) => i.textContent)).toEqual([
-      'With 2 pictureslookWaits until this turn is over',
-      'With a pictureWaits until this turn is over',
+      'With 2 pictureslookWaits until this turn is overEditTake back',
+      'With a pictureWaits until this turn is overEditTake back',
     ]);
     expect($('.wd-chat-pending img')).toBeNull();
   });
 
   it('one that didn’t get there says so, and what to do about it is there', async () => {
-    const [onSendAgain, onEdit, onRemove] = [vi.fn(), vi.fn(), vi.fn()];
+    const { sendAgain, edit, remove } = chatWith();
     const said = (as: SentAs, refused?: string) => {
-      render(list([], { pending: [mine('go', as, { refused })], onSendAgain, onEdit, onRemove }));
+      render(list([], { pending: [mine('go', as, { refused })], sendAgain, edit, remove }));
       return $('.wd-chat-pending [role="alert"]')?.textContent;
     };
     expect(said('refused', 'no <b>agent</b>')).toBe('Not sent: no <b>agent</b>');
@@ -485,14 +470,27 @@ describe('ChatMessages — what isn’t in the conversation yet', () => {
     expect($$('.wd-chat-pending button').map((b) => b.textContent)).toEqual(['Send again', 'Edit', 'Remove']);
     expect(container.textContent).not.toContain('Sending…');
     for (const words of ['Send again', 'Edit', 'Remove']) await click(button(words));
-    expect([onSendAgain, onEdit, onRemove].map((f) => f.mock.calls)).toEqual([[['go']], [['go']], [['go']]]);
+    expect([sendAgain, edit, remove].map((f) => vi.mocked(f).mock.calls)).toEqual([[['go']], [['go']], [['go']]]);
     // The second click of a double click: another message's button can stand there by then.
     act(() => void button('Remove').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })));
-    expect(onRemove).toHaveBeenCalledTimes(1);
-    for (const as of ['sending', 'waits', 'taken'] as const) {
+    expect(remove).toHaveBeenCalledTimes(1);
+    for (const as of ['sending', 'taken'] as const) {
       expect(said(as)).toBeUndefined();
       expect($$('button')).toEqual([]);
     }
+  });
+
+  it('one that waits can be changed or taken back until its agent takes it; one it just took says so over the box', async () => {
+    const taken = { ok: false, error: 'it has taken that message already' } as const;
+    const chat = { edit: vi.fn(async () => taken), remove: vi.fn(async () => ({ ok: true }) as const) };
+    render(list([], { pending: [mine('go', 'waits')], working: true, ...chat }));
+    expect($('.wd-chat-pending [role="alert"]')).toBeNull();
+    expect($$('.wd-chat-pending button').map((b) => b.textContent)).toEqual(['Edit', 'Take back']);
+    await click(button('Take back'));
+    expect(chat.remove).toHaveBeenCalledExactlyOnceWith('go');
+    render(view(chatWith({ pending: [mine('go', 'waits')], ...chat })));
+    await click(button('Edit'));
+    expect($('.wd-chat-notices [role="alert"]')!.textContent).toBe('it has taken that message already');
   });
 
   it('that is announced once: by itself, and not by the log it stands in; drawn again it is the same one', () => {
@@ -563,7 +561,7 @@ describe('ChatMessages — an item is drawn once', () => {
 
   it('what you opened stays open when its result comes, and shows it', async () => {
     show(tool('t', 'Bash', { command: 'ls' }));
-    await click(button('Bash'));
+    await click(button('Runls'));
     show(tool('t', 'Bash', { command: 'ls' }), result('t', 'a file'));
     expect(container.textContent).toContain('a file');
   });
@@ -662,7 +660,7 @@ describe('ChatMessages — copying', () => {
 
   it('a message is copied as the Markdown it is', async () => {
     show(text('It is **done**'));
-    await click(button('Copy'));
+    await click(button('Copy this message'));
     expect(written).toEqual(['It is **done**']);
     expect(button('Copied')).toBeTruthy();
   });
@@ -680,7 +678,7 @@ describe('ChatMessages — copying', () => {
       clipboard: { write: async ([item]: Array<{ parts: Record<string, Blob> }>) => void rich.push(item.parts) },
     });
     show(text('![the graph](https://example.com/x.png?leak=1)\n\n| a |\n|---|\n| 1 |'));
-    await click(button('Copy'));
+    await click(button('Copy this message'));
     const html = await rich[0]['text/html'].text();
     expect(html).not.toContain('<img');
     expect(html).toContain('the graph</a>');
@@ -803,6 +801,126 @@ describe('ChatAsk — a permission prompt', () => {
   });
 });
 
+/** As the browser does it: the new value, then the event React listens to. */
+const typeIn = (box: HTMLInputElement, words: string) =>
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(box, words);
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+describe('ChatAsk — no, and what to do instead', () => {
+  it('opens a field for it; what you write goes with the no, and only then', async () => {
+    const { onAnswer, settle } = answering();
+    render(createElement(ChatAsk, { ask: bash, onAnswer }));
+    const open = button('Deny and say what to do instead');
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    await click(open);
+    const field = $<HTMLInputElement>('.wd-chat-ask-instead input')!;
+    expect(document.activeElement).toBe(field);
+    expect(button('Deny and send').disabled).toBe(true);
+    typeIn(field, '  ');
+    expect(button('Deny and send').disabled).toBe(true);
+    typeIn(field, ' use the staging one ');
+    await click(button('Deny and send'));
+    expect(onAnswer.mock.calls).toEqual([[{ askId: 'ask-1', answer: 'deny', words: 'use the staging one' }]]);
+    // Refused, what you wrote is still there.
+    await settle({ ok: false, error: 'try again' });
+    expect($<HTMLInputElement>('.wd-chat-ask-instead input')!.value).toBe(' use the staging one ');
+    await click(open);
+    expect($('.wd-chat-ask-instead')).toBeNull();
+  });
+});
+
+describe('ChatAsk — a form of an MCP server', () => {
+  const fields: ChatFormField[] = [
+    { key: 'title', label: 'Title', is: 'text', required: true, first: 'A title' },
+    { key: 'points', label: 'Points', about: 'How big it is', is: 'number' },
+    { key: 'team', label: 'Team', is: 'pick', required: true, options: [{ value: 'a', label: 'Team A' }] },
+    {
+      key: 'labels',
+      label: 'Labels',
+      is: 'picks',
+      options: [
+        { value: 'x', label: 'Label X' },
+        { value: 'y', label: 'Label Y' },
+      ],
+    },
+    { key: 'urgent', label: 'Urgent', is: 'yes-no', first: true },
+  ];
+  const ask = (form: ChatForm) => {
+    const a = answering();
+    render(createElement(ChatAsk, { ask: { id: 'f', at: '2026-12-01T10:00:00Z', form }, onAnswer: a.onAnswer }));
+    return a;
+  };
+  const labelled = (words: string) => $$('label').find((l) => l.textContent!.startsWith(words))!;
+
+  it('has a field for each thing, filled in as it says; it can be sent once what must be there is', async () => {
+    const { onAnswer } = ask({ server: 'tracker', message: 'What <b>should</b> it be?', fields });
+    expect($('[role="group"]')!.getAttribute('aria-label')).toBe('A form for you');
+    expect($('[role="alert"]')!.textContent).toBe('The MCP server tracker asks you something');
+    expect($('.wd-chat-ask-message')!.textContent).toBe('What <b>should</b> it be?');
+    expect(labelled('Points').textContent).toBe('Points (can be left empty)How big it is');
+    expect(button('Send').disabled).toBe(true);
+    const team = $<HTMLSelectElement>('select')!;
+    await act(async () => {
+      team.value = 'a';
+      team.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(button('Send').disabled).toBe(false);
+    await click(labelled('Label Y'));
+    await click(labelled('Label X'));
+    await click(labelled('Label Y'));
+    await click(labelled('Urgent'));
+    const points = $<HTMLInputElement>('input[type="number"]')!;
+    typeIn(points, '3');
+    await click(button('Send'));
+    expect(onAnswer.mock.calls).toEqual([[{ askId: 'f', form: { title: 'A title', points: 3, team: 'a', labels: ['x'], urgent: false } }]]);
+  });
+
+  it('what was left empty isn’t sent, and one that must be there can’t be emptied', async () => {
+    const { onAnswer } = ask({ server: 'tracker', message: '', fields: fields.slice(0, 2) });
+    const title = $<HTMLInputElement>('input[type="text"]')!;
+    typeIn(title, '');
+    expect(button('Send').disabled).toBe(true);
+    typeIn(title, 'x');
+    await click(button('Send'));
+    expect(onAnswer.mock.calls).toEqual([[{ askId: 'f', form: { title: 'x' } }]]);
+  });
+
+  it('can be declined', async () => {
+    const { onAnswer } = ask({ server: 'tracker', message: 'x', fields });
+    await click(button('Decline'));
+    expect(onAnswer.mock.calls).toEqual([[{ askId: 'f', decline: true }]]);
+  });
+
+  it('a page to open is shown whole and opened by your click alone; nothing but http and https is a link', async () => {
+    const url = 'https://example.com/authorize?scope=read&to=https%3A%2F%2Fevil.example';
+    const { onAnswer } = ask({ server: 'tracker', message: 'Sign in', url });
+    expect($('.wd-chat-path')!.textContent).toBe(url);
+    const link = $<HTMLAnchorElement>('a')!;
+    expect([link.getAttribute('href'), link.target, link.rel]).toEqual([url, '_blank', 'noopener noreferrer']);
+    await click(button('Done there'));
+    expect(onAnswer.mock.calls).toEqual([[{ askId: 'f', form: {} }]]);
+    render(null);
+    for (const bad of ['javascript:alert(1)', 'file:///etc/passwd', 'ms-word:x', ' https://example.com']) {
+      ask({ server: 'tracker', message: 'Sign in', url: bad });
+      expect($('a'), bad).toBeNull();
+      expect($('.wd-chat-path')!.textContent).toBe(bad);
+      render(null);
+    }
+  });
+
+  it('its words turn no text around, wherever they stand', () => {
+    ask({
+      server: 'a\u202eb',
+      message: 'c\u202ed',
+      fields: [{ key: 'k', label: 'e\u202ef', is: 'pick', options: [{ value: 'v', label: 'g\u202eh' }] }],
+    });
+    expect(container.textContent).not.toContain('\u202e');
+    for (const shown of ['a<U+202E>b', 'c<U+202E>d', 'e<U+202E>f', 'g<U+202E>h']) expect(container.textContent).toContain(shown);
+  });
+});
+
 describe('ChatAsk — a question menu', () => {
   const colour = {
     question: 'Which colour?',
@@ -819,12 +937,7 @@ describe('ChatAsk — a question menu', () => {
     $$('label')
       .find((l) => l.textContent!.startsWith(label))!
       .querySelector('input')!;
-  const say = (words: string, nth = 0) =>
-    act(() => {
-      const box = $$<HTMLInputElement>('.wd-chat-words')[nth];
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(box, words);
-      box.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+  const say = (words: string, nth = 0) => typeIn($$<HTMLInputElement>('.wd-chat-words')[nth], words);
 
   it('one question: a radio for each option, what it means beside it, off until one is picked', async () => {
     const { onAnswer } = ask(colour);
@@ -896,65 +1009,146 @@ describe('ChatAsk — a question menu', () => {
   });
 });
 
-const session = { id: 's1', alias: 'api', branch: 'feat/x', agent: { id: 'claude', name: 'Claude', can: {} } } as unknown as SessionSummary;
-const state = (over: Partial<ChatState> = {}): ChatState => ({
-  work: 'idle',
-  conversation: 'c1',
-  live: null,
-  asks: [],
-  queued: 0,
-  sent: [],
-  model: null,
-  mode: null,
-  ...over,
-});
-const chatWith = (over: Partial<Chat> = {}): Chat => ({
-  loaded: true,
-  error: null,
-  retry: vi.fn(),
-  items: [],
-  hasOlder: false,
-  loadingOlder: false,
-  loadOlder: vi.fn(),
-  pending: [],
-  live: null,
-  asks: [],
-  state: state(),
-  heard: true,
-  ended: null,
-  runs: 'chat',
-  about: null,
-  ownAbout: null,
-  send: vi.fn(),
-  sendAgain: vi.fn(),
-  edit: vi.fn(),
-  remove: vi.fn(),
-  answer: vi.fn(async () => ({ ok: true }) as const),
-  stop: vi.fn(async () => ({ ok: true }) as const),
-  set: vi.fn(async () => ({ ok: true }) as const),
-  ...over,
-});
 type ViewProps = ComponentProps<typeof ChatView>;
 const view = (chat: Chat, over: Partial<ViewProps> = {}) => {
-  seen.chat = chat;
+  store.is(chat);
   return createElement(ChatView, { session, shown: true, switching: null, onSwitch: () => {}, ...over });
 };
-const composer = () =>
-  seen.composer as { closed: string | null; working: boolean; asked: boolean; onSend: Chat['send']; onStop: unknown; onSwitch: unknown };
+/** The page as its parts have it. */
+const page = () => seen.page as ChatPage;
 
 describe('ChatView — what it puts together', () => {
-  it('the conversation is a log with a name; the bar and the box you write in get what they need', () => {
-    const chat = chatWith({ items: itemsOf(you('hi')), state: state({ work: 'working' }) });
+  it('a picture is shown small and opened large by a click; one of another type is only said', async () => {
+    const svg = { kind: 'picture', mediaType: 'image/svg+xml', data: 'PHN2Zy8+' } as unknown as ChatRecord;
+    render(view(chatWith({ items: itemsOf({ kind: 'picture', mediaType: 'image/png', data: 'AAAA' }, svg) })));
+    expect($$('img')).toHaveLength(1);
+    expect($<HTMLImageElement>('.wd-chat-picture img')!.src).toBe('data:image/png;base64,AAAA');
+    expect(container.textContent).toContain("A picture that can't be shown here");
+    await click($('.wd-chat-picture')!);
+    const large = document.querySelector<HTMLImageElement>('[role="dialog"] img')!;
+    expect(large.src).toBe('data:image/png;base64,AAAA');
+    // Outside the items: one that isn't painted while out of view would clip the dialog to itself.
+    expect(large.closest('.wd-chat-item')).toBeNull();
+    await click(document.querySelector<HTMLElement>('[role="dialog"] .wd-modal-close')!);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('the conversation is a log with a name; its parts get the page they stand on', () => {
     const onSwitch = vi.fn();
-    render(view(chat, { onSwitch }));
+    render(view(chatWith({ items: itemsOf(you('hi')), state: state({ work: 'working' }) }), { onSwitch }));
     expect($('[role="log"]')!.getAttribute('aria-label')).toBe('Conversation with Claude');
     expect($('[role="log"]')!.textContent).toContain('hi');
-    expect(composer()).toMatchObject({ session, about: null, working: true, closed: null, shown: true, onStop: chat.stop, onSwitch });
-    expect(seen.bar).toMatchObject({ state: chat.state, about: null, closed: null, onStop: chat.stop, onSet: chat.set });
-    const about = (name: string) => ({ models: [], modes: [], commands: [{ name }] });
-    render(view(chatWith({ about: about('theirs'), ownAbout: about('own'), asks: [bash], heard: false }), { shown: false }));
-    expect(composer()).toMatchObject({ about: about('theirs'), ownAbout: about('own'), asked: true, shown: false });
-    expect(seen.bar).toMatchObject({ heard: false });
+    expect(page()).toMatchObject({ store, session, name: 'Claude', archived: false, closed: null, shown: true, asks: [], panel: null });
+    page().onSwitch('terminal');
+    expect(onSwitch.mock.calls).toEqual([['terminal']]);
+    render(view(chatWith({ asks: [bash] }), { shown: false }));
+    expect(page()).toMatchObject({ asks: [bash], shown: false });
+  });
+
+  it('the page is the same one while its agent works: only the part that shows the text is drawn for it', () => {
+    render(view(chatWith({ items: itemsOf(you('hi')), state: state({ work: 'working' }), live: { kind: 'text', text: 'one' } })));
+    const first = page();
+    seen.page = null;
+    for (const text of ['one two', 'one two three']) store.say({ live: { kind: 'text', text } });
+    expect(seen.page).toBeNull(); // the box wasn't drawn
+    store.say({ state: state({ work: 'working', turnSince: '2026-12-01T10:00:00Z' }) });
+    render(view(store.view(), { onSwitch: () => {} }));
+    expect(page()).toBe(first);
+  });
+
+  it('says what it does for the stylesheet and for tests, in words that stay', () => {
+    const work = () => $('.wd-chat')!.dataset.work;
+    render(view(chatWith({ state: null })));
+    expect(work()).toBe('asleep');
+    for (const [over, is] of [
+      [{ work: 'ended' }, 'asleep'],
+      [{ work: 'starting' }, 'starting'],
+      [{}, 'idle'],
+      [{ work: 'working' }, 'working'],
+      [{ work: 'working', asks: [bash] }, 'waits'],
+    ] as const) {
+      store.say({ state: state(over as Parameters<typeof state>[0]) });
+      expect(work()).toBe(is);
+    }
+  });
+
+  it('its parts stand in one column, in this order', () => {
+    const task = { id: 't', kind: 'shell', name: 'Run the tests', background: true, is: 'running', startedAt: '' } as const;
+    const near = [{ window: 'five_hour', used: 0.92, resetsAt: null }] as const;
+    render(view(chatWith({ asks: [bash], state: state({ work: 'working', asks: [bash], tasks: [task], limits: [...near] }) })));
+    const order = ['.wd-chat-where', '.wd-chat-list', '.wd-chat-running', '.wd-chat-ask', '.wd-chat-limit', '.wd-chat-status', 'textarea'];
+    const all = $$('*');
+    const at = order.map((q) => all.indexOf($(q)!));
+    expect(at).not.toContain(-1);
+    expect(at).toEqual([...at].sort((x, y) => x - y));
+  });
+
+  it('Ctrl+F finds in the conversation: the newest place first, Enter goes up, Esc is back in the box', () => {
+    const scrolledTo: string[] = [];
+    Element.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolledTo.push(this.textContent!);
+    };
+    render(view(chatWith({ items: itemsOf(you('one probe'), text('nothing'), text('two **probe**')) })));
+    const key = (el: Element, key: string, over = {}) =>
+      act(() => void el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...over })));
+    expect($('.wd-chat-find')).toBeNull();
+    key($('textarea')!, 'f', { ctrlKey: true });
+    const find = $<HTMLInputElement>('.wd-chat-find input')!;
+    expect(document.activeElement).toBe(find);
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(find, 'PROBE');
+      find.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect($('.wd-chat-find')!.textContent).toContain('2 of 2');
+    expect(scrolledTo.at(-1)).toContain('two probe');
+    key(find, 'Enter');
+    expect($('.wd-chat-find')!.textContent).toContain('1 of 2');
+    expect(scrolledTo.at(-1)).toContain('one probe');
+    key(find, 'Escape');
+    expect($('.wd-chat-find')).toBeNull();
+    expect(document.activeElement).toBe($('textarea'));
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+  });
+
+  it('F6 and Shift+F6 go round its parts: Shift+Tab is the box’s own', () => {
+    const task = { id: 't', kind: 'shell', name: 'Run the tests', background: true, is: 'running', startedAt: '' } as const;
+    const running = { state: state({ work: 'working', asks: [bash], tasks: [task] }) };
+    render(view(chatWith({ asks: [bash], ...running })));
+    const go = (shiftKey = false) => {
+      const e = new KeyboardEvent('keydown', { key: 'F6', shiftKey, bubbles: true, cancelable: true });
+      act(() => void document.activeElement!.dispatchEvent(e));
+      return ['list', 'running', 'ask', 'box'].filter((part) => $(`.wd-chat-${part}`)?.contains(document.activeElement)).join();
+    };
+    act(() => $('textarea')!.focus());
+    expect([go(true), go(true), go(true)]).toEqual(['ask', 'running', 'list']);
+    expect(document.activeElement).toBe($('.wd-chat-list'));
+    expect(go(true)).toBe('box');
+    expect(document.activeElement).toBe($('textarea'));
+    expect([go(), go(), go(), go()]).toEqual(['list', 'running', 'ask', 'box']);
+    render(view(chatWith()));
+    expect([go(true), go(true), go(), go()]).toEqual(['list', 'box', 'list', 'box']);
+    // Up into the conversation: onto the newest thing in view, so Shift+Tab goes back through it.
+    render(view(chatWith({ items: itemsOf(you('one'), you('two')) })));
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const at = this.closest('.wd-chat-item')?.textContent?.includes('two') ? 90 : 10;
+      return (this.matches('.wd-chat-list') ? { top: 0, bottom: 50 } : { top: at, bottom: at + 5, height: 5 }) as DOMRect;
+    });
+    act(() => $('textarea')!.focus());
+    expect(go(true)).toBe('list');
+    expect(document.activeElement!.closest('.wd-chat-item')!.textContent).toContain('one');
+    vi.mocked(Element.prototype.getBoundingClientRect).mockRestore();
+  });
+
+  it('a panel is open over the box until it is closed; what went wrong is said there', () => {
+    render(view(chatWith()));
+    act(() => page().openPanel({ is: 'theme' }));
+    expect($('.wd-chat-box [role="dialog"]')!.getAttribute('aria-label')).toBe('Theme');
+    act(() => $<HTMLButtonElement>('.wd-popover-head button')!.click());
+    expect($('[role="dialog"]')).toBeNull();
+    act(() => page().say('There is no model x'));
+    expect($('.wd-chat-notices [role="alert"]')!.textContent).toBe('There is no model x');
+    act(() => page().say(null));
+    expect($('.wd-chat-notices')!.textContent).toBe('');
   });
 
   it('an empty one says what this is, in one line; before it is read, that it is being read', () => {
@@ -979,20 +1173,20 @@ describe('ChatView — what it puts together', () => {
     expect(says()).toContain('Write what Claude should do');
   });
 
-  it('while the setup script runs, an empty one says that its agent starts after it; the bar is told too', () => {
+  it('while the setup script runs, an empty one says that its agent starts after it; its parts are told too', () => {
     const says = () => $('.wd-chat-empty')!.textContent;
     const asleep = { state: null, runs: null };
     seen.setup = { configured: true, run: { state: 'running' } };
     render(view(chatWith(asleep)));
     expect(says()).toBe(SETTING_UP);
-    expect(seen.bar).toMatchObject({ settingUp: true });
+    expect(page().settingUp).toBe(true);
     // Run again, with its agent there: that one takes a message.
     render(view(chatWith()));
     expect(says()).toContain('Write what Claude should do');
     seen.setup = { configured: true, run: { state: 'ok' } };
     render(view(chatWith(asleep)));
     expect(says()).toContain('Write what Claude should do');
-    expect(seen.bar).toMatchObject({ settingUp: false });
+    expect(page().settingUp).toBe(false);
   });
 
   it('typing draws nothing of the conversation, nor does a change of what its agent does', () => {
@@ -1011,7 +1205,7 @@ describe('ChatView — what it puts together', () => {
 });
 
 describe('ChatView — what can be wrong, and what to do', () => {
-  const troubles = () => $('.wd-chat-troubles')!;
+  const troubles = () => $('.wd-chat-notices')!;
 
   it('all of it is said where it is announced, a place that is there before it is needed', () => {
     render(view(chatWith()));
@@ -1060,14 +1254,14 @@ describe('ChatView — what can be wrong, and what to do', () => {
     render(view(chatWith({ state: null, runs: null, ended: 'exit code 1: out of credit' })));
     expect(troubles().textContent).toContain('exit code 1: out of credit');
     expect(troubles().textContent).toContain('next message starts it');
-    expect(composer().closed).toBeNull();
+    expect(page().closed).toBeNull();
   });
 
   it('its agent still runs in its terminal: Move it to Chat', async () => {
     const onSwitch = vi.fn();
     render(view(chatWith({ state: null, runs: 'terminal' }), { onSwitch }));
     expect(troubles().textContent).toContain('Claude still runs in this session');
-    expect(seen.bar).toMatchObject({ state: null, runs: 'terminal' });
+    expect($('.wd-chat-status')!.textContent).toBe('Runs in its terminal');
     await click(button('Move it to Chat'));
     expect(onSwitch.mock.calls).toEqual([['chat']]);
     // The button goes while it is switched. Refused, you are still somewhere.
@@ -1078,11 +1272,10 @@ describe('ChatView — what can be wrong, and what to do', () => {
     const chat = chatWith({ items: itemsOf(you('hi')), state: null, runs: 'terminal', ended: 'x', asks: [bash] });
     render(view(chat));
     expect($('textarea')).not.toBeNull();
-    seen.bar = null;
     render(view(chat, { session: { ...session, archivedAt: '2026-12-01T10:00:00Z' } as SessionSummary }));
     expect(container.textContent).toContain('hi');
     expect($('textarea')).toBeNull();
-    expect(seen.bar).toBeNull();
+    expect($('.wd-chat-status')).toBeNull();
     expect($('.wd-chat-foot')!.textContent).toBe('This session is archived: restore it to write to it again.');
     expect(troubles().textContent).toBe('');
     expect($('.wd-chat-ask')).toBeNull();
@@ -1090,11 +1283,11 @@ describe('ChatView — what can be wrong, and what to do', () => {
 
   it('being switched: said, nothing can be sent or answered, and nothing else is wrong meanwhile', () => {
     render(view(chatWith({ asks: [bash], runs: 'terminal', ended: 'x' }), { switching: 'terminal' }));
-    expect(composer().closed).toBe('Switching to Terminal…');
+    expect(page().closed).toBe('Switching to Terminal…');
     expect($('.wd-chat-asks')!.hidden).toBe(true);
     expect(troubles().textContent).toBe('');
     render(view(chatWith(), { switching: 'chat' }));
-    expect(composer().closed).toBe('Switching to Chat…');
+    expect(page().closed).toBe('Switching to Chat…');
   });
 });
 
@@ -1125,23 +1318,35 @@ describe('ChatView — a message that didn’t get there', () => {
       render(view(chatWith({ pending: refused('one', 'two') })));
       await go();
       expect(document.activeElement, how).not.toBe($('textarea')); // not before they go
-      await act(async () => root.render(view(chatWith({ pending: refused('two') }))));
+      await act(async () => {
+        root.render(view(chatWith({ pending: refused('two') })));
+        store.tell();
+      });
       expect(document.activeElement, how).toBe($('textarea'));
     }
     // Elsewhere, it stays where it is.
     render(view(chatWith({ pending: refused('one', 'two') })));
     $('.wd-chat-list')!.focus();
-    await act(async () => root.render(view(chatWith())));
+    await act(async () => {
+      root.render(view(chatWith()));
+      store.tell();
+    });
     expect(document.activeElement).toBe($('.wd-chat-list'));
   });
 
   it('archived there is no box: the keyboard is in the list then, also when Send again goes because of it', async () => {
     render(view(chatWith({ pending: refused('go') })));
     button('Send again').focus();
-    await act(async () => root.render(view(chatWith({ pending: refused('go') }), ARCHIVED)));
+    await act(async () => {
+      root.render(view(chatWith({ pending: refused('go') }), ARCHIVED));
+      store.tell();
+    });
     expect(document.activeElement).toBe($('.wd-chat-list'));
     await press('Remove');
-    await act(async () => root.render(view(chatWith(), ARCHIVED)));
+    await act(async () => {
+      root.render(view(chatWith(), ARCHIVED));
+      store.tell();
+    });
     expect(document.activeElement).toBe($('.wd-chat-list'));
   });
 });
@@ -1263,19 +1468,19 @@ describe('ChatView — answering', () => {
 
 describe('ChatView — where you read', () => {
   /** A layout, which jsdom has none of: the window is 400 px high, and each item 100, or as `tall` says of its text. */
-  const page = { height: 400, tall: new Map<string, number>() };
+  const layout = { height: 400, tall: new Map<string, number>() };
   const sizes = new Set<() => void>();
   const scroller = () => $('.wd-chat-list')!;
   const items = () => $$('.wd-chat-item');
-  const heightOf = (item: Element) => page.tall.get(item.textContent!) ?? (item.querySelector('.wd-chat-fold-body') ? 500 : 100);
+  const heightOf = (item: Element) => layout.tall.get(item.textContent!) ?? (item.querySelector('.wd-chat-fold-body') ? 500 : 100);
   /** The line that asks for older messages stands above the first item. */
   const lead = () => ($('.wd-chat-older') ? 50 : 0);
   const total = () => items().reduce((sum, i) => sum + heightOf(i), lead());
   let top = 0;
 
   beforeEach(() => {
-    page.height = 400;
-    page.tall.clear();
+    layout.height = 400;
+    layout.tall.clear();
     top = 0;
     vi.stubGlobal(
       'ResizeObserver',
@@ -1289,28 +1494,30 @@ describe('ChatView — where you read', () => {
         }
       },
     );
-    // Not shown (`page.height` 0), a browser says 0 for all of it, and keeps the scroll place for when it is shown again.
-    const only = (el: Element, value: () => number) => (page.height && el.classList.contains('wd-chat-list') ? value() : 0);
+    // Not shown (`layout.height` 0), a browser says 0 for all of it, and keeps the scroll place for when it is shown again.
+    const only = (el: Element, value: () => number) => (layout.height && el.classList.contains('wd-chat-list') ? value() : 0);
     vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
-      return only(this, () => page.height);
+      return only(this, () => layout.height);
     });
     vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
-      return only(this, () => Math.max(page.height, total()));
+      return only(this, () => Math.max(layout.height, total()));
     });
-    const clamped = (to: number) => Math.max(0, Math.min(to, Math.max(page.height, total()) - page.height));
+    const clamped = (to: number) => Math.max(0, Math.min(to, Math.max(layout.height, total()) - layout.height));
     vi.spyOn(Element.prototype, 'scrollTop', 'get').mockImplementation(function (this: Element) {
       return only(this, () => (top = clamped(top)));
     });
     vi.spyOn(Element.prototype, 'scrollTop', 'set').mockImplementation((to: number) => {
-      if (page.height) top = clamped(to);
+      if (layout.height) top = clamped(to);
     });
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-      if (!page.height) return { top: 0, bottom: 0 } as DOMRect;
+      if (!layout.height) return { top: 0, bottom: 0 } as DOMRect;
       if (this.classList.contains('wd-chat-column')) return { top: -top, bottom: total() - top } as DOMRect;
-      if (!this.classList.contains('wd-chat-item')) return { top: 0, bottom: page.height } as DOMRect;
+      // What unfolds is as high as its item, which has nothing else in it.
+      const item = this.querySelector(':scope > .wd-chat-row') ? this.closest('.wd-chat-item')! : this;
+      if (!item.classList.contains('wd-chat-item')) return { top: 0, bottom: layout.height } as DOMRect;
       const all = items();
-      const above = all.slice(0, all.indexOf(this as HTMLElement)).reduce((sum, i) => sum + heightOf(i), lead());
-      return { top: above - top, bottom: above - top + heightOf(this) } as DOMRect;
+      const above = all.slice(0, all.indexOf(item as HTMLElement)).reduce((sum, i) => sum + heightOf(i), lead());
+      return { top: above - top, bottom: above - top + heightOf(item) } as DOMRect;
     });
   });
   /** What a browser does before it paints: whoever watches a size is told. */
@@ -1330,7 +1537,7 @@ describe('ChatView — where you read', () => {
     items()
       .find((i) => i.textContent!.startsWith(words))!
       .getBoundingClientRect().top;
-  const atEnd = () => top === total() - page.height;
+  const atEnd = () => top === total() - layout.height;
 
   it('starts at the end, and stays there: for a new message, text that grows, a box that takes room, a picture that loads', () => {
     draw({ items: messages(0, 10) });
@@ -1338,13 +1545,13 @@ describe('ChatView — where you read', () => {
     draw({ items: messages(0, 11) });
     expect(atEnd()).toBe(true);
     draw({ items: messages(0, 11), live: { kind: 'text', text: 'writing' } });
-    page.tall.set('writing', 700);
+    layout.tall.set('writing', 700);
     laidOut();
     expect(atEnd()).toBe(true);
-    page.height = 250;
+    layout.height = 250;
     laidOut();
     expect(atEnd()).toBe(true);
-    page.tall.set('m3', 900);
+    layout.tall.set('m3', 900);
     laidOut();
     expect(atEnd()).toBe(true);
     expect(container.textContent).not.toContain('↓');
@@ -1355,11 +1562,11 @@ describe('ChatView — where you read', () => {
     scrollTo(1050);
     expect(placeOf('m10')).toBe(-50);
     draw({ items: messages(0, 21) });
-    page.tall.set('m2', 340);
+    layout.tall.set('m2', 340);
     laidOut();
     expect(placeOf('m10')).toBe(-50);
-    page.tall.set('m15', 800);
-    page.height = 300;
+    layout.tall.set('m15', 800);
+    layout.height = 300;
     laidOut();
     expect(placeOf('m10')).toBe(-50);
   });
@@ -1404,7 +1611,7 @@ describe('ChatView — where you read', () => {
     expect(container.textContent).not.toContain('older messages');
     // A browser says that it was moved; only then the one above, half in view, gets the height it has.
     act(() => void scroller().dispatchEvent(new Event('scroll')));
-    page.tall.set('m19', 340);
+    layout.tall.set('m19', 340);
     laidOut();
     expect(placeOf('m20')).toBe(50);
     // Going down through the same part asks for nothing.
@@ -1481,13 +1688,10 @@ describe('ChatView — where you read', () => {
   });
 
   it('your own message brings you to the end', async () => {
-    const chat = chatWith({ items: messages(0, 20) });
-    render(view(chat));
+    render(view(chatWith({ items: messages(0, 20) })));
     laidOut();
     scrollTo(300);
-    const message = { text: 'go on', pictures: [] };
-    act(() => composer().onSend(message));
-    expect(chat.send).toHaveBeenCalledWith(message);
+    act(() => page().toEnd()); // the box's Send does so
     draw({ items: messages(0, 20), pending: [mine('go on', 'sending')] });
     expect(atEnd()).toBe(true);
   });
@@ -1502,26 +1706,55 @@ describe('ChatView — where you read', () => {
     expect(atEnd()).toBe(true);
   });
 
-  it('what you unfold at the end stays under the pointer; folded again, you are at the end', async () => {
+  describe('what you unfold', () => {
     const withCall = [...messages(0, 9), ...itemsOf(tool('t', 'Bash', { command: 'ls' }), result('t', 'x'))];
-    draw({ items: withCall });
-    const place = placeOf('▸Bash');
-    await click(button('Bash'));
-    laidOut();
-    expect(placeOf('▾Bash')).toBe(place);
-    expect(button('To the newest')).toBeTruthy();
-    await click(button('Bash'));
-    laidOut();
-    expect(atEnd()).toBe(true);
-    expect(container.textContent).not.toContain('↓');
+    const more = itemsOf(tool('t', 'Bash', { command: 'ls' }), result('t', 'x'), text('done'));
+
+    it('comes into view, its own line at the top when it is too high for that; folded again, you are at the end', async () => {
+      draw({ items: withCall });
+      await click(button('Ranls'));
+      laidOut();
+      expect(placeOf('Ranls')).toBe(8);
+      expect(button('To the newest')).toBeTruthy();
+      await click(button('Ranls'));
+      laidOut();
+      expect(atEnd()).toBe(true);
+      expect(container.textContent).not.toContain('↓');
+    });
+
+    it('fits: you stay at the end, but its line doesn’t go for what comes after it', async () => {
+      layout.height = 560;
+      draw({ items: withCall });
+      await click(button('Ranls'));
+      laidOut();
+      expect([placeOf('Ranls'), atEnd()]).toEqual([60, true]);
+      draw({ items: [...messages(0, 9), ...more] });
+      expect([placeOf('Ranls'), atEnd()]).toEqual([8, false]);
+      expect(button('Something new')).toBeTruthy();
+      // Once you scroll, it is as ever.
+      scrollTo(total() - layout.height);
+      layout.tall.set('done', 300);
+      laidOut();
+      expect(atEnd()).toBe(true);
+    });
+
+    it('stays where it is when all of it is in view already', async () => {
+      const call = itemsOf(tool('t', 'Bash', { command: 'ls' }), result('t', 'x'));
+      layout.height = 700;
+      draw({ items: [...messages(-3, 0), ...call, ...messages(0, 9)] });
+      scrollTo(250);
+      await click(button('Ranls'));
+      laidOut();
+      expect(placeOf('Ranls')).toBe(50);
+    });
   });
 
   it('hidden, nothing is measured: shown again, it is where it was', () => {
     draw({ items: messages(0, 20) });
     const hiddenForAMoment = () => {
-      page.height = 0;
+      layout.height = 0;
       laidOut();
-      page.height = 400;
+      layout.height = 400;
       laidOut();
     };
     hiddenForAMoment();

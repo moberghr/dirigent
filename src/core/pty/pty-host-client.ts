@@ -1,6 +1,16 @@
 import path from 'node:path';
 import { configDirShown } from '../platform/config-dir.js';
-import type { ChatAnswer, ChatOutcome, ChatSend, ChatSetting, ChatSettingOutcome } from '../chat/chat-live.js';
+import type {
+  ChatAct,
+  ChatActOutcome,
+  ChatAnswer,
+  ChatOutcome,
+  ChatQuery,
+  ChatQueryOutcome,
+  ChatSend,
+  ChatSetting,
+  ChatSettingOutcome,
+} from '../chat/chat-live.js';
 import { isAnswerRefusal, type AnswerOutcome, type AnswerSpec } from './answer-keys.js';
 import { spawnDetachedWork } from '../platform/process.js';
 import { getConfigDir } from '../platform/config.js';
@@ -192,8 +202,10 @@ async function waitForHost(timeoutMs: number): Promise<HostInfo> {
 /** A host from before Chat was asked something of one: nothing was done. Never `gone`, after which a caller starts it (in a terminal, there). */
 export type ChatUnsupported = { ok: false; why: 'unsupported' };
 
-/** How long a model or a mode may take: its agent is asked, and is given up on after 10 s (chat-process.ts). */
-const CHAT_SETTING_MS = 15_000;
+/** How long a setting or the answer to a question may take: its agent is asked, and is given up on after 10 s (chat-process.ts). */
+const CHAT_ANSWER_MS = 15_000;
+/** The same for something it does, which it has 25 s for. */
+const CHAT_ACT_MS = 30_000;
 /** How long a start may take: more than the host waits for the agent before it to be gone. */
 const SPAWN_MS = 20_000;
 /** How long a stop may take: what the agent started is listed first (`listProcessUsage`, up to 20 s), then it has 3 s to end. */
@@ -376,7 +388,9 @@ export class PtyHostClient {
   }
 
   /** The answer to something it asks, by the ask's own id (`LiveChat.answer`). */
-  answerChat(id: string, answer: ChatAnswer): Promise<ChatOutcome | ChatUnsupported> {
+  async answerChat(id: string, answer: ChatAnswer): Promise<ChatOutcome | ChatUnsupported> {
+    // One from before would take the no, end the turn, and drop your words.
+    if ('words' in answer && !(await this.knowsAsk())) return { ok: false, why: 'unsupported' };
     return this.chatCall(id, 'chat-answer', answer);
   }
 
@@ -385,16 +399,32 @@ export class PtyHostClient {
     return this.chatCall(id, 'interrupt', {});
   }
 
-  /** Its model or its permission mode; one it doesn't take is `error`, in its own words. */
-  setChat(id: string, setting: ChatSetting): Promise<ChatSettingOutcome | ChatUnsupported> {
-    return this.chatCall(id, 'chat-settings', setting, CHAT_SETTING_MS);
+  /** Its model, its permission mode or its effort; one it doesn't take is `error`, in its own words. */
+  async setChat(id: string, setting: ChatSetting): Promise<ChatSettingOutcome | ChatUnsupported> {
+    if ('effort' in setting && !(await this.knowsAsk())) return { ok: false, why: 'unsupported' };
+    return this.chatCall(id, 'chat-settings', setting, CHAT_ANSWER_MS);
+  }
+
+  /** What a page asks of it (`LiveChat.ask`). */
+  askChat<Q extends ChatQuery>(id: string, query: Q): Promise<ChatQueryOutcome<Q> | ChatUnsupported> {
+    return this.chatCall<ChatQueryOutcome<Q>>(id, 'chat-ask', query, CHAT_ANSWER_MS);
+  }
+
+  /** What a page has it do (`LiveChat.act`). */
+  actInChat(id: string, act: ChatAct): Promise<ChatActOutcome | ChatUnsupported> {
+    return this.chatCall<ChatActOutcome>(id, 'chat-do', act, CHAT_ACT_MS);
+  }
+
+  /** It has all of Chat (`HOST_FEATURES`). Asked before what an older one would take for something else. */
+  private async knowsAsk(): Promise<boolean> {
+    return !!(await this.features())?.includes('chat-ask');
   }
 
   /**
    * A call a host from before Chat answers 404 to, as it does any address it doesn't know. One that fails throws: the
    * message may have reached the agent, so it is never `gone` and never sent again here.
    */
-  private async chatCall<T extends ChatOutcome | ChatSettingOutcome>(
+  private async chatCall<T extends { ok: true } | { ok: false }>(
     id: string,
     what: string,
     body: object,

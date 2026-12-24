@@ -38,6 +38,30 @@ describe('chatItems', () => {
     expect(items).toHaveLength(3);
   });
 
+  it('a call that went on in the background: how that ended, once it is said; the notice stays too', () => {
+    const began: ChatRecord = { kind: 'tool-result', toolId: 't1', text: 'Started', isError: false, background: true };
+    const lines = [[call('t1')], [began], [{ kind: 'text', text: 'Meanwhile' } as const]];
+    const [running] = chatItems(page(0, ...lines));
+    expect(running).toMatchObject({ kind: 'tool', result: { background: true } });
+    expect(running).not.toHaveProperty('ended');
+    const over: ChatRecord = { kind: 'notice', text: '"npm test" failed', ended: { toolId: 't1', is: 'failed' } };
+    const items = chatItems(page(0, ...lines, [over]));
+    expect(items[0]).toMatchObject({ kind: 'tool', ended: 'failed' });
+    expect(items.at(-1)).toMatchObject({ kind: 'notice', text: '"npm test" failed' });
+    // Its call is on a page that isn't loaded.
+    expect(chatItems(page(0, [over]))).toMatchObject([{ kind: 'notice' }]);
+  });
+
+  it('each says when its message was written, where that is known', () => {
+    const time = '2026-12-24T09:15:00.000Z';
+    const [first, second, third] = chatItems([
+      { at: 0, time, records: [{ kind: 'you', text: 'Hi' }, call('t1')] },
+      { at: 100, records: [{ kind: 'text', text: 'Hello' }] },
+    ]);
+    expect([first.time, second.time]).toEqual([time, time]);
+    expect(third).not.toHaveProperty('time');
+  });
+
   it('a call you refused says so', () => {
     const [refused, failed] = chatItems(
       page(

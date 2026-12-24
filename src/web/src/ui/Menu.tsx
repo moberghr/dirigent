@@ -3,6 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 /** One entry of a row's menu. */
 export interface MenuItem {
   label: string;
+  /** A quieter line under the label: what picking it means (a model, a permission mode). */
+  about?: string;
   hint?: string;
   run: () => void;
   /** Deletes or otherwise can't be undone in one click: shown in red. */
@@ -58,6 +60,12 @@ export interface MenuProps {
   footer?: string;
   /** 'right': x is the menu's right edge (opened from a button at the right). */
   anchor?: 'left' | 'right';
+  /** y is the menu's bottom edge (opened from a button at the foot of a page). */
+  up?: boolean;
+  /** What a screen reader calls it. */
+  label?: string;
+  /** It opens on the item that is on, not on the first: a pick among a few. */
+  startAtChecked?: boolean;
 }
 
 /**
@@ -70,24 +78,28 @@ export interface MenuProps {
  * Focuses its first item once, on opening: the parent re-renders on every
  * background refresh, and re-running that would snap ↑/↓ back to the top.
  */
-export function Menu({ x, y, items, onClose, footer, anchor = 'left' }: MenuProps) {
+export function Menu({ x, y, items, onClose, footer, anchor = 'left', up, label, startAtChecked }: MenuProps) {
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ left: x, top: y });
+  // At the left edge until it has a size: near the right one it would be as narrow as what is left there.
+  const [pos, setPos] = useState({ left: 0, top: y });
   // Opened near the bottom or right edge: shift it back in, once it has a size.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
     const left = anchor === 'right' ? x - r.width : x;
+    const top = up ? y - r.height : y;
     setPos({
       left: Math.max(4, Math.min(left, window.innerWidth - r.width - 4)),
-      top: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)),
+      top: Math.max(4, Math.min(top, window.innerHeight - r.height - 4)),
     });
-  }, [x, y, anchor]);
+  }, [x, y, anchor, up]);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  const start = useRef(startAtChecked ? '[aria-checked="true"]' : 'button');
   useEffect(() => {
-    ref.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    const at = ref.current?.querySelector<HTMLButtonElement>(start.current) ?? ref.current?.querySelector('button');
+    at?.focus();
   }, []);
   useEffect(() => {
     const onClose = () => closeRef.current();
@@ -124,7 +136,7 @@ export function Menu({ x, y, items, onClose, footer, anchor = 'left' }: MenuProp
     };
   }, []);
   return (
-    <div ref={ref} className="wd-row-menu" role="menu" style={pos}>
+    <div ref={ref} className="wd-row-menu" role="menu" aria-label={label} style={pos}>
       {items.map((it) =>
         'swatches' in it ? (
           <div
@@ -166,7 +178,14 @@ export function Menu({ x, y, items, onClose, footer, anchor = 'left' }: MenuProp
               it.run();
             }}
           >
-            <span>{it.label}</span>
+            {it.about ? (
+              <span className="wd-row-menu-words">
+                {it.label}
+                <span className="wd-row-menu-about">{it.about}</span>
+              </span>
+            ) : (
+              <span>{it.label}</span>
+            )}
             {it.hint && <kbd className="wd-row-menu-hint">{it.hint}</kbd>}
             {it.checked && (
               <span className="wd-row-menu-check" aria-hidden="true">

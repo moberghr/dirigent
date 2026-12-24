@@ -5,7 +5,19 @@ import { agentFor, agentOf, agentSettings, assistantAgent, sessionToolFor, trust
 import type { TypeRefusal } from './prompt-gate.js';
 import { statusFromOutput, type PtyOutput } from './output-status.js';
 import type { SessionAttention } from '../api-types.js';
-import type { ChatAnswer, ChatFrame, ChatOutcome, ChatSend, ChatSetting, ChatSettingOutcome, ChatState } from '../chat/chat-live.js';
+import type {
+  ChatAct,
+  ChatActOutcome,
+  ChatAnswer,
+  ChatFrame,
+  ChatOutcome,
+  ChatQuery,
+  ChatQueryOutcome,
+  ChatSend,
+  ChatSetting,
+  ChatSettingOutcome,
+  ChatState,
+} from '../chat/chat-live.js';
 import type { HostBeat } from './host-health.js';
 import { PtyHostBusyError, type ChatUnsupported } from './pty-host-client.js';
 import { noClaudeBecause, SETTING_UP } from '../archive/archiving.js';
@@ -291,6 +303,10 @@ export const IN_CHAT =
 /** Why a session in Chat can't start in this PTY host (it is from before Chat, and would start a terminal). */
 export const OLD_HOST_CHAT =
   'this PTY host is from before Chat: restart it (`dirigent pty-host --restart`; sessions carry on), or use this session in Terminal';
+
+/** What an older host can't do for a session in Chat it runs: everything else goes on. */
+export const OLD_HOST_CHAT_ASK =
+  'this PTY host is from before this part of Chat: restart it (`dirigent pty-host --restart`; sessions carry on). The rest of Chat goes on working until then';
 
 /** Its agent runs the other way than its session says (a switch that didn't stop it, a host from before Chat). */
 export const OTHER_FORM: Record<PtyForm, string> = {
@@ -620,13 +636,12 @@ export function ptyForm(sessionId: string): PtyForm | null {
   return live.get(sessionId) ?? null;
 }
 
-/** What a session in Chat said of what it was told (chat-live.ts), or `old-host`: a PTY host from before Chat, which did nothing. */
-export type ChatTold<T extends ChatOutcome | ChatSettingOutcome = ChatOutcome> = T | { ok: false; why: 'old-host' };
+/** What a session in Chat said of what it was told (chat-live.ts), or `old-host`: a PTY host from before that part of Chat, which did nothing. */
+export type ChatTold<T extends ChatSaid = ChatOutcome> = T | { ok: false; why: 'old-host' };
+type ChatSaid = { ok: true } | { ok: false };
 
 /** Ask the host something of a session in Chat. Never starts anything (`gone`); a call that fails throws, since it may have arrived. */
-async function askChat<T extends ChatOutcome | ChatSettingOutcome>(
-  ask: (c: PtyHostClient) => Promise<T | ChatUnsupported>,
-): Promise<ChatTold<T | ChatOutcome>> {
+async function askChat<T extends ChatSaid>(ask: (c: PtyHostClient) => Promise<T | ChatUnsupported>): Promise<ChatTold<T | ChatOutcome>> {
   const c = await getClient(false);
   if (!c) return { ok: false, why: 'gone' };
   const r = await ask(c);
@@ -645,9 +660,17 @@ export const answerChat = (sessionId: string, answer: ChatAnswer): Promise<ChatT
 /** End its turn. Ok too when none runs any more. */
 export const interruptChat = (sessionId: string): Promise<ChatTold> => askChat((c) => c.interrupt(sessionId));
 
-/** Change its model or its permission mode while it runs. */
+/** Change its model, its permission mode or its effort while it runs. */
 export const setChat = (sessionId: string, setting: ChatSetting): Promise<ChatTold<ChatSettingOutcome>> =>
   askChat<ChatSettingOutcome>((c) => c.setChat(sessionId, setting));
+
+/** Ask it one of the things a page may (`ChatQuery`). */
+export const queryChat = <Q extends ChatQuery>(sessionId: string, query: Q): Promise<ChatTold<ChatQueryOutcome<Q>>> =>
+  askChat<ChatQueryOutcome<Q>>((c) => c.askChat(sessionId, query)) as Promise<ChatTold<ChatQueryOutcome<Q>>>;
+
+/** Have it do one of the things a page may (`ChatAct`): a click of yours, never anything else's. */
+export const actInChat = (sessionId: string, act: ChatAct): Promise<ChatTold<ChatActOutcome>> =>
+  askChat<ChatActOutcome>((c) => c.actInChat(sessionId, act));
 
 /** Where work itself follows a session in Chat (`ChatFrame`s), with the host's token: never handed to a page. Null: no host runs. */
 export async function chatUrl(sessionId: string): Promise<string | null> {

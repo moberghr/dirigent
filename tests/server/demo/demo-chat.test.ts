@@ -7,7 +7,8 @@ import { startDemoServer } from '../../../src/server/demo/demo-server.js';
 import { DemoScenario } from '../../../src/server/demo/scenario.js';
 import type { SessionWire } from '../../../src/core/api-types.js';
 import type { ChatRecord } from '../../../src/core/chat/chat-view.js';
-import type { ChatPageWire } from '../../../src/core/chat/chat-wire.js';
+import type { ChatConversation, ChatPageWire } from '../../../src/core/chat/chat-wire.js';
+import type { ChatQuery, ChatQueryAnswer, ChatTask } from '../../../src/core/chat/chat-live.js';
 
 /** The demo's Chat over HTTP: the routes of a session in Chat, with a played agent on the scenario's clock. */
 
@@ -47,7 +48,7 @@ const url = (id: string, p: string) => `${server.url}api/sessions/${id}/${p}`;
 const page = async (id: string, query: Record<string, string> = {}): Promise<ChatPageWire> =>
   (await (await fetch(`${url(id, 'chat')}?${new URLSearchParams(query)}`)).json()) as ChatPageWire;
 /** A POST: its status with its answer. */
-const post = async (id: string, p: string, body: unknown = {}) => {
+const post = async (id: string, p: string, body: unknown = {}): Promise<{ status: number; [key: string]: unknown }> => {
   const res = await fetch(url(id, p), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   return { status: res.status, ...((await res.json()) as Record<string, unknown>) };
 };
@@ -58,6 +59,12 @@ const wire = async (id: string): Promise<SessionWire> => {
 const recordsOf = (p: ChatPageWire): ChatRecord[] => p.messages.flatMap((m) => m.records);
 const stateOf = async (id = CHAT) => (await page(id)).live!.state;
 const say = (text: string) => post(CHAT, 'chat/message', { text });
+/** What its agent answers to a question of the page's. */
+const ask = async <Q extends ChatQuery>(query: Q) => {
+  const { status, answer } = await post(CHAT, 'chat/ask', query);
+  expect(status).toBe(200);
+  return answer as ChatQueryAnswer<Q>;
+};
 
 describe('demo Chat: conversations', () => {
   it('has one session in Chat, and every session can be', async () => {
@@ -142,6 +149,31 @@ describe('demo Chat: conversations', () => {
     const p = await page(TERMINAL);
     expect(p.messages.length).toBeGreaterThan(0);
     expect(p.live).toBeUndefined();
+  });
+
+  it('says when each thing was said: over two days, in order, and now for what is said now', async () => {
+    const times = scenario.sessions.get(CHAT)!.conversation.messages.map((m) => m.time!);
+    expect(new Set(times.map((t) => t.slice(0, 10))).size).toBe(2);
+    expect([...times].sort()).toEqual(times);
+    await say('Now');
+    expect((await page(CHAT)).messages.at(-1)!.time).toBe(new Date(clock).toISOString());
+  });
+
+  it('knows the files it names that the Code tab has, and opens one beside the conversation', async () => {
+    const told: string[] = [];
+    scenario.subscribe((e) => told.push(e.event));
+    const named = async (id: string) =>
+      (await post(id, 'terminal-paths/resolve', { paths: ['src/webhooks/probe.ts:12', 'gone.ts'] })).results;
+    const [probe, gone] = (await named(CHAT)) as { kind: string; path: string; line?: number }[];
+    expect(probe).toMatchObject({ kind: 'file', line: 12 });
+    expect(gone).toMatchObject({ kind: 'missing', path: null });
+    expect(await post(CHAT, 'show', { view: 'code', file: probe.path, line: 12 })).toMatchObject({
+      status: 200,
+      pane: { tab: 'code', place: { path: 'src/webhooks/probe.ts', line: 12 } },
+    });
+    expect(await post(CHAT, 'show', { view: 'code', file: 'gone.ts' })).toMatchObject({ status: 404 });
+    // A pretend terminal links to none.
+    expect(await named(TERMINAL)).toMatchObject([{ kind: 'missing' }, { kind: 'missing' }]);
   });
 
   it('has nothing to follow: the page reads again', async () => {
@@ -353,6 +385,258 @@ describe('demo Chat: what it asks', () => {
   });
 });
 
+describe('demo Chat: what else it asks', () => {
+  const asks = async (text: string) => {
+    await say(text);
+    advance(1000);
+    return (await stateOf()).asks[0];
+  };
+  const last = async () => recordsOf(await page(CHAT)).at(-1);
+
+  it('goes on with your words when you say no and what to do instead', async () => {
+    const ask = await asks('permission');
+    expect(await post(CHAT, 'chat/answer', { askId: ask.id, answer: 'deny', words: 'Only the unit tests' })).toEqual({
+      status: 200,
+      ok: true,
+    });
+    expect(await last()).toMatchObject({ kind: 'tool-result', denied: true, text: expect.stringContaining('Only the unit tests') });
+    expect(await stateOf()).toMatchObject({ work: 'working', asks: [] });
+    finishTurn();
+    expect(await last()).toMatchObject({ kind: 'text', text: expect.stringContaining('Only the unit tests') });
+  });
+
+  it('asks whether to go ahead with a plan for a message with "plan"; a yes ends the plan mode', async () => {
+    await post(CHAT, 'chat/settings', { mode: 'plan' });
+    const ask = await asks('Make a plan');
+    expect(ask).toMatchObject({ request: { tool: 'ExitPlanMode' }, input: { plan: expect.stringContaining('## Follow a redirect once') } });
+    await post(CHAT, 'chat/answer', { askId: ask.id, answer: 'allow' });
+    expect((await stateOf()).mode).toBe('default');
+  });
+
+  it('asks what an MCP server wants to know for a message with "form", and takes only what fits it', async () => {
+    const ask = await asks('Show me a form');
+    expect(ask.form).toMatchObject({ server: 'linear', fields: expect.any(Array) as unknown });
+    expect([ask.request, ask.questions]).toEqual([undefined, undefined]);
+    for (const form of [{}, { title: 'x' }, { title: 'x', priority: '9' }, 'all'])
+      expect(await post(CHAT, 'chat/answer', { askId: ask.id, form }), JSON.stringify(form)).toMatchObject({ status: 400 });
+    expect(await post(CHAT, 'chat/answer', { askId: ask.id, form: { title: 'x', priority: '2', labels: ['bug'], notify: false } })).toEqual(
+      {
+        status: 200,
+        ok: true,
+      },
+    );
+    finishTurn();
+    expect(await last()).toMatchObject({ kind: 'text', text: expect.stringContaining('PAY-231') });
+  });
+
+  it('asks you to open a page for a message with "link"; declined, nothing is done', async () => {
+    const ask = await asks('a link');
+    expect(ask.form).toMatchObject({ server: 'linear', url: expect.stringMatching(/^https:/) });
+    expect(await post(CHAT, 'chat/answer', { askId: ask.id, decline: true })).toEqual({ status: 200, ok: true });
+    finishTurn();
+    expect(await last()).toMatchObject({ kind: 'text', text: expect.stringContaining('nothing was filed') });
+  });
+});
+
+describe('demo Chat: what it runs beside its words', () => {
+  const act = (body: object) => post(CHAT, 'chat/do', body);
+  const tasks = async (): Promise<ChatTask[]> => (await stateOf()).tasks;
+  const agentPage = async (query: Record<string, string>): Promise<ChatRecord[]> =>
+    recordsOf((await (await fetch(`${url(CHAT, 'chat/agent')}?${new URLSearchParams(query)}`)).json()) as ChatPageWire);
+
+  it('a command in the background, for "background": the turn ends, what it prints grows, and its end is said', async () => {
+    await say('Run it in the background');
+    advance(1000);
+    const [task] = await tasks();
+    expect(task).toMatchObject({ kind: 'shell', background: true, is: 'running' });
+    const call = recordsOf(await page(CHAT)).slice(-2);
+    expect(call).toMatchObject([
+      { kind: 'tool', id: task.toolId },
+      { kind: 'tool-result', toolId: task.toolId, background: true },
+    ]);
+    for (let i = 0; i < 8; i++) advance(1000);
+    expect((await stateOf()).work).toBe('idle');
+    const output = async () => (await ask({ ask: 'output', taskId: task.id })).text;
+    const first = await output();
+    advance(3000);
+    const more = await output();
+    expect(more.startsWith(first)).toBe(true);
+    expect(more.length).toBeGreaterThan(first.length);
+    finishTurn();
+    expect((await tasks())[0]).toMatchObject({ is: 'done', endedAt: expect.any(String) as string });
+    expect(recordsOf(await page(CHAT)).at(-1)).toMatchObject({ kind: 'notice', ended: { toolId: task.toolId, is: 'done' } });
+  });
+
+  it('it can be stopped, once', async () => {
+    await say('background');
+    advance(1000);
+    const [{ id, toolId }] = await tasks();
+    expect(await act({ do: 'stop-task', taskId: id })).toEqual({ status: 200, ok: true });
+    expect((await tasks())[0].is).toBe('stopped');
+    expect(recordsOf(await page(CHAT)).at(-1)).toMatchObject({ ended: { toolId, is: 'stopped' } });
+    expect(await act({ do: 'stop-task', taskId: id })).toMatchObject({ status: 409 });
+    finishTurn();
+    expect((await tasks())[0].is).toBe('stopped');
+  });
+
+  it('a long one the turn waits for, for "long": sent to the background, the turn goes on and so does the command', async () => {
+    await say('Something long');
+    advance(2500);
+    const [task] = await tasks();
+    expect(task).toMatchObject({ background: false, is: 'running' });
+    expect(await act({ do: 'background', toolId: task.toolId })).toEqual({ status: 200, ok: true });
+    expect(await act({ do: 'background', toolId: task.toolId })).toMatchObject({ status: 409 });
+    expect((await tasks())[0]).toMatchObject({ background: true, is: 'running' });
+    for (let i = 0; i < 10; i++) advance(500);
+    expect(await stateOf()).toMatchObject({ work: 'idle', tasks: [{ is: 'running' }] });
+  });
+
+  it('a stopped turn takes with it what it waited for, not what runs in the background', async () => {
+    await say('background');
+    for (let i = 0; i < 6; i++) advance(1000);
+    await say('Something long');
+    advance(1000);
+    expect((await tasks()).map((t) => t.is)).toEqual(['running', 'running']);
+    await post(CHAT, 'chat/stop');
+    expect((await tasks()).map((t) => t.is)).toEqual(['running', 'stopped']);
+  });
+
+  it('a subagent, for "subagent": its own conversation grows by steps and can be read by its call', async () => {
+    await say('Send a subagent');
+    advance(1000);
+    const [task] = await tasks();
+    expect(task).toMatchObject({ kind: 'agent', agentType: 'Explore', background: false });
+    expect(await agentPage({ tool: task.toolId! })).toEqual([]);
+    advance(2000);
+    advance(2000);
+    const early = await agentPage({ tool: task.toolId! });
+    expect(early).toMatchObject([{ kind: 'you' }, { kind: 'tool', name: 'Grep' }]);
+    expect((await tasks())[0]).toMatchObject({ now: 'Searching for fetch(', toolUses: 1 });
+    finishTurn();
+    expect((await agentPage({ tool: task.toolId! })).length).toBeGreaterThan(early.length);
+    expect((await tasks())[0].is).toBe('done');
+    expect((await fetch(url(CHAT, 'chat/agent'))).status).toBe(400);
+    expect((await fetch(`${url(CHAT, 'chat/agent')}?tool=a&agent=b`)).status).toBe(400);
+  });
+
+  it('a workflow, for "workflow": its agents go in their phases, and what each said can be read by its id', async () => {
+    await say('Start a workflow');
+    advance(1000);
+    const agents = async () => (await tasks())[0].workflow!.agents.map((a) => a.is);
+    expect(await agents()).toEqual(Array(6).fill('waiting'));
+    advance(2000);
+    expect(await agents()).toEqual(['running', 'running', 'running', 'waiting', 'waiting', 'waiting']);
+    finishTurn();
+    const [task] = await tasks();
+    expect([task.is, await agents()]).toEqual(['done', Array(6).fill('done')]);
+    const report = task.workflow!.agents.at(-1)!;
+    expect((await agentPage({ agent: report.id! })).at(-1)).toMatchObject({ kind: 'text', text: report.result });
+  });
+});
+
+describe('demo Chat: what happens to it, and what it can be asked and told', () => {
+  const act = (body: object) => post(CHAT, 'chat/do', body);
+
+  it('compacts for /compact, and has room again', async () => {
+    const full = (await stateOf()).context!.used;
+    await say('/compact');
+    advance(1000);
+    expect((await stateOf()).doing).toEqual({ is: 'compacting' });
+    advance(4000);
+    expect(await stateOf()).toMatchObject({ doing: null, work: 'idle' });
+    expect((await stateOf()).context!.used).toBeLessThan(full / 2);
+  });
+
+  it('tries again by itself for "retry", and says when', async () => {
+    await say('retry');
+    advance(1000);
+    const { doing } = await stateOf();
+    expect(doing).toMatchObject({ is: 'retrying', attempt: 1, until: new Date(clock + 5000).toISOString() });
+    advance(5000);
+    expect((await stateOf()).doing).toMatchObject({ attempt: 2 });
+    finishTurn();
+    expect(await stateOf()).toMatchObject({ doing: null, work: 'idle' });
+  });
+
+  it('is near a limit after "limit", and counts its turn, its thinking and its context', async () => {
+    const quiet = await stateOf();
+    expect(quiet).toMatchObject({ turnSince: null, lastTurnMs: null, thinkingTokens: null, effort: 'medium' });
+    expect(quiet.limits.map((l) => [l.window, l.used])).toEqual([
+      ['five_hour', 0.41],
+      ['seven_day', 0.23],
+    ]);
+    await say('limit');
+    expect(await stateOf()).toMatchObject({ turnSince: new Date(clock).toISOString(), thinkingTokens: expect.any(Number) as number });
+    finishTurn();
+    const after = await stateOf();
+    expect(after.limits[0]).toMatchObject({ window: 'five_hour', used: 0.92 });
+    expect(after.lastTurnMs).toBeGreaterThan(0);
+    expect(after.context!.used).toBeGreaterThan(quiet.context!.used);
+  });
+
+  it('takes back a message that waits, and not one it took', async () => {
+    const [one, two] = [1, 2].map((n) => `${n}1111111-2222-4333-8444-555555555555`);
+    await post(CHAT, 'chat/message', { text: 'One', id: one });
+    await post(CHAT, 'chat/message', { text: 'Two', id: two });
+    expect(await act({ do: 'take-back', messageId: two })).toEqual({ status: 200, ok: true });
+    expect(await stateOf()).toMatchObject({ queued: 0, sent: [{ id: one, is: 'taken' }] });
+    expect(await act({ do: 'take-back', messageId: one })).toMatchObject({ status: 409 });
+    finishTurn();
+    expect(recordsOf(await page(CHAT))).not.toContainEqual({ kind: 'you', text: 'Two' });
+  });
+
+  it('puts files back to before a message of yours: it says which first, and then there is nothing left to put back', async () => {
+    let at = await page(CHAT);
+    const yours = [at];
+    while (at.before) yours.unshift((at = await page(CHAT, { before: at.before })));
+    const [first] = yours.flatMap((p) => p.messages).filter((m) => m.records.some((r) => r.kind === 'you'));
+    const change = await ask({ ask: 'rewind', messageId: first.id! });
+    expect(change).toMatchObject({ can: true, files: expect.arrayContaining([expect.any(String)]) as unknown });
+    expect(change.removed).toBeGreaterThan(0);
+    expect(await act({ do: 'rewind', messageId: first.id })).toEqual({ status: 200, ok: true });
+    expect(await ask({ ask: 'rewind', messageId: first.id! })).toMatchObject({ can: true, files: [] });
+    expect(await ask({ ask: 'rewind', messageId: 'nobody' })).toMatchObject({ can: false, why: expect.any(String) as string });
+    expect(await act({ do: 'rewind', messageId: 'nobody' })).toMatchObject({ status: 409 });
+  });
+
+  it('answers each question of the page, and nothing else', async () => {
+    const context = await ask({ ask: 'context' });
+    expect(context.used).toBe((await stateOf()).context!.used);
+    expect(context.parts.reduce((sum, p) => sum + p.tokens, 0)).toBeCloseTo(context.window, -1);
+    expect((await ask({ ask: 'usage' })).limits).toEqual((await stateOf()).limits);
+    expect((await ask({ ask: 'files', query: 'PROBE' })).files).toEqual(['src/webhooks/probe.ts', 'tests/webhooks/probe.test.ts']);
+    expect((await ask({ ask: 'rules' })).rules.map((r) => r.does)).toContain('deny');
+    expect(await post(CHAT, 'chat/ask', { ask: 'everything' })).toMatchObject({ status: 409 });
+    expect(await post(CHAT, 'chat/do', { do: 'everything' })).toMatchObject({ status: 409 });
+    expect(await post(TERMINAL, 'chat/ask', { ask: 'usage' })).toMatchObject({ status: 409 });
+  });
+
+  it('has MCP servers that can be connected again, turned off and on', async () => {
+    const is = async () => Object.fromEntries((await ask({ ask: 'mcp' })).servers.map((m) => [m.name, m.is]));
+    expect(await is()).toEqual({ github: 'connected', linear: 'needs-auth', postgres: 'failed' });
+    expect(await act({ do: 'mcp-reconnect', server: 'postgres' })).toEqual({ status: 200, ok: true });
+    expect(await act({ do: 'mcp-reconnect', server: 'linear' })).toMatchObject({ status: 409, error: expect.stringContaining('sign in') });
+    expect(await act({ do: 'mcp-toggle', server: 'github', on: false })).toEqual({ status: 200, ok: true });
+    expect(await is()).toEqual({ github: 'disabled', linear: 'needs-auth', postgres: 'connected' });
+    expect(await act({ do: 'mcp-toggle', server: 'nobody', on: true })).toMatchObject({ status: 409 });
+  });
+
+  it('goes on in another conversation of its folder, and back; asked first while it works', async () => {
+    const all = async () =>
+      ((await (await fetch(url(CHAT, 'chat/conversations'))).json()) as { conversations: ChatConversation[] }).conversations;
+    const [now, before] = await all();
+    expect([now.current, before.current, before.title]).toEqual([true, undefined, 'Why does the webhook list take four seconds to open?']);
+    await say('One');
+    expect(await post(CHAT, 'chat/conversation', { id: before.id })).toMatchObject({ status: 409, working: true });
+    expect(await post(CHAT, 'chat/conversation', { id: before.id, force: true })).toEqual({ status: 200, id: before.id, how: 'restarted' });
+    expect(await page(CHAT)).toMatchObject({ conversation: before.id, live: { state: { work: 'idle' } } });
+    expect((await all()).map((c) => c.id)).toContain(now.id);
+    expect(await post(CHAT, 'chat/conversation', { id: now.id })).toMatchObject({ status: 200 });
+    expect(recordsOf(await page(CHAT))).toContainEqual({ kind: 'you', text: 'One' });
+    expect(await post(CHAT, 'chat/conversation', { id: 'nobody' })).toMatchObject({ status: 409 });
+  });
+});
+
 describe('demo Chat: stop and settings', () => {
   it('stops a turn: what it had written is gone, and nothing of it comes later', async () => {
     await say('Tell me');
@@ -377,6 +661,14 @@ describe('demo Chat: stop and settings', () => {
     expect(await post(CHAT, 'chat/settings', { mode: 'bypassPermissions' })).toMatchObject({ status: 400 });
     expect(await post(CHAT, 'chat/settings', { model: 'gpt' })).toMatchObject({ status: 409 });
     expect(await post(TERMINAL, 'chat/settings', { model: 'opus' })).toMatchObject({ status: 409 });
+  });
+
+  it('sets how hard it thinks, as far as its model takes that', async () => {
+    expect(await post(CHAT, 'chat/settings', { effort: 'max' })).toMatchObject({ status: 409 });
+    expect(await post(CHAT, 'chat/settings', { effort: 'high' })).toEqual({ status: 200, ok: true });
+    expect((await stateOf()).effort).toBe('high');
+    await post(CHAT, 'chat/settings', { model: 'haiku' });
+    expect((await stateOf()).effort).toBeNull();
   });
 });
 

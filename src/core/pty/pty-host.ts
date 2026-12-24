@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { answerSpecFrom, chatAnswerFrom } from './answer-keys.js';
-import type { ChatFrame, ChatOutcome, ChatSend, ChatSetting, ChatSettingOutcome, LiveChat } from '../chat/chat-live.js';
+import type { ChatFrame, ChatOutcome, ChatSend, LiveChat } from '../chat/chat-live.js';
+import { chatActFrom, chatQueryFrom, chatSettingFrom } from '../chat/chat-requests.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,7 +26,7 @@ import { typeWhenFree } from './prompt-gate.js';
 const ATTACH_PATH = /^\/ptys\/([^/?]+)\/attach(?:\?|$)/;
 const CHAT_PATH = /^\/ptys\/([^/?]+)\/chat(?:\?|$)/;
 const PTY_PATH =
-  /^\/ptys\/([^/?]+)(\/write|\/type|\/answer|\/screen|\/restart|\/halt|\/resume|\/message|\/interrupt|\/chat-settings|\/chat-answer)?$/;
+  /^\/ptys\/([^/?]+)(\/write|\/type|\/answer|\/screen|\/restart|\/halt|\/resume|\/message|\/interrupt|\/chat-settings|\/chat-answer|\/chat-ask|\/chat-do)?$/;
 const MAX_BODY = 1024 * 1024;
 /** What a follower of a Chat may send at most: nothing it sends is read. */
 const FOLLOWER_FRAME_MAX = 1024;
@@ -108,14 +109,6 @@ function chatSendFrom(v: unknown): ChatSend | null {
   return { text, ...(id ? { id } : {}), ...(files.length ? { images: files } : {}) };
 }
 
-/** A model or a mode for a Chat, off the wire: one of the two. */
-function chatSettingFrom(v: unknown): ChatSetting | null {
-  const { model, mode } = (v ?? {}) as { model?: unknown; mode?: unknown };
-  if (typeof model === 'string' && model && mode === undefined) return { model };
-  if (typeof mode === 'string' && mode && model === undefined) return { mode };
-  return null;
-}
-
 /**
  * The PTY host: a small localhost-only server that owns every Claude PTY
  * so they survive `dirigent web` restarts and rebuilds, and so any number of
@@ -144,7 +137,7 @@ export async function startPtyHost(opts: { registry?: PtyRegistry; restore?: boo
   };
 
   /** Ask the session's agent in Chat something; why not, when none can be asked now or it runs in a terminal (nothing is typed into that). */
-  const toChat = async <T extends ChatOutcome | ChatSettingOutcome>(id: string, ask: (chat: LiveChat) => T | Promise<T>) => {
+  const toChat = async <T extends { ok: true } | { ok: false }>(id: string, ask: (chat: LiveChat) => T | Promise<T>) => {
     const chat = registry.chat(id);
     const said = chat && (await ask(chat));
     // It says `gone` as soon as nothing reaches it, a moment before a start would start another: that is the registry's to say.
@@ -230,13 +223,24 @@ export async function startPtyHost(opts: { registry?: PtyRegistry; restore?: boo
         }
         if (m[2] === '/chat-answer' && req.method === 'POST') {
           const answer = chatAnswerFrom(await readBody(req));
-          if (!answer) return send(res, 400, { error: 'askId and an answer or answers required' });
+          if (!answer) return send(res, 400, { error: 'askId and an answer, answers, a form or decline required' });
           return send(res, 200, await toChat(id, (chat) => chat.answer(answer)));
         }
         if (m[2] === '/chat-settings' && req.method === 'POST') {
           const setting = chatSettingFrom(await readBody(req));
-          if (!setting) return send(res, 400, { error: 'a model or a mode required' });
+          if (!setting) return send(res, 400, { error: 'a model, a mode or an effort required' });
           return send(res, 200, await toChat(id, (chat) => chat.set(setting)));
+        }
+        // Additive (HOST_FEATURES `chat-ask`).
+        if (m[2] === '/chat-ask' && req.method === 'POST') {
+          const query = chatQueryFrom(await readBody(req));
+          if (!query) return send(res, 400, { error: 'not something to ask it' });
+          return send(res, 200, await toChat(id, (chat) => chat.ask(query)));
+        }
+        if (m[2] === '/chat-do' && req.method === 'POST') {
+          const act = chatActFrom(await readBody(req));
+          if (!act) return send(res, 400, { error: 'not something it can do' });
+          return send(res, 200, await toChat(id, (chat) => chat.act(act)));
         }
         if (m[2] === '/interrupt' && req.method === 'POST') {
           return send(

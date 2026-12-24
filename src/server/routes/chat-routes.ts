@@ -4,11 +4,26 @@ import { agentOf, hostedAgent } from '../../core/agents/index.js';
 import type { AgentChat } from '../../core/agents/types.js';
 import type { RunsIn } from '../../core/api-types.js';
 import { noClaudeBecause } from '../../core/archive/archiving.js';
-import type { ChatAnswer, ChatRefusal, ChatSetting, ChatSettingOutcome } from '../../core/chat/chat-live.js';
+import type {
+  ChatAct,
+  ChatActOutcome,
+  ChatAnswer,
+  ChatQuery,
+  ChatQueryOutcome,
+  ChatRefusal,
+  ChatSetting,
+  ChatSettingOutcome,
+} from '../../core/chat/chat-live.js';
 import { inOrder } from '../../core/chat/chat-order.js';
 import { readChatPage } from '../../core/chat/chat-page.js';
+import { chatActFrom, chatQueryFrom, chatSettingFrom, isId } from '../../core/chat/chat-requests.js';
 import { chatRefused, sendChatMessage, stateRefusal, type ChatSendDeps, type ChatSendResult } from '../../core/chat/chat-send.js';
 import type {
+  ChatAgentPageWire,
+  ChatAskedWire,
+  ChatConversationRequest,
+  ChatConversationsWire,
+  ChatConversationWire,
   ChatPageWire,
   ChatSentWire,
   ChatTicketWire,
@@ -20,8 +35,10 @@ import { createRunIn, type RunInDeps } from '../../core/chat/run-in.js';
 import { backgroundForRestart } from '../../core/pty/agent-restart.js';
 import { chatAnswerFrom } from '../../core/pty/answer-keys.js';
 import { logSwallowed, swallow } from '../../core/platform/best-effort.js';
+import { isConversationId } from '../../core/platform/ai-launcher.js';
 import { pidGone } from '../../core/platform/process.js';
 import {
+  actInChat,
   AGENT_END_MS,
   answerChat,
   askPtyForm,
@@ -40,11 +57,12 @@ import {
   ptyStartedMs,
   ptyPids,
   ptyStopped,
+  queryChat,
   sendToChat,
   setChat,
   type ChatTold,
 } from '../../core/pty/pty-pool.js';
-import { setSessionRunsIn } from '../../core/sessions/history.js';
+import { setSessionConversation, setSessionRunsIn } from '../../core/sessions/history.js';
 import { legacyUnsafeCheck } from '../../core/sessions/legacy-unsafe-io.js';
 import { pastedImagePath } from '../../core/sessions/pasted-images.js';
 import { readSessionActivity } from '../../core/sessions/session-activity.js';
@@ -63,10 +81,16 @@ import { runsOutside } from './session-control-routes.js';
  *   POST /api/sessions/:id/chat/message          a message; starts its agent first if none runs; one after the other
  *   POST /api/sessions/:id/chat/answer           what it asks, answered by the ask's own id
  *   POST /api/sessions/:id/chat/stop             end its turn
- *   POST /api/sessions/:id/chat/settings         its model or its permission mode, while it runs
+ *   POST /api/sessions/:id/chat/settings         its model, its permission mode or its effort, while it runs
+ *   POST /api/sessions/:id/chat/ask              something it knows (`ChatQuery`), while it runs: nothing changes
+ *   POST /api/sessions/:id/chat/do               something it does at a click of yours (`ChatAct`), while it runs
+ *   GET  /api/sessions/:id/chat/agent?tool=|agent=   a page of a subagent's conversation
+ *   GET  /api/sessions/:id/chat/conversations    the conversations of its folder it could go on with
+ *   POST /api/sessions/:id/chat/conversation     go on in one of those
  *   POST /api/sessions/:id/runs-in               switch it between Terminal and Chat
  *
- * Only a message and a switch start anything; the page of a conversation and a ticket never do.
+ * Only a message and a switch start anything; a page of a conversation, a question and a ticket never do. What it may be
+ * asked and may do are two closed lists (chat-requests.ts), and only what `ChatQueryAnswers` names comes back (§1.9).
  */
 export interface ChatRouteDeps extends ChatSendDeps, RunInDeps {
   /** How its agent runs in the PTY host, as the pool knows it: `running` without asking the host. */
@@ -82,6 +106,8 @@ export interface ChatRouteDeps extends ChatSendDeps, RunInDeps {
   /** Wait until the turn that was stopped is over and nothing goes on; false: something does, or that isn't known. */
   atRest: (id: string) => Promise<boolean>;
   set: (id: string, setting: ChatSetting) => Promise<ChatTold<ChatSettingOutcome>>;
+  ask: (id: string, query: ChatQuery) => Promise<ChatTold<ChatQueryOutcome>>;
+  act: (id: string, act: ChatAct) => Promise<ChatTold<ChatActOutcome>>;
 }
 
 const realDeps: ChatRouteDeps = {
@@ -96,6 +122,9 @@ const realDeps: ChatRouteDeps = {
   form: ptyForm,
   running: askPtyForm,
   record: (s, to) => setSessionRunsIn(s.target, s.branch, to === 'chat' ? 'chat' : null),
+  conversations: (s) => agentOf(s).chat?.conversations(s) ?? [],
+  conversation: (s) => agentOf(s).chat?.conversation(s)?.id ?? null,
+  recordConversation: (s, id) => setSessionConversation(s.target, s.branch, id, true),
   // Replaced by `mountChatRoutes`' own option: who restarts agents says it.
   restarting: () => false,
   // Not recorded as stopped, as `dirigent stop` is: a switch starts it again at once (`markStopped`, where it can't).
@@ -121,6 +150,8 @@ const realDeps: ChatRouteDeps = {
   interrupt: interruptChat,
   atRest: chatAtRest,
   set: setChat,
+  ask: queryChat,
+  act: actInChat,
   ticket: chatTicketUrl,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
@@ -157,9 +188,6 @@ const limited = bodyLimit({
   maxSize: BODY_MAX,
   onError: (c) => c.json({ error: `that is too long: a message takes at most ${MAX_SEND_CHARS} characters` }, 413),
 });
-
-/** A model's or a mode's name is a few words at most. */
-const MAX_SETTING_CHARS = 200;
 
 const bodyOf = (c: Context): Promise<unknown> => c.req.json().catch(() => null);
 const wordsOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -215,11 +243,14 @@ export function mountChatRoutes(
       }
     };
 
-  /** The host refused what it was asked. */
-  const refused = (c: Context, id: string, why: ChatRefusal | 'old-host'): Response => {
-    const { status, error } = chatRefused(why, id, deps);
+  /** The host refused what it was asked. `newer`: something a host from the first Chat can't do. */
+  const refused = (c: Context, id: string, why: ChatRefusal | 'old-host', newer = false): Response => {
+    const { status, error } = chatRefused(why, id, deps, { newer });
     return c.json({ error }, status);
   };
+  /** Its agent said no in its own words, or the host refused. Only for one still in Chat: else that is what is said. */
+  const saidNo = (c: Context, id: string, r: { error: string } | { why: ChatRefusal | 'old-host' }, newer = false): Response =>
+    'error' in r ? c.json({ error: r.error }, 409) : refused(c, id, r.why, newer);
 
   // A read: never starts anything (§1.5).
   app.get(
@@ -239,11 +270,44 @@ export function mountChatRoutes(
         conversationId: conversation.id,
         read: (line) => chat.records(line),
         sentId: (line) => chat.sentId(line),
+        time: (line) => chat.time(line),
         before,
         after,
       });
       return c.json({ ...page, conversation: conversation.id, runs } satisfies ChatPageWire);
     }),
+  );
+
+  // A read too.
+  app.get(
+    '/api/sessions/:id/chat/agent',
+    withChat("the subagent's conversation can't be read", async (c, id, { chat }) => {
+      const { tool, agent, before, after } = c.req.query();
+      const by = isId(tool) && agent === undefined ? { tool } : isId(agent) && tool === undefined ? { agent } : null;
+      if (!by) return c.json({ error: 'the id of a tool call or of an agent, one of the two' }, 400);
+      if (before && after) return c.json({ error: 'before or after, not both' }, 400);
+      const found = chat.subagent(deps.session(id)!, by);
+      const none: ChatAgentPageWire = { messages: [], before: null, after: '', more: false, reset: !!(before || after) };
+      if (!found) return c.json(none);
+      const page = await readChatPage({
+        file: found.file,
+        conversationId: found.id,
+        read: (line) => chat.subagentRecords(line),
+        sentId: () => undefined, // nothing in it was sent by you
+        time: (line) => chat.time(line),
+        // The '' of a page from before there was one.
+        before: before || undefined,
+        after: after || undefined,
+      });
+      return c.json(page satisfies ChatAgentPageWire);
+    }),
+  );
+
+  app.get(
+    '/api/sessions/:id/chat/conversations',
+    withChat("its conversations can't be listed", async (c, id, { chat }) =>
+      c.json({ conversations: chat.conversations(deps.session(id)!) } satisfies ChatConversationsWire),
+    ),
   );
 
   // A POST: a ticket is a way in, though it starts nothing.
@@ -287,11 +351,17 @@ export function mountChatRoutes(
     limited,
     withChat(ON_THE_WAY, async (c, id) => {
       const answer = chatAnswerFrom(await bodyOf(c));
-      if (!answer) return c.json({ error: 'askId, and either answer (allow, always or deny) or answers to its questions' }, 400);
+      if (!answer)
+        return c.json({ error: 'askId, and one of answer (allow, always, or deny with or without words), answers, form or decline' }, 400);
+      if ('words' in answer && answer.words!.length > MAX_SEND_CHARS)
+        return c.json({ error: `that is too long: it takes at most ${MAX_SEND_CHARS} characters` }, 400);
       const r = await deps.answer(id, answer);
-      if (!r.ok) return refused(c, id, r.why);
+      if (!r.ok && r.why === 'bad-answer' && 'form' in answer)
+        return c.json({ error: "something in the form isn't as it was asked for: look at what each field says" }, 400);
+      if (!r.ok) return refused(c, id, r.why, 'words' in answer);
       // As POST …/answer records it, so the Inbox doesn't go on saying it needs you.
-      const said = 'answers' in answer ? 'question' : answer.answer === 'deny' ? 'deny' : 'allow';
+      // A no with words is an answer too: its turn goes on.
+      const said = !('answer' in answer) || answer.words ? 'question' : answer.answer === 'deny' ? 'deny' : 'allow';
       await recordStatusEvent(id, { kind: 'answered', answer: said });
       changed();
       return c.json({ ok: true });
@@ -324,23 +394,51 @@ export function mountChatRoutes(
     '/api/sessions/:id/chat/settings',
     limited,
     withChat(ON_THE_WAY, async (c, id, { name, chat }) => {
-      const setting = settingFrom(await bodyOf(c));
-      if (!setting) return c.json({ error: 'a model or a mode, one of the two' }, 400);
+      const setting = chatSettingFrom(await bodyOf(c));
+      if (!setting) return c.json({ error: 'a model, a mode or an effort, one of the three' }, 400);
       // Its protocol knows which modes there are: one that skips permission checks is never sent, whatever a host would do with it.
-      if (chat.protocol.set('', setting) === null) return c.json({ error: 'Dirigent does not put a session in that mode' }, 400);
+      if (chat.protocol.set('', setting) === null)
+        return c.json({ error: 'effort' in setting ? `${name} has no such effort` : 'Dirigent does not put a session in that mode' }, 400);
       const r = await deps.set(id, setting);
       if (r.ok) return c.json({ ok: true });
-      // Its own words: a model or a mode it doesn't take.
-      if ('error' in r) return c.json({ error: r.error }, 409);
       // Only for one that is still in Chat: switched to Terminal or archived meanwhile, that is what is said (`refused`).
-      if (r.why === 'gone' && !stateRefusal(id, deps))
-        return c.json(
-          { error: `${name} isn't running, so there is nothing to set yet: it starts with your next message, or with Start` },
-          409,
-        );
-      return refused(c, id, r.why);
+      if ('why' in r && r.why === 'gone' && !stateRefusal(id, deps))
+        return c.json({ error: `${name} isn't running, so there is nothing to set yet: it starts with your next message` }, 409);
+      return saidNo(c, id, r, 'effort' in setting);
     }),
   );
+
+  // A POST, though it changes nothing: another site's page can't have an agent of yours asked anything (§1.5).
+  app.post(
+    '/api/sessions/:id/chat/ask',
+    limited,
+    withChat("its agent couldn't be asked", async (c, id) => {
+      const query = chatQueryFrom(await bodyOf(c));
+      if (!query) return c.json({ error: 'that is nothing it can be asked' }, 400);
+      const r = await deps.ask(id, query);
+      return r.ok ? c.json({ answer: r.answer } satisfies ChatAskedWire) : saidNo(c, id, r, true);
+    }),
+  );
+
+  app.post(
+    '/api/sessions/:id/chat/do',
+    limited,
+    withChat(ON_THE_WAY, async (c, id) => {
+      const act = chatActFrom(await bodyOf(c));
+      if (!act) return c.json({ error: 'that is nothing it can do' }, 400);
+      const r = await deps.act(id, act);
+      return r.ok ? c.json({ ok: true, ...(r.but && { but: r.but }) } satisfies ChatActOutcome) : saidNo(c, id, r, true);
+    }),
+  );
+
+  app.post('/api/sessions/:id/chat/conversation', limited, async (c) => {
+    const { id: to, force } = ((await bodyOf(c)) ?? {}) as Partial<Record<keyof ChatConversationRequest, unknown>>;
+    if (!isConversationId(to)) return c.json({ error: "a conversation's id is a UUID" } satisfies RunsInRefusedWire, 400);
+    const r = await runIn.conversation(c.req.param('id'), to, { force: force === true });
+    changed();
+    if (r.ok) return c.json({ id: r.id, how: r.how } satisfies ChatConversationWire);
+    return c.json({ error: r.error, ...(r.working ? { working: true as const } : {}) } satisfies RunsInRefusedWire, r.status);
+  });
 
   app.post('/api/sessions/:id/runs-in', limited, async (c) => {
     const { in: to, force } = ((await bodyOf(c)) ?? {}) as Partial<Record<keyof RunsInRequest, unknown>>;
@@ -353,12 +451,4 @@ export function mountChatRoutes(
   });
 
   return { switching: runIn.switching };
-}
-
-/** A model or a mode, one of the two; null: neither, both, or not a name. */
-function settingFrom(body: unknown): ChatSetting | null {
-  const { model, mode } = (body ?? {}) as { model?: unknown; mode?: unknown };
-  const isName = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= MAX_SETTING_CHARS;
-  if (mode === undefined) return isName(model) ? { model } : null;
-  return model === undefined && isName(mode) ? { mode } : null;
 }

@@ -55,14 +55,15 @@ function keepHigher(stored: UsageWindow[], fresh: UsageWindow[]): UsageWindow[] 
 /**
  * Keep a reading. Writes only when it changed (or the stored time is over a minute old); returns whether it wrote. Never throws.
  * `full`: the reading is the agent's whole answer when asked (every window it has, `asked` ones included), so it replaces
- * the stored one; otherwise (a status line) the stored `asked` windows it doesn't carry are kept.
+ * the stored one; otherwise (a status line) the stored `asked` windows it doesn't carry are kept. `some`: it names only
+ * some of the windows its agent has (what a session in Chat hears), so every other one stays as stored.
  */
 export function recordReading(
   agent: string,
   account: string,
   windows: UsageWindow[],
   now = Date.now(),
-  opts: { full?: boolean } = {},
+  opts: { full?: boolean; some?: boolean } = {},
 ): boolean {
   if (windows.length === 0) return false;
   try {
@@ -73,7 +74,8 @@ export function recordReading(
     } catch {
       /* nothing stored yet */
     }
-    const carried = stored && !opts.full ? stored.windows.filter((w) => w.asked && !windows.some((f) => f.id === w.id)) : [];
+    const stays = (w: UsageWindow) => (opts.some || w.asked) && !windows.some((f) => f.id === w.id);
+    const carried = stored && !opts.full ? stored.windows.filter(stays) : [];
     const kept = [...(stored ? keepHigher(stored.windows, windows) : windows), ...carried];
     if (stored && JSON.stringify(stored.windows) === JSON.stringify(kept) && now - Date.parse(stored.at) < REFRESH_MS) return false;
     fs.mkdirSync(usageDir(), { recursive: true });

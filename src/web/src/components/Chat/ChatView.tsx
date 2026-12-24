@@ -1,17 +1,38 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import type { RunsIn } from '../../../../core/api-types.js';
 import type { ChatAnswer, ChatAsk as Ask } from '../../../../core/chat/chat-live.js';
 import { SETTING_UP } from '../../../../core/pty/start-refused.js';
 import type { SessionSummary } from '../../api/client.js';
-import { useChat, type Chat, type Told } from '../../hooks/use-chat.js';
+import { usePart, useChat, type Chat, type ChatStore, type Told } from '../../hooks/use-chat.js';
+import { ChatPageContext, useChatPage, useChatPart, type ChatPage } from '../../hooks/use-chat-page.js';
 import { FORM_NAME } from '../../hooks/use-runs-in.js';
+import type { ChatPanel } from '../../state/chat-panels.js';
+import { platformOf } from '../../state/terminal-links.js';
 import { agentName } from '../../state/session-display.js';
+import { Dialog } from '../../ui/Dialog.js';
 import { Button } from '../../ui/index.js';
 import { useSetupState } from '../Dashboard/SetupChip.js';
 import { ChatAsk } from './ChatAsk.js';
-import { ChatBar } from './ChatBar.js';
 import { ChatComposer } from './ChatComposer.js';
+import { ChatLimitLine } from './ChatContext.js';
+import { ChatFind } from './ChatFind.js';
 import { ChatMessages } from './ChatMessages.js';
+import { ChatPanels } from './ChatPanels.js';
+import { ChatRunning } from './ChatRunning.js';
+import { ChatStatus } from './ChatStatus.js';
+import { ChatWhere } from './ChatWhere.js';
 
 interface Props {
   session: SessionSummary;
@@ -26,188 +47,254 @@ interface Props {
 /**
  * A session in Chat: its conversation as messages, what its agent asks, and the box you write in. Showing it starts no
  * agent; a message does. Keyed by the session's id where it is used, so nothing here is another session's.
+ *
+ * Its parts, from the top, each in a file of its own and a place of its own (chat.css), all as wide as the column of text:
+ *
+ *   ChatWhere       where you are: one line
+ *   ChatFind        find in the conversation, while it is open (Ctrl+F)
+ *   ChatMessages    the conversation, which scrolls and takes what the rest leaves
+ *   ChatRunning     what runs beside the turn; nothing there when nothing does
+ *   ChatAsk         what it asks: one card each
+ *   Notices         what is wrong or runs out (ChatLimitLine), and what went wrong with something you pressed (`say`)
+ *   ChatStatus      what it does now: a line that is always there
+ *   ChatPanels      the panel that is open, over the box
+ *   ChatComposer    the box: the text, and in its foot its tools, ChatPicks, ChatContextRing, Stop and Send
+ *
+ * They take no props but ChatAsk, ChatFind (`onClose`) and ChatSubagent (`of`, `Items`): what they show and do they take from
+ * the page's context (hooks/use-chat-page.ts), so one that changes is drawn alone. This file has only what is between them:
+ * where you read, where the focus goes, which panel is open.
  */
 export function ChatView({ session, shown, switching, onSwitch }: Props) {
-  const chat = useChat(session);
+  const store = useChat(session);
   const name = agentName(session);
   const archived = !!session.archivedAt;
-  const working = chat.state?.work === 'working';
   const settingUp = useSetupState(session.id).state?.run?.state === 'running';
-  const foot = useRef<HTMLDivElement>(null);
-  const place = usePlace(chat.items.at(-1)?.key);
-  const { box: list, fits, toEnd } = place;
+  const [panel, openPanel] = useState<ChatPanel | null>(null);
+  const [picture, showPicture] = useState<string | null>(null);
+  const [wrong, say] = useState<string | null>(null);
+  const [finding, setFinding] = useState(false);
+  const work = usePart(store, workOf);
+
+  const box = useRef<HTMLDivElement>(null);
+  const place = usePlace(usePart(store, (chat) => chat.items.at(-1)?.key));
+  const { box: list, toEnd, toItem } = place;
   const toList = useCallback(() => list.current?.focus({ preventScroll: true }), [list]);
-  /** For when what you pressed is off or gone: with the keyboard you are else nowhere. An archived one has no box. */
   const toBox = useCallback(() => {
-    const box = foot.current?.querySelector('textarea');
-    if (box) box.focus();
+    const text = box.current?.querySelector('textarea');
+    if (text) text.focus();
     else toList();
   }, [toList]);
-  const { asks, answer, answering } = useAsks(chat, toBox);
+  const { asks, answer, answering } = useAsks(store, toBox);
+  const switchTo = useLatest(onSwitch);
 
-  const { items, error, hasOlder, loadingOlder, loadOlder, send } = chat;
+  const closed = switching ? `Switching to ${FORM_NAME[switching]}…` : null;
+  const page = useMemo(
+    (): ChatPage => ({
+      ...{ store, session, name, archived, shown, settingUp, closed, asks, panel },
+      ...{ openPanel, say, toBox, toEnd, toItem, showPicture },
+      onSwitch: switchTo,
+    }),
+    [store, session, name, archived, shown, settingUp, closed, asks, panel, toBox, toEnd, toItem, switchTo],
+  );
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.defaultPrevented || e.altKey) return;
+    if (e.key === 'F6' && !e.ctrlKey && !e.metaKey) {
+      const part = partBeside(e.currentTarget, e.target as Element, e.shiftKey ? 'above' : 'below');
+      if (!part) return;
+      e.preventDefault();
+      const newest = e.shiftKey && part === list.current ? newestInView(part) : undefined;
+      if (newest) newest.focus({ preventScroll: true });
+      else if (part === list.current) toList();
+      else if (part.contains(box.current?.querySelector('textarea') ?? null)) toBox();
+      else part.querySelector<HTMLElement>(CAN_FOCUS)?.focus();
+    } else if (e.key.toLowerCase() === 'f' && !e.shiftKey && (platformOf(navigator.platform) === 'mac' ? e.metaKey : e.ctrlKey)) {
+      // The browser's own search sees only what is drawn, and not what is folded.
+      e.preventDefault();
+      setFinding(true);
+    }
+  };
+
+  return (
+    <ChatPageContext value={page}>
+      <div className="wd-chat" data-work={work} data-asks={asks.length && !closed && !archived ? '' : undefined} onKeyDown={onKeyDown}>
+        <div className="wd-chat-head">
+          <ChatWhere />
+          {finding && (
+            <ChatFind
+              onClose={() => {
+                setFinding(false);
+                toBox();
+              }}
+            />
+          )}
+        </div>
+        <Conversation place={place} toList={toList} />
+        <div className="wd-chat-dock">
+          {!archived && <ChatRunning />}
+          {!archived && asks.length > 0 && (
+            // Out of sight while it is switched, not gone: cancelled or refused, what you had filled in is still there.
+            <div className="wd-chat-asks" ref={answering} hidden={!!closed}>
+              {asks.map((ask) => (
+                <ChatAsk key={ask.id} ask={ask} onAnswer={(a) => answer(ask, a)} />
+              ))}
+            </div>
+          )}
+          <div className="wd-chat-notices" role="status">
+            {!switching && <Troubles toList={toList} />}
+            {!archived && <ChatLimitLine />}
+            {wrong && (
+              <p className="wd-chat-bad" role="alert">
+                {wrong}
+              </p>
+            )}
+          </div>
+          <div className="wd-chat-foot" ref={box}>
+            {archived ? (
+              <p className="wd-chat-quiet wd-chat-archived">This session is archived: restore it to write to it again.</p>
+            ) : (
+              <>
+                <ChatStatus />
+                <div className="wd-chat-box">
+                  <ChatPanels />
+                  <ChatComposer />
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+        {picture && (
+          <Dialog title="Picture" size="xl" onClose={() => showPicture(null)}>
+            <img className="wd-chat-picture-large" src={picture} alt="A picture of the conversation" />
+          </Dialog>
+        )}
+      </div>
+    </ChatPageContext>
+  );
+}
+
+/** What F6 and Shift+F6 go round: in the message box Shift+Tab is the next permission mode, so it has no way up without them. */
+const PARTS = '.wd-chat-list, .wd-chat-running, .wd-chat-asks:not([hidden]), .wd-chat-box';
+const CAN_FOCUS = 'button:not(:disabled), a[href], input:not(:disabled), select, textarea, [tabindex="0"]';
+
+/** The next part above or below the one you are in, round at the ends; undefined: what you are in is over the page (a dialog). */
+function partBeside(page: Element, from: Element, to: 'above' | 'below'): Element | undefined {
+  if (!page.contains(from)) return undefined;
+  const side = to === 'above' ? Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING;
+  const others = [...page.querySelectorAll(PARTS)].filter((p) => !p.contains(from));
+  const there = others.filter((p) => p.compareDocumentPosition(from) & side);
+  return (there.length ? there : others).at(to === 'above' ? -1 : 0);
+}
+
+/** The last thing of the conversation you can press, of what is in view: from it Shift+Tab goes back through what was said. */
+function newestInView(list: Element): HTMLElement | undefined {
+  const { top, bottom } = list.getBoundingClientRect();
+  return [...list.querySelectorAll<HTMLElement>(CAN_FOCUS)].reverse().find((el) => {
+    const at = el.getBoundingClientRect();
+    return at.height > 0 && at.top >= top && at.bottom <= bottom;
+  });
+}
+
+/** What it does, for the page's stylesheet and its tests: words change, this doesn't. */
+const workOf = ({ state }: Chat): 'asleep' | 'starting' | 'idle' | 'working' | 'waits' =>
+  !state || state.work === 'ended' ? 'asleep' : state.asks.length ? 'waits' : state.work;
+
+/** The same function as long as it is there, and always the newest one that is called. */
+function useLatest<Args extends unknown[]>(fn: (...args: Args) => void): (...args: Args) => void {
+  const latest = useRef(fn);
+  useEffect(() => {
+    latest.current = fn;
+  });
+  return useCallback((...args: Args) => latest.current(...args), []);
+}
+
+// ---- The conversation, in its place ----
+
+const Conversation = memo(function Conversation({ place, toList }: { place: ListPlace; toList: () => void }) {
+  const { name, archived, closed, settingUp } = useChatPage();
+  const { fits, toEnd } = place;
+  const { items, error, loaded, hasOlder, loadingOlder, loadOlder } = useChatPart((chat) => ({
+    items: chat.items,
+    error: chat.error,
+    loaded: chat.loaded,
+    hasOlder: chat.hasOlder,
+    loadingOlder: chat.loadingOlder,
+    loadOlder: chat.loadOlder,
+  }));
+  const empty = useChatPart((chat) => !chat.items.length && !chat.pending.length && !chat.live);
+  const { state, runs } = useChatPart((chat) => ({ state: chat.state?.work, runs: chat.runs }));
   const older = () => {
     if (hasOlder && !loadingOlder) loadOlder();
   };
   const pressedOlder = useFocusOnceGone(hasOlder, toList);
-  const pressedAgain = useFocusOnceGone(!!error, toList);
   // A page that doesn't fill the window (one of long outputs, all folded) has no top to scroll to: what stands above it is
   // asked for at once. Not after one that couldn't be read: that is tried again when you say so.
   useEffect(() => {
     if (hasOlder && !loadingOlder && !error && fits()) loadOlder();
   }, [items, error, hasOlder, loadingOlder, loadOlder, fits]);
-  const onSend = useCallback<Chat['send']>(
-    (message) => {
-      toEnd();
-      send(message);
-    },
-    [toEnd, send],
-  );
-
-  const closed = switching ? `Switching to ${FORM_NAME[switching]}…` : null;
-  const empty = !items.length && !chat.pending.length && !chat.live;
 
   return (
-    <div className="wd-chat">
-      <div className="wd-chat-frame">
-        <div
-          className="wd-chat-list"
-          ref={place.box}
-          role="log"
-          aria-label={`Conversation with ${name}`}
-          tabIndex={0}
-          onScroll={() => {
-            if (place.scrolled()) older();
+    <div className="wd-chat-frame">
+      <div
+        className="wd-chat-list"
+        ref={place.box}
+        role="log"
+        aria-label={`Conversation with ${name}`}
+        tabIndex={0}
+        onScroll={() => {
+          if (place.scrolled()) older();
+        }}
+        onClickCapture={place.holdFor}
+      >
+        <div className="wd-chat-column" ref={place.content}>
+          {hasOlder && (
+            // Not `disabled` while they load: a browser takes the focus from such a button.
+            <Button
+              variant="link"
+              tone="muted"
+              className="wd-chat-older"
+              aria-disabled={loadingOlder}
+              onClick={() => {
+                pressedOlder();
+                older();
+              }}
+            >
+              {loadingOlder ? 'Loading older messages…' : 'Show older messages'}
+            </Button>
+          )}
+          {empty && !error && (
+            <p className="wd-chat-quiet wd-chat-empty">
+              {!loaded
+                ? 'Reading the conversation…'
+                : closed || archived
+                  ? 'Nothing was said here.'
+                  : nothingYet(state, runs, name, settingUp)}
+            </p>
+          )}
+          <ChatMessages />
+        </div>
+      </div>
+      {!place.atEnd && (
+        <Button
+          size="sm"
+          className="wd-chat-newest"
+          onClick={() => {
+            // It goes as you are there.
+            toList();
+            toEnd();
           }}
-          onClickCapture={place.holdFor}
         >
-          <div className="wd-chat-column" ref={place.content}>
-            {hasOlder && (
-              // Not `disabled` while they load: a browser takes the focus from such a button.
-              <Button
-                variant="link"
-                tone="muted"
-                className="wd-chat-older"
-                aria-disabled={loadingOlder}
-                onClick={() => {
-                  pressedOlder();
-                  older();
-                }}
-              >
-                {loadingOlder ? 'Loading older messages…' : 'Show older messages'}
-              </Button>
-            )}
-            {empty && !error && (
-              <p className="wd-chat-quiet wd-chat-empty">
-                {!chat.loaded
-                  ? 'Reading the conversation…'
-                  : closed || archived
-                    ? 'Nothing was said here.'
-                    : nothingYet(chat, name, settingUp)}
-              </p>
-            )}
-            <ChatMessages
-              items={items}
-              loaded={chat.loaded}
-              pending={chat.pending}
-              onSendAgain={(id) => {
-                toEnd();
-                chat.sendAgain(id);
-              }}
-              onEdit={(id) => {
-                chat.edit(id);
-                toBox();
-              }}
-              onRemove={chat.remove}
-              onLeft={toBox}
-              name={name}
-              archived={archived}
-              live={chat.live}
-              asks={asks}
-              working={working}
-            />
-          </div>
-        </div>
-        {!place.atEnd && (
-          <Button
-            size="sm"
-            className="wd-chat-newest"
-            onClick={() => {
-              // It goes as you are there.
-              toList();
-              toEnd();
-            }}
-          >
-            {place.news ? 'Something new ↓' : 'To the newest ↓'}
-          </Button>
-        )}
-      </div>
-      {!archived && asks.length > 0 && (
-        // Out of sight while it is switched, not gone: cancelled or refused, what you had filled in is still there.
-        <div className="wd-chat-asks" ref={answering} hidden={!!closed}>
-          {asks.map((ask) => (
-            <ChatAsk key={ask.id} ask={ask} onAnswer={(a) => answer(ask, a)} />
-          ))}
-        </div>
+          {place.news ? 'Something new' : <span className="wd-chat-newest-words">To the newest</span>} ↓
+        </Button>
       )}
-      <div className="wd-chat-troubles" role="status">
-        {!switching && (
-          <Troubles
-            chat={chat}
-            name={name}
-            archived={archived}
-            onRetry={() => {
-              pressedAgain();
-              chat.retry();
-            }}
-            onMove={() => {
-              toBox();
-              onSwitch('chat');
-            }}
-          />
-        )}
-      </div>
-      <div className="wd-chat-foot" ref={foot}>
-        {archived ? (
-          <p className="wd-chat-quiet wd-chat-archived">This session is archived: restore it to write to it again.</p>
-        ) : (
-          <>
-            <ChatBar
-              state={chat.state}
-              runs={chat.runs}
-              heard={chat.heard}
-              about={chat.about}
-              settingUp={settingUp}
-              closed={closed}
-              onStop={chat.stop}
-              onStopped={() => {
-                if (isLeftIn(foot.current?.querySelector('.wd-chat-bar'))) toBox();
-              }}
-              onSet={chat.set}
-            />
-            <ChatComposer
-              session={session}
-              about={chat.about}
-              ownAbout={chat.ownAbout}
-              working={working}
-              asked={asks.length > 0}
-              closed={closed}
-              shown={shown}
-              onSend={onSend}
-              onStop={chat.stop}
-              onSwitch={onSwitch}
-            />
-          </>
-        )}
-      </div>
     </div>
   );
-}
+});
 
 /** What an empty one says. Its first message may be with its agent already, or wait for the setup script: then you aren't asked for one. */
-function nothingYet({ state, runs }: Chat, name: string, settingUp: boolean): string {
-  if (state?.work === 'working') return `${name} is at work on your first message: what it says comes here.`;
-  if (state?.work === 'starting') return `${name} is starting: what it says comes here.`;
+function nothingYet(work: string | undefined, runs: RunsIn | null, name: string, settingUp: boolean): string {
+  if (work === 'working') return `${name} is at work on your first message: what it says comes here.`;
+  if (work === 'starting') return `${name} is starting: what it says comes here.`;
   if (settingUp && !runs) return SETTING_UP;
   return `Nothing was said here yet. Write what ${name} should do: it answers here, without a terminal.`;
 }
@@ -215,37 +302,46 @@ function nothingYet({ state, runs }: Chat, name: string, settingUp: boolean): st
 // ---- What is wrong ----
 
 /** What is wrong, each with what to do about it. In a place that is always there, so a screen reader hears of it. */
-function Troubles({
-  chat,
-  name,
-  archived,
-  onRetry,
-  onMove,
-}: {
-  chat: Chat;
-  name: string;
-  archived: boolean;
-  onRetry: () => void;
-  onMove: () => void;
-}) {
+function Troubles({ toList }: { toList: () => void }) {
+  const { name, archived, toBox, onSwitch } = useChatPage();
+  const { error, loaded, runs, ended, retry } = useChatPart((chat) => ({
+    error: chat.error,
+    loaded: chat.loaded,
+    runs: chat.runs,
+    ended: chat.ended,
+    retry: chat.retry,
+  }));
+  const pressedAgain = useFocusOnceGone(!!error, toList);
   return (
     <>
-      {chat.error && (
-        <Trouble what={chat.loaded ? 'This may not be up to date.' : "The conversation can't be read."} why={chat.error}>
-          <Button size="sm" onClick={onRetry}>
+      {error && (
+        <Trouble what={loaded ? 'This may not be up to date.' : "The conversation can't be read."} why={error}>
+          <Button
+            size="sm"
+            onClick={() => {
+              pressedAgain();
+              retry();
+            }}
+          >
             Try again
           </Button>
         </Trouble>
       )}
-      {!archived && chat.runs === 'terminal' && (
+      {!archived && runs === 'terminal' && (
         <Trouble what={`${name} still runs in this session's terminal, so it can't be written to from here.`}>
-          <Button size="sm" onClick={onMove}>
+          <Button
+            size="sm"
+            onClick={() => {
+              toBox();
+              onSwitch('chat');
+            }}
+          >
             Move it to Chat
           </Button>
         </Trouble>
       )}
-      {!archived && chat.ended && (
-        <Trouble what={`${name} ended by itself. Your next message starts it again, on the same conversation.`} why={chat.ended} />
+      {!archived && ended && (
+        <Trouble what={`${name} ended by itself. Your next message starts it again, on the same conversation.`} why={ended} />
       )}
     </>
   );
@@ -253,7 +349,7 @@ function Troubles({
 
 function Trouble({ what, why, children }: { what: string; why?: string; children?: ReactNode }) {
   return (
-    <div className="wd-chat-trouble">
+    <div className="wd-chat-notice-line">
       <div>
         <p>{what}</p>
         {why && <p className="wd-chat-quiet">{why}</p>}
@@ -289,21 +385,24 @@ function useFocusOnceGone(there: boolean, then: () => void): () => void {
  * What it asks, with the ones whose answer is on its way: `useChat` leaves those out at once and brings a refused one back,
  * and it must still be the one you filled in. Once answered, the focus that was in it goes to the message box (`toBox`).
  */
-function useAsks(chat: Chat, toBox: () => void) {
+function useAsks(store: ChatStore, toBox: () => void) {
+  const open = usePart(store, (chat) => chat.asks);
   const [sent, setSent] = useState<Ask[]>([]);
   const answering = useRef<HTMLDivElement>(null);
 
   const answer = async (ask: Ask, given: ChatAnswer): Promise<Told> => {
     const here = !!answering.current?.contains(document.activeElement);
     setSent((all) => [...all, ask]);
-    const told = await chat.answer(given);
+    const told = await store.view().answer(given);
     setSent((all) => all.filter((a) => a.id !== ask.id));
     if (told.ok && here && isLeftIn(answering.current)) toBox();
     return told;
   };
 
-  const waiting = sent.filter((s) => !chat.asks.some((a) => a.id === s.id));
-  const asks = waiting.length ? [...chat.asks, ...waiting].sort((a, b) => a.at.localeCompare(b.at)) : chat.asks;
+  const asks = useMemo(() => {
+    const waiting = sent.filter((s) => !open.some((a) => a.id === s.id));
+    return waiting.length ? [...open, ...waiting].sort((a, b) => a.at.localeCompare(b.at)) : open;
+  }, [open, sent]);
   return { asks, answer, answering };
 }
 
@@ -313,8 +412,23 @@ function useAsks(chat: Chat, toBox: () => void) {
 const NEAR_END_PX = 40;
 /** Going up, this close to the top asks for what stands above: it is there by the time you are. */
 const NEAR_TOP_PX = 400;
+/** The room over the line of what you unfolded, once it is as far up as it goes. */
+const OVER_UNFOLDED_PX = 8;
 /** How many items are remembered as what you read. One can go (a result whose call is loaded joins it), hardly all of them. */
 const READING = 8;
+
+interface ListPlace {
+  box: RefObject<HTMLDivElement | null>;
+  content: RefObject<HTMLDivElement | null>;
+  atEnd: boolean;
+  /** Something came in since you left the end. */
+  news: boolean;
+  scrolled: () => boolean;
+  holdFor: (e: MouseEvent) => void;
+  toEnd: () => void;
+  toItem: (key: string) => boolean;
+  fits: () => boolean;
+}
 
 /**
  * Where you are in the list. At its end you stay there, whatever grows: the text being written, the message box, a picture
@@ -324,7 +438,7 @@ const READING = 8;
  *
  * `newest`: the last item's key. `news`: it is another one than when you left the end.
  */
-function usePlace(newest: string | undefined) {
+function usePlace(newest: string | undefined): ListPlace {
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
@@ -332,12 +446,31 @@ function usePlace(newest: string | undefined) {
   const lastTop = useRef(0);
   /** What you read while you aren't at the end: the items in view, and where each stood in the content. */
   const reading = useRef<Place[]>([]);
+  /** What you unfolded, its line with it, until you scroll. */
+  const unfolded = useRef<Element | null>(null);
+  /** The last item there is, and the last one there was while you were at the end. */
+  const last = useRef(newest);
+  const seen = useRef(newest);
+  useLayoutEffect(() => {
+    last.current = newest;
+  }, [newest]);
+  const isAtEnd = useCallback((): void => {
+    if (stays.current) seen.current = last.current;
+    setAtEnd(stays.current);
+  }, []);
 
-  /** Something changed its size, or came in: back to the end, or what you read back where it was. */
+  /**
+   * Something changed its size, or came in: back to the end, or what you read back where it was. What you unfolded comes up as
+   * far as it is out of view, and never so far that its own line goes: also at the end.
+   */
   const settle = useCallback(() => {
     const el = box.current;
     if (!el?.clientHeight) return; // not shown: nothing has a place
-    if (stays.current) el.scrollTop = el.scrollHeight;
+    const gutter = `${(el.offsetWidth - el.clientWidth) / 2}px`;
+    const page = el.closest<HTMLElement>('.wd-chat')?.style;
+    if (page && page.getPropertyValue('--wd-chat-gutter') !== gutter) page.setProperty('--wd-chat-gutter', gutter);
+    const line = unfolded.current?.isConnected ? unfolded.current.getBoundingClientRect() : null;
+    if (stays.current && !line) el.scrollTop = el.scrollHeight;
     else {
       const was = reading.current.filter((r) => r.item.isConnected);
       reading.current = placesOf(
@@ -346,11 +479,16 @@ function usePlace(newest: string | undefined) {
       );
       const moved = was.length ? reading.current[0].at - was[0].at : 0;
       if (moved) el.scrollTop += moved;
-      if (leftBelow(el) < 2) stays.current = true;
+      if (line) {
+        const { top, bottom } = el.getBoundingClientRect();
+        const up = Math.min(stays.current ? leftBelow(el) : line.bottom - bottom, line.top - top - OVER_UNFOLDED_PX);
+        if (up > 0) el.scrollTop += up;
+      }
+      stays.current = leftBelow(el) < 2;
     }
     lastTop.current = el.scrollTop;
-    setAtEnd(stays.current);
-  }, []);
+    isAtEnd();
+  }, [isAtEnd]);
 
   useLayoutEffect(() => {
     settle();
@@ -363,32 +501,50 @@ function usePlace(newest: string | undefined) {
   }, [settle]);
 
   /** You scrolled (or `settle` did). True: up, and near the top. */
-  const scrolled = (): boolean => {
+  const scrolled = useCallback((): boolean => {
     const el = box.current;
     if (!el?.clientHeight) return false;
     const by = el.scrollTop - lastTop.current;
     lastTop.current = el.scrollTop;
+    if (by) unfolded.current = null;
     // Any way up leaves the end: text that is being written would else pull you back at each step.
     if (leftBelow(el) < 2 || (by > 0 && leftBelow(el) < NEAR_END_PX)) stays.current = true;
     else if (by < 0) stays.current = false;
     // Not when it was `settle` that moved it: the item above what you read may be in view now, and still has to get its height.
     if (by && !stays.current) reading.current = placesOf(inView(el), content.current);
-    setAtEnd(stays.current);
+    isAtEnd();
     return by < 0 && el.scrollTop < NEAR_TOP_PX;
-  };
+  }, [isAtEnd]);
 
-  /** What you unfold stays under the pointer, also at the end: you want to read it, not what comes after it. */
-  const holdFor = (e: MouseEvent): void => {
-    const item = (e.target as Element).closest('[aria-expanded]')?.closest('.wd-chat-item');
+  /** What you unfold is what you read from then on, also at the end, not what comes after it. */
+  const holdFor = useCallback((e: MouseEvent): void => {
+    const button = (e.target as Element).closest('[aria-expanded]');
+    const item = button?.closest('.wd-chat-item');
     if (!item) return;
     stays.current = false;
     reading.current = placesOf([item], content.current);
-  };
+    unfolded.current = button?.matches('.wd-chat-fold[aria-expanded="false"]') ? (button.parentElement?.parentElement ?? null) : null;
+  }, []);
 
   const toEnd = useCallback(() => {
+    unfolded.current = null;
     stays.current = true;
     settle();
   }, [settle]);
+
+  /** One of its items to the middle, and it stays there. */
+  const toItem = useCallback((key: string): boolean => {
+    const el = box.current;
+    const item = el && [...itemsIn(el)].find((i) => (i as HTMLElement).dataset.key === key);
+    if (!el || !item) return false;
+    unfolded.current = null;
+    stays.current = false;
+    item.scrollIntoView?.({ block: 'center' });
+    lastTop.current = el.scrollTop;
+    reading.current = placesOf([item], content.current);
+    setAtEnd(leftBelow(el) < 2);
+    return true;
+  }, []);
 
   /** All of it is in view: there is nothing to scroll. */
   const fits = useCallback((): boolean => {
@@ -396,12 +552,11 @@ function usePlace(newest: string | undefined) {
     return !!el?.clientHeight && el.scrollHeight <= el.clientHeight;
   }, []);
 
-  const seen = useRef(newest);
-  useEffect(() => {
-    if (atEnd) seen.current = newest;
-  }, [atEnd, newest]);
-
-  return { box, content, atEnd, news: !atEnd && seen.current !== newest, scrolled, holdFor, toEnd, fits };
+  const news = !atEnd && seen.current !== newest;
+  return useMemo(
+    () => ({ box, content, atEnd, news, scrolled, holdFor, toEnd, toItem, fits }),
+    [atEnd, news, scrolled, holdFor, toEnd, toItem, fits],
+  );
 }
 
 /** An item, and where it stands in the content: counted from the content's start, so scrolling doesn't change it. */
@@ -416,9 +571,12 @@ function placesOf(items: Element[], content: Element | null): Place[] {
 
 const leftBelow = (el: Element): number => el.scrollHeight - el.clientHeight - el.scrollTop;
 
+/** The conversation's own items: not those of a subagent's, which stand in one of them. */
+const itemsIn = (list: Element): ArrayLike<Element> & Iterable<Element> => list.querySelector('.wd-chat-messages')?.children ?? [];
+
 /** The first items in view. They stand one under the other, so the first is found by halves and not by measuring them all. */
 function inView(list: Element): Element[] {
-  const items = list.getElementsByClassName('wd-chat-item');
+  const items = itemsIn(list);
   const top = list.getBoundingClientRect().top;
   let from = 0;
   let to = items.length;

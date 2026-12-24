@@ -22,6 +22,8 @@ export interface ChatPageRequest {
   read: (line: unknown) => ChatRecord[];
   /** The id a message of yours on that line was sent with. */
   sentId: (line: unknown) => string | undefined;
+  /** When a line was written (ISO). */
+  time?: (line: unknown) => string | undefined;
   /** A cursor: the page that ends there. Neither: the newest page. */
   before?: string;
   /** A cursor: what was written since. */
@@ -129,14 +131,15 @@ async function readRange(fh: Handle | null, from: number, to: number): Promise<B
   return buf.subarray(0, got);
 }
 
-function messagesIn(lines: Lines, of: Pick<ChatPageRequest, 'read' | 'sentId'>): ChatMessage[] {
+function messagesIn(lines: Lines, of: Pick<ChatPageRequest, 'read' | 'sentId' | 'time'>): ChatMessage[] {
   const out: ChatMessage[] = [];
   let from = 0;
   for (let nl = lines.buf.indexOf(NEWLINE); nl >= 0; nl = lines.buf.indexOf(NEWLINE, from)) {
     const line = parsed(lines.buf.toString('utf-8', from, nl));
     const records = of.read(line);
     const id = records.some((r) => r.kind === 'you' || r.kind === 'picture' || r.kind === 'command') ? of.sentId(line) : undefined;
-    if (records.length) out.push({ at: lines.start + from, ...(id ? { id } : {}), records });
+    const time = records.length ? of.time?.(line) : undefined;
+    if (records.length) out.push({ at: lines.start + from, ...(time ? { time } : {}), ...(id ? { id } : {}), records });
     from = nl + 1;
   }
   return out;

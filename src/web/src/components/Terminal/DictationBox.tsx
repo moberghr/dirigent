@@ -1,31 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Button, TextArea } from '../../ui/index.js';
 import { VOICE_COMMANDS, applyPhrase, dictationShortcutText, interimTail, osDictationHint } from '../../state/dictation.js';
-import { DESTINATIONS, type AudioDestination, type DictationEngine } from '../../state/dictation-engine.js';
+import { DESTINATIONS, firstNotice, type AudioDestination, type DictationEngine } from '../../state/dictation-engine.js';
 
 /** No words for this long: it stops listening (the box stays; the mic button or the shortcut listens again). */
 export const SILENCE_MS = 60_000;
 
 /** English only for now (the user's choice); the engine interface takes any language. */
 export const DICTATION_LANG = 'en-US';
-
-const toldKey = (who: string) => `work.dictation.told.${who}`;
-
-/** Has this browser been told, once, that audio goes to this recognizer? Remembered per browser. */
-function told(who: string): boolean {
-  try {
-    return localStorage.getItem(toldKey(who)) === '1';
-  } catch {
-    return false;
-  }
-}
-function markTold(who: string): void {
-  try {
-    localStorage.setItem(toldKey(who), '1');
-  } catch {
-    /* storage blocked: said again next time */
-  }
-}
 
 interface Props {
   engine: DictationEngine;
@@ -158,10 +140,8 @@ export function DictationBox({
     }
     if (run.current !== mine) return;
     setWhere(dest);
-    if (dest.leaves && dest.notice && !told(dest.who)) {
-      setNotice(dest.notice);
-      markTold(dest.who);
-    }
+    const first = firstNotice(dest);
+    if (first) setNotice(first);
     quiet();
     engine.start(DICTATION_LANG, {
       onStart: () => {

@@ -1,73 +1,136 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ClipboardEvent,
-  type KeyboardEvent,
-  type RefObject,
-} from 'react';
-import type { RunsIn } from '../../../../core/api-types.js';
-import type { ChatAbout, ChatCommand } from '../../../../core/chat/chat-live.js';
-import type { SessionSummary } from '../../api/client.js';
-import { discardPastedImage, uploadPastedImage } from '../../api/panes.js';
-import type { Chat } from '../../hooks/use-chat.js';
-import {
-  changeDraft,
-  draftOf,
-  EMPTY_DRAFT,
-  keepDraft,
-  needsTerminal,
-  numbered,
-  onScreen,
-  suggestCommands,
-  type ChatDraft,
-  type ChatPicture,
-  type PutDraft,
-} from '../../state/chat.js';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type RefObject } from 'react';
+import { flushSync } from 'react-dom';
+import { asSpoken, forgetSpoken, useChatDictation, type ChatDictation, type Note } from '../../hooks/use-chat-dictation.js';
+import { useChatActs, useChatPage, useChatPart } from '../../hooks/use-chat-page.js';
+import { changeDraft, draftOf, EMPTY_DRAFT, keepDraft, onScreen, type ChatDraft, type PutDraft } from '../../state/chat.js';
+import { commandBegun, mentionOf, modeAfter, needsTerminal, panelOfCommand, yourWords } from '../../state/chat-composer.js';
+import { panelOf } from '../../state/chat-panels.js';
+import { modeName } from '../../state/chat-status.js';
 import { modalOpen } from '../../state/modal-open.js';
-import { clipboardImages } from '../../state/pasted-images.js';
-import { agentName } from '../../state/session-display.js';
-import { Button, TextArea } from '../../ui/index.js';
+import { clipboardImages, insertAt } from '../../state/pasted-images.js';
+import { Button, IconButton, TextArea } from '../../ui/index.js';
+import { ChatComposerTools } from './ChatComposerTools.js';
+import { ChatContextRing } from './ChatContext.js';
+import { ChatPicks } from './ChatPicks.js';
+import { addPictures, ChatPictures, isKept, isPicture, removePicture, useDroppedFiles } from './ChatPictures.js';
+import { useChatSuggest } from './ChatSuggest.js';
 
-interface Props {
-  session: SessionSummary;
-  /** What is suggested; asleep, it can be what another session's agent said. */
-  about: ChatAbout | null;
-  /** What this session's own agent said: only that tells whether a command needs a terminal. */
-  ownAbout: ChatAbout | null;
-  /** A turn runs: what you send waits for its end, and Esc stops it. */
-  working: boolean;
-  /** It asks you something: its turn goes on once you answered. */
-  asked: boolean;
-  /** Why nothing can be written now. */
-  closed: string | null;
-  /** Its tab is the one you see. */
-  shown: boolean;
-  onSend: Chat['send'];
-  onStop: Chat['stop'];
-  onSwitch: (to: RunsIn) => void;
-}
+/** The same ones at each letter you type, so they aren't drawn again for it. */
+const PICKS = <ChatPicks />;
+const RING = <ChatContextRing />;
 
 /**
- * The box you write in. What you type is its own until you send it: nothing outside is rendered for it, and nothing is asked
- * of the server. The draft is the session's (state/chat.ts): it is there again when you come back.
+ * The box you write in: the text, and its tools under it. What you type is its own until you send it: nothing outside is
+ * rendered for it, and nothing is asked of the server but the files for an `@`. The draft is the session's (state/chat.ts): it
+ * is there again when you come back. Whatever else writes in the box adds to it or can be undone: nothing you wrote is lost.
  */
-export function ChatComposer({ session, about, ownAbout, working, asked, closed, shown, onSend, onStop, onSwitch }: Props) {
+export function ChatComposer() {
+  const { store, session, name, closed, shown, asks, onSwitch, openPanel, toEnd, showPicture, say: sayOver } = useChatPage();
+  const { send: sendIt, stop: stopIt, edit, set } = useChatActs();
+  const { working, queued, ownAbout } = useChatPart((chat) => ({
+    working: chat.state?.work === 'working',
+    queued: chat.state?.queued ?? 0,
+    ownAbout: chat.ownAbout,
+  }));
   const { id } = session;
-  const { draft, said, put, say } = useDraft(id);
+  const { draft, now, said, put, say } = useDraft(id);
   const { text, pictures } = draft;
   /** The one you tried to send that wasn't: why is said until something of it changes. */
   const [heldBack, setHeldBack] = useState<ChatDraft | null>(null);
+  const [note, tell] = useState<Note | null>(null);
+  /** Null: something is selected. */
+  const [caret, setCaret] = useState<number | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
-  const suggested = useSuggestions(text, about, (command) => put((d) => ({ ...d, text: `/${command.name} ` }), null));
+  const card = useRef<HTMLDivElement>(null);
   useFocusWhenOpened(box, closed !== null, shown);
   useGrowing(box, text);
+  useNarrow(card);
 
-  const name = agentName(session);
+  // ---- Writing in it ----
+
+  /** Also as this box goes: the draft has the last words you said all the same. */
+  const write = (words: string): void => changeDraft(id, (d) => ({ ...d, text: words }), null);
+  /** In place of what stands from `start` to `end`, as if you had typed it: Ctrl+Z takes it back, where a browser can do that. */
+  const type = (start: number, end: number, words: string): void => {
+    const el = box.current;
+    if (!el || closed) return;
+    el.focus();
+    if (start === end && !words) return;
+    el.setSelectionRange(start, end);
+    if (document.execCommand?.(words ? 'insertText' : 'delete', false, words)) return;
+    const next = insertAt(el.value, start, end, words);
+    flushSync(() => write(next.text));
+    el.setSelectionRange(next.caret, next.caret);
+    setCaret(next.caret);
+  };
+  const dictation = useChatDictation({
+    sessionId: id,
+    open: shown && !closed,
+    now: () => now().text,
+    write,
+    send: () => send(),
+    tell,
+  });
+  const { mic } = dictation;
+  useClearCorner(shown, pictures.length > 0, mic !== 'off');
+  useLayoutEffect(() => {
+    // What you say goes at the end of it: there you see it.
+    if (mic !== 'off') box.current?.scrollTo?.({ top: box.current.scrollHeight });
+  }, [mic, text]);
+  const recall = useRecall(box, now, type);
+
+  const suggested = useChatSuggest({
+    text,
+    caret,
+    onCommand: (command, atOnce) => {
+      const panel = atOnce && !pictures.length ? panelOfCommand(command, ownAbout?.commands) : null;
+      const begun = commandBegun(text) !== null;
+      if (panel) {
+        if (begun) type(0, text.length, '');
+        return openPanel(panel);
+      }
+      // One picked for what is written already goes in front of it.
+      type(0, begun ? text.length : 0, `/${command.name} `);
+    },
+    onFile: (path, { start, end }) => {
+      const words = mentionOf(path);
+      const spaced = words.endsWith(' ') && text[end] === ' ';
+      type(start, spaced ? end + 1 : end, words);
+    },
+  });
+  const onCommands = (): void => {
+    box.current?.focus();
+    if (text || suggested.is === 'commands') suggested.toggleCommands();
+    else type(0, 0, '/');
+  };
+  const onFiles = (): void => {
+    const el = box.current;
+    if (!el) return;
+    const { selectionStart: start, selectionEnd: end } = el;
+    if (suggested.is === 'files') el.focus();
+    else type(start, end, start > 0 && /\S/.test(text[start - 1]) ? ' @' : '@');
+  };
+  const onPrompt = (prompt: string): void => {
+    const written = text.trimEnd().length;
+    type(written, text.length, (written ? '\n\n' : '') + prompt);
+  };
+  const onPictures = (files: File[]): void => {
+    addPictures(id, files);
+    box.current?.focus();
+  };
+  const onDrop = (files: File[]): void => {
+    const some = files.filter(isPicture);
+    if (some.length) onPictures(some);
+    tell(
+      some.length === files.length
+        ? null
+        : { text: 'Only pictures can be attached: PNG, JPEG, GIF or WebP. For any other file, write @ and its name.' },
+    );
+  };
+  const dropping = useDroppedFiles(card, shown, closed ? null : onDrop);
+
+  // ---- Sending it ----
+
   const empty = !text.trim() && !pictures.length;
   const held = heldBack === draft;
   const pictureWaits = pictures.some((p) => p.error)
@@ -78,22 +141,54 @@ export function ChatComposer({ session, about, ownAbout, working, asked, closed,
   const command = needsTerminal(text, ownAbout);
   const hint = !working
     ? `Write to ${name}…`
-    : asked
+    : asks.length
       ? `${name} waits for your answer above: what you send here waits for its turn to end`
       : `${name} is working: what you send waits for its turn to end`;
 
   const send = (anyway = false): void => {
-    if (closed || empty) return;
-    if (!pictures.every(isKept) || (command && !anyway)) return setHeldBack(draft);
+    // With the words it was still hearing: what you see is what goes.
+    dictation.settle();
+    const message = now();
+    if (closed || (!message.text.trim() && !message.pictures.length)) return;
+    const panel = message.pictures.length || anyway ? null : panelOf(message.text, ownAbout?.commands);
+    const refused = !message.pictures.every(isKept) || (!anyway && needsTerminal(message.text, ownAbout) !== null);
+    if (!panel && refused) return setHeldBack(message);
     put(() => EMPTY_DRAFT, null);
     // At once: a reload within the next moment must not bring back what was sent.
     keepDraft(id, EMPTY_DRAFT);
+    tell(null);
     box.current?.focus();
-    onSend({ text, pictures });
+    const words = asSpoken(id, message.text);
+    if (panel) return openPanel(panel);
+    sayOver(null);
+    toEnd();
+    sendIt({ text: words, pictures: message.pictures.filter(isKept) });
   };
-  const stop = async (): Promise<void> => {
-    const told = await onStop();
+  const stop = async (): Promise<boolean> => {
+    say(null);
+    const told = await stopIt();
     if (!told.ok) say(told.error);
+    return told.ok;
+  };
+
+  // ---- Its keys ----
+
+  const [modeSaid, setModeSaid] = useState('');
+  /** The one you asked for, until its agent says another one than it did then. */
+  const asked = useRef<{ mode: string; was: string | null } | null>(null);
+  const nextMode = async (): Promise<void> => {
+    const { about, state } = store.view();
+    if (!state || state.work === 'starting' || !about) return tell({ text: 'Its permission mode can be set once its agent runs.' });
+    const mode = modeAfter(about.modes, asked.current?.was === state.mode ? asked.current.mode : state.mode);
+    if (!mode) return;
+    asked.current = { mode, was: state.mode };
+    setModeSaid(`Permission mode: ${modeName(mode)}`);
+    sayOver(null);
+    const told = await set({ mode });
+    if (told.ok) return;
+    asked.current = null;
+    setModeSaid('');
+    sayOver(told.error);
   };
 
   const onKeyDown = (e: KeyboardEvent): void => {
@@ -105,9 +200,19 @@ export function ChatComposer({ session, about, ownAbout, working, asked, closed,
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       send();
+    } else if (e.key === 'Escape' && mic !== 'off') {
+      e.preventDefault();
+      dictation.settle();
     } else if (e.key === 'Escape' && working && !closed) {
       e.preventDefault();
       void stop();
+    } else if (closed || e.ctrlKey || e.metaKey || e.altKey) {
+      return;
+    } else if (e.key === 'Tab' && e.shiftKey) {
+      e.preventDefault();
+      void nextMode();
+    } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && recall(e.key === 'ArrowUp' ? 1 : -1, edit)) {
+      e.preventDefault();
     }
   };
   const onPaste = (e: ClipboardEvent): void => {
@@ -120,50 +225,110 @@ export function ChatComposer({ session, about, ownAbout, working, asked, closed,
   return (
     <div className="wd-chat-composer">
       {suggested.list}
-      {pictures.length > 0 && (
-        <ul className="wd-chat-composer-pictures" aria-label="Pictures to send">
-          {pictures.map((p) => (
-            <li key={p.url}>
-              <img src={p.url} alt={`Picture ${p.n}`} />
-              {p.error ? <span className="wd-chat-bad">{p.error}</span> : !p.id && <span className="wd-chat-quiet">On its way…</span>}
-              <Button
-                variant="quiet"
-                icon
-                aria-label={`Remove picture ${p.n}`}
-                onClick={() => {
-                  removePicture(id, p);
-                  box.current?.focus();
+      <div className="wd-chat-composer-card" ref={card}>
+        {pictures.length > 0 && (
+          <ChatPictures
+            pictures={pictures}
+            onOpen={showPicture}
+            onRemove={(picture) => {
+              removePicture(id, picture);
+              box.current?.focus();
+            }}
+          />
+        )}
+        <div className="wd-chat-composer-row">
+          <TextArea
+            ref={box}
+            rows={1}
+            className="wd-chat-composer-text"
+            aria-label={`Message to ${name}`}
+            placeholder={closed ?? hint}
+            value={text}
+            readOnly={closed !== null}
+            onChange={(e) => {
+              write(e.target.value);
+              setCaret(caretOf(e.target));
+              tell(null);
+              if (!e.target.value) forgetSpoken(id);
+              // You go on by hand: the next phrase would else land under it.
+              dictation.settle();
+            }}
+            onSelect={(e) => setCaret(caretOf(e.currentTarget))}
+            onMouseDown={dictation.settle}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+            {...suggested.box}
+          />
+        </div>
+        {mic !== 'off' && <Hearing {...dictation} />}
+        <div className="wd-chat-composer-foot">
+          <ChatComposerTools
+            off={closed !== null}
+            open={suggested.is}
+            listening={mic !== 'off'}
+            onPictures={onPictures}
+            onCommands={onCommands}
+            onFiles={onFiles}
+            onPrompt={onPrompt}
+            onMic={() => {
+              dictation.toggle();
+              box.current?.focus();
+            }}
+            tell={tell}
+          />
+          <span className="wd-chat-composer-picks">{PICKS}</span>
+          {RING}
+          <span className="wd-chat-composer-go">
+            {working && (
+              <Stop
+                off={!!closed}
+                queued={queued}
+                onStop={async () => {
+                  const stopped = await stop();
+                  // The button is off from then on and goes with the turn: it can't keep the focus.
+                  if (stopped && (document.activeElement === document.body || document.activeElement?.closest('.wd-chat-composer-foot')))
+                    box.current?.focus();
+                  return stopped;
                 }}
-              >
-                ×
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="wd-chat-composer-row">
-        <TextArea
-          ref={box}
-          rows={2}
-          className="wd-chat-composer-text"
-          aria-label={`Message to ${name}`}
-          placeholder={closed ?? hint}
-          value={text}
-          readOnly={closed !== null}
-          onChange={(e) => {
-            const typed = e.target.value;
-            put((d) => ({ ...d, text: typed }), null);
-          }}
-          onKeyDown={onKeyDown}
-          onPaste={onPaste}
-          {...suggested.box}
-        />
-        <Button variant="primary" title="Send (Enter; Shift+Enter is a new line)" disabled={!!closed || empty} onClick={() => send()}>
-          Send
-        </Button>
+              />
+            )}
+            {(!working || !empty) && (
+              <IconButton
+                icon="arrow-up"
+                variant="primary"
+                className="wd-chat-composer-send"
+                label="Send"
+                title="Send (Enter; Shift+Enter is a new line)"
+                disabled={!!closed || empty}
+                onClick={() => send()}
+              />
+            )}
+          </span>
+        </div>
+        {dropping && <p className="wd-chat-composer-drop">Drop pictures here to attach them</p>}
       </div>
+      <span className="wd-visually-hidden" role="status">
+        {modeSaid}
+      </span>
       {/* In an empty box the placeholder says it. */}
       {closed && text && <p className="wd-chat-quiet">{closed}</p>}
+      {note && (
+        <p className="wd-chat-quiet" role="status">
+          {note.text}{' '}
+          {note.back && (
+            <Button
+              variant="link"
+              onClick={() => {
+                note.back?.();
+                tell(null);
+                box.current?.focus();
+              }}
+            >
+              Put it back
+            </Button>
+          )}
+        </p>
+      )}
       {said && (
         <p className="wd-chat-bad" role="alert">
           {said}
@@ -194,6 +359,57 @@ export function ChatComposer({ session, about, ownAbout, working, asked, closed,
         </div>
       )}
     </div>
+  );
+}
+
+const caretOf = ({ selectionStart, selectionEnd }: HTMLTextAreaElement): number | null =>
+  selectionStart === selectionEnd ? selectionStart : null;
+
+/** While the mic is on: what it hears, which isn't in the text yet, and who recognizes it. */
+function Hearing({ mic, hearing, where }: ChatDictation) {
+  return (
+    <div className="wd-chat-hearing">
+      <p className="wd-chat-hearing-words" aria-live="polite">
+        <span>
+          {hearing || (mic === 'starting' ? 'Starting…' : 'Listening. End with “send it”, “new line” or “cancel”, or stop it with Esc.')}
+        </span>
+      </p>
+      {where && <p className="wd-chat-quiet">{where.first ?? where.label}</p>}
+    </div>
+  );
+}
+
+/** How long a turn may still go on after Stop before it can be pressed again. */
+export const STOP_AGAIN_MS = 5000;
+
+/** Ends its turn: in Send's place while there is nothing to send, else beside it. `queued`: how many messages wait for its end. */
+function Stop({ off, queued, onStop }: { off: boolean; queued: number; onStop: () => Promise<boolean> }) {
+  const [stopping, setStopping] = useState(false);
+  const [waited, setWaited] = useState(queued);
+  if (queued !== waited) {
+    setWaited(queued);
+    // One that waited has its turn: that is another one than you stopped.
+    if (queued < waited) setStopping(false);
+  }
+  useEffect(() => {
+    if (!stopping) return;
+    const timer = setTimeout(() => setStopping(false), STOP_AGAIN_MS);
+    return () => clearTimeout(timer);
+  }, [stopping]);
+  const stop = async (): Promise<void> => {
+    setStopping(true);
+    if (!(await onStop())) setStopping(false);
+  };
+  return (
+    <IconButton
+      icon="stop"
+      variant="secondary"
+      className="wd-chat-composer-send"
+      label={stopping ? 'Stopping…' : 'Stop'}
+      title="End its turn (Esc)"
+      disabled={off || stopping}
+      onClick={() => void stop()}
+    />
   );
 }
 
@@ -233,12 +449,82 @@ function useGrowing(box: RefObject<HTMLTextAreaElement | null>, text: string): v
   }, [box, text]);
 }
 
+/** Below this its foot is two lines (chat-composer.css, `data-narrow`): all of it in one doesn't fit. */
+const NARROW_PX = 600;
+/** And below this the ring goes without its words. */
+const VERY_NARROW_PX = 300;
+
+/** By its own width, not the window's: beside the side pane it is as narrow as on a phone. */
+function useNarrow(card: RefObject<HTMLDivElement | null>): void {
+  useLayoutEffect(() => {
+    const el = card.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = (): void => {
+      const width = el.clientWidth;
+      if (!width) return;
+      if (width < NARROW_PX) el.dataset.narrow = width < VERY_NARROW_PX ? 'very' : '';
+      else delete el.dataset.narrow;
+    };
+    measure();
+    const resized = new ResizeObserver(measure);
+    resized.observe(el);
+    return () => resized.disconnect();
+  }, [card]);
+}
+
+/** What makes it taller than its text, for the cards that float in the window's corner (chat-composer.css). */
+function useClearCorner(shown: boolean, pictures: boolean, hearing: boolean): void {
+  useLayoutEffect(() => {
+    if (!shown) return;
+    const { dataset } = document.body;
+    dataset.chatBox = [pictures && 'pictures', hearing && 'hearing'].filter(Boolean).join(' ');
+    return () => void delete dataset.chatBox;
+  }, [shown, pictures, hearing]);
+}
+
+// ---- Your last messages ----
+
+/**
+ * ↑ in a box without text: your last message, to be written again, and the one before with each ↑ after it; ↓ goes back. As soon
+ * as you change it, or move in it, the arrows are the text's again. One that still waits for its turn is taken back for it, as
+ * a terminal does: else you would send it twice. Returned: whether the key was used.
+ */
+function useRecall(
+  box: RefObject<HTMLTextAreaElement | null>,
+  now: () => ChatDraft,
+  type: (from: number, to: number, words: string) => void,
+) {
+  const { store } = useChatPage();
+  const last = useRef<{ words: string; ago: number } | null>(null);
+  return (step: 1 | -1, takeBack: (id: string) => Promise<{ ok: boolean }>): boolean => {
+    const { text } = now();
+    const atEnd = !!box.current && caretOf(box.current) === text.length;
+    const from = text && atEnd && last.current?.words === text ? last.current.ago : 0;
+    if (!from && (text || step < 0)) return false;
+    const { items, pending, hasOlder, loadOlder } = store.view();
+    const newest = pending.at(-1);
+    if (!from && newest?.as === 'waits') {
+      void takeBack(newest.id).then((told) => {
+        // Its agent took it meanwhile: a copy of it, as of any other.
+        if (!told.ok && !now().text) type(0, 0, newest.text);
+      });
+      return true;
+    }
+    const all = yourWords(items, pending);
+    const ago = from + step;
+    const words = ago ? all.at(-ago) : '';
+    if (words !== undefined) {
+      last.current = { words, ago };
+      type(0, text.length, words);
+    } else if (hasOlder) loadOlder();
+    return true;
+  };
+}
+
 // ---- The draft ----
 
 /** The draft is written this often at most while you type. */
 const KEEP_EVERY_MS = 300;
-
-const draftNow = (sessionId: string): ChatDraft => onScreen.get(sessionId)?.now() ?? draftOf(sessionId);
 
 function useDraft(sessionId: string) {
   const [draft, setDraft] = useState(() => draftOf(sessionId));
@@ -246,6 +532,7 @@ function useDraft(sessionId: string) {
   const latest = useRef(draft);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
+  const now = useCallback(() => latest.current, []);
   const put = useCallback<PutDraft>(
     (change, why) => {
       latest.current = change(latest.current);
@@ -259,125 +546,13 @@ function useDraft(sessionId: string) {
     [sessionId],
   );
   useEffect(() => {
-    onScreen.set(sessionId, { now: () => latest.current, put });
+    onScreen.set(sessionId, { now, put });
     return () => {
       onScreen.delete(sessionId);
       clearTimeout(timer.current);
       timer.current = undefined;
       keepDraft(sessionId, latest.current);
     };
-  }, [sessionId, put]);
-  return { draft, said, put, say };
-}
-
-// ---- Pictures ----
-
-/** As many as dirigent web takes with one message (MAX_PASTED_IMAGES in core/sessions/pasted-images.ts, which isn't for the page). */
-export const MOST_PICTURES = 10;
-
-/** dirigent web has it, so a message can go with it. */
-const isKept = (p: ChatPicture): p is ChatPicture & { id: string } => !!p.id;
-
-/** Shown at once, and kept by dirigent web meanwhile: the message can go once it has them. */
-function addPictures(sessionId: string, files: File[]): void {
-  const room = Math.max(0, MOST_PICTURES - draftNow(sessionId).pictures.length);
-  const added = files.slice(0, room).map((file) => ({ file, url: URL.createObjectURL(file) }));
-  changeDraft(
-    sessionId,
-    (d) => ({ ...d, pictures: numbered([...d.pictures, ...added.map(({ url }) => ({ n: 0, url }))]) }),
-    files.length > room ? `A message takes ${MOST_PICTURES} pictures at most.` : null,
-  );
-  for (const { file, url } of added) {
-    uploadPastedImage(file).then(
-      (id) => settlePicture(sessionId, url, { id }),
-      (err: Error) => settlePicture(sessionId, url, { error: err.message }),
-    );
-  }
-}
-
-function settlePicture(sessionId: string, url: string, now: Pick<ChatPicture, 'id' | 'error'>): void {
-  if (draftNow(sessionId).pictures.some((p) => p.url === url))
-    changeDraft(sessionId, (d) => ({ ...d, pictures: d.pictures.map((p) => (p.url === url ? { ...p, ...now } : p)) }));
-  // Removed while it was on its way.
-  else if (now.id) discardPastedImage(now.id);
-}
-
-function removePicture(sessionId: string, { url, id }: ChatPicture): void {
-  changeDraft(sessionId, (d) => ({ ...d, pictures: numbered(d.pictures.filter((p) => p.url !== url)) }), null);
-  URL.revokeObjectURL(url);
-  if (id) discardPastedImage(id);
-}
-
-// ---- `/` commands ----
-
-/**
- * The commands for the `/` you are typing, over the box: ↑ and ↓ move, Tab or Enter take one (Enter sends the one you typed in
- * full), Esc closes them until you start another. `box`: what goes on the text box, which keeps the focus; `takes`: whether a key was theirs.
- */
-function useSuggestions(text: string, about: ChatAbout | null, onTake: (command: ChatCommand) => void) {
-  const listId = useId();
-  const list = useRef<HTMLUListElement>(null);
-  const [writing, setWriting] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
-  /** The one you moved to, for this text: another text starts at its best one again. */
-  const [active, setActive] = useState({ text: '', at: 0 });
-
-  const found = useMemo(() => suggestCommands(text, about?.commands ?? []), [text, about]);
-  const shown = writing && !dismissed ? found : [];
-  const at = active.text === text ? Math.min(active.at, shown.length - 1) : 0;
-  const moveTo = (to: number) => setActive({ text, at: Math.max(0, Math.min(to, shown.length - 1)) });
-
-  const starts = text.startsWith('/');
-  useEffect(() => {
-    if (!starts) setDismissed(false);
-  }, [starts]);
-  useEffect(() => {
-    list.current?.children[at]?.scrollIntoView?.({ block: 'nearest' });
-  }, [at]);
-
-  const takes = (e: KeyboardEvent): boolean => {
-    if (!shown.length || e.shiftKey) return false;
-    // Typed in full: there is nothing left to take, so Enter sends it.
-    if (e.key === 'Enter' && text === `/${shown[at].name}`) return false;
-    if (e.key === 'ArrowDown') moveTo(at + 1);
-    else if (e.key === 'ArrowUp') moveTo(at - 1);
-    else if (e.key === 'Enter' || e.key === 'Tab') onTake(shown[at]);
-    else if (e.key === 'Escape') setDismissed(true);
-    else return false;
-    return true;
-  };
-
-  return {
-    takes,
-    box: {
-      'aria-autocomplete': 'list' as const,
-      'aria-controls': shown.length ? listId : undefined,
-      'aria-activedescendant': shown.length ? `${listId}-${at}` : undefined,
-      onFocus: () => setWriting(true),
-      onBlur: () => setWriting(false),
-    },
-    list: shown.length > 0 && (
-      <ul id={listId} ref={list} className="wd-chat-commands" role="listbox" aria-label="Commands">
-        {shown.map((c, i) => (
-          <li
-            key={c.name}
-            id={`${listId}-${i}`}
-            role="option"
-            aria-selected={i === at}
-            className={'wd-chat-commands-item' + (i === at ? ' wd-chat-commands-active' : '')}
-            title={c.description}
-            // The box keeps the focus.
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onTake(c)}
-            // Only a pointer that moves: the list may open, or scroll, under one that rests.
-            onMouseMove={() => i !== at && moveTo(i)}
-          >
-            <span className="wd-chat-commands-name">/{c.name}</span>
-            {c.argumentHint && <span className="wd-chat-commands-hint">{c.argumentHint}</span>}
-            {c.description && <span className="wd-chat-commands-about">{c.description}</span>}
-          </li>
-        ))}
-      </ul>
-    ),
-  };
+  }, [sessionId, now, put]);
+  return { draft, now, said, put, say };
 }

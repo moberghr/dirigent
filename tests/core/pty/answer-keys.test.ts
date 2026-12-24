@@ -86,9 +86,22 @@ describe('answer-keys: an answer checked on the screen, and read off the wire', 
   it("a Chat page's own answer: an ask's id, and one answer to it", () => {
     expect(chatAnswerFrom({ askId: 'a', answer: 'always' })).toEqual({ askId: 'a', answer: 'always' });
     expect(chatAnswerFrom({ askId: 'a', answers: [{ picks: [1] }], more: 1 })).toEqual({ askId: 'a', answers: [{ picks: [1] }] });
+    // A no with what to do instead; a form's values, or that you don't fill it in.
+    expect(chatAnswerFrom({ askId: 'a', answer: 'deny', words: 'not there' })).toEqual({ askId: 'a', answer: 'deny', words: 'not there' });
+    expect(chatAnswerFrom({ askId: 'a', answer: 'deny', words: ' ' })).toEqual({ askId: 'a', answer: 'deny' });
+    expect(chatAnswerFrom({ askId: 'a', form: { x: 1, y: ['z'] } })).toEqual({ askId: 'a', form: { x: 1, y: ['z'] } });
+    expect(chatAnswerFrom({ askId: 'a', decline: true })).toEqual({ askId: 'a', decline: true });
     for (const wrong of [
       null,
       {},
+      { askId: 'a', answer: 'allow', words: 'but not there' },
+      { askId: 'a', answer: 'deny', words: 7 },
+      { askId: 'a', words: 'x' },
+      { askId: 'a', form: { x: null } },
+      { askId: 'a', form: 'x' },
+      { askId: 'a', form: {}, decline: true },
+      { askId: 'a', decline: false },
+      { askId: 'a', answer: 'deny', decline: true },
       { answer: 'allow' },
       { askId: '', answer: 'allow' },
       { askId: 'a' },
@@ -147,6 +160,13 @@ describe('answerChat: what you were shown, found among the asks an agent in Chat
     expect(answerChat(twice, shown('rm x', 'allow'))).toEqual({ answered: false, why: 'other-request' });
     expect(answerChat(twice, asked('Which?'))).toEqual({ answered: false, why: 'other-menu' });
     expect([...none.answered, ...other.answered, ...twice.answered]).toEqual([]);
+  });
+
+  it("a form is the page's alone: no prompt or menu shown elsewhere is ever taken for it", () => {
+    const c = chat([{ id: '1', at: '', form: { server: 'tiny', message: 'rm x', fields: [] } }]);
+    expect(answerChat(c, shown('rm x', 'allow'))).toEqual({ answered: false, why: 'no-dialog' });
+    expect(answerChat(c, asked('rm x'))).toEqual({ answered: false, why: 'no-menu' });
+    expect(c.answered).toEqual([]);
   });
 
   it('a menu of the same words with other options, or in another order, isn’t the one you saw: your pick is a number', () => {

@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, createElement, StrictMode, type ComponentProps, type ReactNode } from 'react';
+import { act, createElement, StrictMode, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { RunsIn } from '../../src/core/api-types.js';
-import type { ChatAbout, ChatState } from '../../src/core/chat/chat-live.js';
+import type { ChatAbout } from '../../src/core/chat/chat-live.js';
 import type { SessionSummary } from '../../src/web/src/api/client.js';
-import type { Told } from '../../src/web/src/hooks/use-chat.js';
+import type { Chat, Told } from '../../src/web/src/hooks/use-chat.js';
+import type { ChatPage } from '../../src/web/src/hooks/use-chat-page.js';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const h = vi.hoisted(() => ({ upload: vi.fn(), discard: vi.fn(), switchRunsIn: vi.fn(), ask: vi.fn(), barDrawn: vi.fn() }));
+const h = vi.hoisted(() => ({ upload: vi.fn(), discard: vi.fn(), switchRunsIn: vi.fn(), ask: vi.fn(), drawn: vi.fn() }));
 vi.mock('../../src/web/src/api/panes.js', () => ({
   uploadPastedImage: h.upload,
   discardPastedImage: h.discard,
@@ -21,29 +22,30 @@ vi.mock('../../src/web/src/api/chat-api.js', async (original) => ({
   ...(await original<typeof import('../../src/web/src/api/chat-api.js')>()),
   switchRunsIn: h.switchRunsIn,
 }));
-/** The real one, counted: it stands beside the box and isn't memoized, so whatever draws the Chat around the box draws it. */
-vi.mock('../../src/web/src/components/Chat/ChatBar.js', async (original) => {
-  const react = await import('react');
-  const real = await original<typeof import('../../src/web/src/components/Chat/ChatBar.js')>();
-  return {
-    ...real,
-    ChatBar: (props: ComponentProps<typeof real.ChatBar>) => {
-      h.barDrawn();
-      return react.createElement(real.ChatBar, props);
-    },
-  };
+/** The real ones, with each time counted that anything in them is drawn: what stands around the box. */
+vi.mock('../../src/web/src/components/Chat/ChatMessages.js', async (original) => {
+  const { createElement, Profiler } = await import('react');
+  const real = await original<typeof import('../../src/web/src/components/Chat/ChatMessages.js')>();
+  const counted = () => createElement(Profiler, { id: 'messages', onRender: h.drawn }, createElement(real.ChatMessages));
+  return { ...real, ChatMessages: counted };
+});
+vi.mock('../../src/web/src/components/Chat/ChatStatus.js', async (original) => {
+  const { createElement, Profiler } = await import('react');
+  const real = await original<typeof import('../../src/web/src/components/Chat/ChatStatus.js')>();
+  const counted = () => createElement(Profiler, { id: 'status', onRender: h.drawn }, createElement(real.ChatStatus));
+  return { ...real, ChatStatus: counted };
 });
 
-import { SETTING_UP } from '../../src/core/pty/start-refused.js';
 import { MAX_PASTED_IMAGES } from '../../src/core/sessions/pasted-images.js';
 import { AllowDenyButtons } from '../../src/web/src/components/Dashboard/PermissionAnswer.js';
-import { ChatBar, STOP_AGAIN_MS } from '../../src/web/src/components/Chat/ChatBar.js';
-import { ChatComposer, MOST_PICTURES } from '../../src/web/src/components/Chat/ChatComposer.js';
+import { ChatComposer, STOP_AGAIN_MS } from '../../src/web/src/components/Chat/ChatComposer.js';
+import { MOST_PICTURES } from '../../src/web/src/components/Chat/ChatPictures.js';
 import { ChatView } from '../../src/web/src/components/Chat/ChatView.js';
 import { RunsInSwitch } from '../../src/web/src/components/Chat/RunsInSwitch.js';
 import { useRunsIn } from '../../src/web/src/hooks/use-runs-in.js';
 import { draftOf, EMPTY_DRAFT, keepDraft } from '../../src/web/src/state/chat.js';
 import { dispatchKey, registerKeyCommand, resetKeyboard, setKeyPlatform, takeKeysConfig } from '../../src/web/src/state/keyboard.js';
+import { chatWith, FakeChat, inPage, pageWith, stateWith } from './chat-parts.js';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -110,7 +112,7 @@ const ABOUT: ChatAbout = {
   modes: ['default', 'acceptEdits', 'plan'],
   commands: [
     { name: 'compact', description: 'Clear history but keep a summary', argumentHint: '[instructions]' },
-    { name: 'context', description: 'Show <b>context</b> usage' },
+    { name: 'contribute', description: 'Show <b>how</b> to' },
     { name: 'review', aliases: ['cr'] },
   ],
 };
@@ -118,31 +120,29 @@ const OK: Told = { ok: true };
 
 // ---- The box you write in ----
 
-type Composer = ComponentProps<typeof ChatComposer>;
-const sent = vi.fn<Composer['onSend']>();
-const stopped = vi.fn<Composer['onStop']>();
-const switched = vi.fn<Composer['onSwitch']>();
+const sent = vi.fn<Chat['send']>();
+const stopped = vi.fn<Chat['stop']>();
+const switched = vi.fn<ChatPage['onSwitch']>();
+const opened = vi.fn<ChatPage['openPanel']>();
 beforeEach(() => {
   sent.mockReset();
   stopped.mockReset().mockResolvedValue(OK);
   switched.mockReset();
+  opened.mockReset();
 });
-const composer = (over: Partial<Composer> = {}) => {
-  const session = over.session ?? sessionOf('s1');
-  return createElement(ChatComposer, {
-    key: session.id,
-    session,
-    about: ABOUT,
-    ownAbout: ABOUT,
-    working: false,
-    asked: false,
-    closed: null,
-    shown: true,
-    onSend: sent,
-    onStop: stopped,
-    onSwitch: switched,
-    ...over,
-  });
+interface Shown extends Partial<Pick<ChatPage, 'session' | 'closed' | 'shown'>> {
+  working?: boolean;
+  /** Its agent waits for an answer of yours. */
+  asked?: boolean;
+  queued?: number;
+  ownAbout?: ChatAbout | null;
+}
+const composer = ({ session = sessionOf('s1'), working, asked, queued = 0, ownAbout = ABOUT, ...over }: Shown = {}) => {
+  const state = stateWith({ work: working ? 'working' : 'idle', queued });
+  const store = new FakeChat(chatWith({ about: ABOUT, ownAbout, state, send: sent, stop: stopped }));
+  const asks = asked ? [{ id: 'a', at: '2026-12-22T00:00:00Z' }] : [];
+  const page = pageWith({ store, session, name: 'Claude Code', asks, onSwitch: switched, openPanel: opened, ...over });
+  return inPage(createElement(ChatComposer, { key: session.id }), page);
 };
 const box = () => $<HTMLTextAreaElement>('textarea')!;
 /** As the browser does it: the new value, then the event React listens to. */
@@ -180,17 +180,17 @@ describe('ChatComposer — typing and sending', () => {
     const watching = new MutationObserver(listDraws);
     watching.observe($('.wd-chat-frame')!, { childList: true, subtree: true, characterData: true, attributes: true });
     asked.mockClear();
-    h.barDrawn.mockClear();
+    h.drawn.mockClear();
 
     for (const text of ['f', 'fi', 'fix', 'fix ', 'fix i', 'fix it']) await type(text);
     expect(asked).not.toHaveBeenCalled();
-    expect(h.barDrawn).not.toHaveBeenCalled();
+    expect(h.drawn).not.toHaveBeenCalled();
     expect(listDraws).not.toHaveBeenCalled();
     expect($('.wd-chat-messages')).toBe(list);
 
     await press('Enter');
     // What does reach the Chat around the box is counted.
-    expect(h.barDrawn).toHaveBeenCalled();
+    expect(h.drawn).toHaveBeenCalled();
     const posts = asked.mock.calls
       .filter(([, init]) => init?.method === 'POST')
       .map(([url, init]) => [url, JSON.parse(String(init?.body))]);
@@ -263,7 +263,7 @@ describe('a message that is refused, in the whole Chat', () => {
   beforeEach(() => {
     refuses = true;
     posts = [];
-    const live = { state: STATE, about: ABOUT };
+    const live = { state: stateWith(), about: ABOUT };
     const page = { conversation: null, messages: [], before: null, after: null, reset: false, more: false, runs: 'chat', live };
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       const message = url.endsWith('/chat/message');
@@ -322,6 +322,8 @@ describe('a message that is refused, in the whole Chat', () => {
     await paste([picture()]);
     await press('Enter');
     await render(null);
+    // The counted ones would stay those of the page before.
+    for (const part of ['ChatMessages', 'ChatStatus']) vi.doUnmock(`../../src/web/src/components/Chat/${part}.js`);
     vi.resetModules();
     await open('refused-3', (await import('../../src/web/src/components/Chat/ChatView.js')).ChatView);
     expect($('.wd-chat-pending')!.textContent).toContain('With a picture');
@@ -339,7 +341,7 @@ describe('a message that is refused, in the whole Chat', () => {
     await click(buttonNamed('Remove'));
     expect(document.activeElement).toBe(box());
     await type('/');
-    expect($$('[role="option"]')).toHaveLength(ABOUT.commands.length);
+    expect($('[role="listbox"]')).not.toBeNull();
   });
 });
 
@@ -447,8 +449,8 @@ describe('ChatComposer — the keyboard', () => {
     deck.remove();
   });
 
-  it('is not taken by an archived session, where nothing can be written', async () => {
-    await render(composer({ closed: 'This session is archived' }));
+  it('is not taken while nothing can be written', async () => {
+    await render(composer({ closed: 'Switching to Terminal…' }));
     expect(document.activeElement).toBe(document.body);
   });
 
@@ -508,10 +510,10 @@ describe('ChatComposer — the keyboard', () => {
 
   it('nor does a held Enter send the command it just took', async () => {
     await render(composer());
-    await type('/cont');
+    await type('/contr');
     await press('Enter');
     await press('Enter', { repeat: true });
-    expect([sent.mock.calls, box().value]).toEqual([[], '/context ']);
+    expect([sent.mock.calls, box().value]).toEqual([[], '/contribute ']);
   });
 
   it('the dashboard’s chords work from it, as from a terminal, and its single keys are typing', async () => {
@@ -587,6 +589,21 @@ describe('ChatComposer — pictures', () => {
     expect(h.discard).not.toHaveBeenCalled();
   });
 
+  it('one picked from a file comes as a pasted one does, also the same one twice', async () => {
+    await render(composer());
+    const input = $<HTMLInputElement>('input[type="file"]')!;
+    const opens = vi.spyOn(input, 'click').mockImplementation(() => {});
+    await click(buttonNamed('Attach a picture'));
+    expect(opens).toHaveBeenCalledTimes(1);
+    Object.defineProperty(input, 'files', { value: [picture()] });
+    for (const url of ['blob:1', 'blob:2']) {
+      await act(async () => void input.dispatchEvent(new Event('change', { bubbles: true })));
+      expect(thumbs()).toContain(url);
+    }
+    await render(composer({ closed: 'Switching to Terminal…' }));
+    expect(buttonNamed('Attach a picture').disabled).toBe(true);
+  });
+
   it('a paste that has text is text', async () => {
     await render(composer());
     await paste([picture()], 'some text');
@@ -654,6 +671,10 @@ describe('ChatComposer — pictures', () => {
 
 describe('ChatComposer — `/` commands', () => {
   const options = () => $$('[role="option"]').map((o) => o.querySelector('.wd-chat-commands-name')!.textContent);
+  const optionOf = (name: string) => $$('[role="option"]').find((o) => o.querySelector('.wd-chat-commands-name')!.textContent === name)!;
+  const EVERY = ['compact', 'config', 'context', 'contribute', 'effort', 'login', 'mcp', 'model', 'permissions', 'resume', 'review']
+    .concat(['rewind', 'theme', 'usage'])
+    .map((name) => `/${name}`);
   const active = () => {
     const id = box().getAttribute('aria-activedescendant');
     return id ? document.getElementById(id)?.querySelector('.wd-chat-commands-name')?.textContent : null;
@@ -663,48 +684,50 @@ describe('ChatComposer — `/` commands', () => {
     await render(composer());
     expect($('[role="listbox"]')).toBeNull();
     await type('/');
-    expect(options()).toEqual(['/compact', '/context', '/review']);
+    // Its agent's, and the menus that open here, which it doesn't name.
+    expect(options()).toEqual(EVERY);
     expect(box().getAttribute('aria-controls')).toBe($('[role="listbox"]')!.id);
-    const [compact, context] = $$('[role="option"]');
-    expect(compact.textContent).toContain('[instructions]');
-    expect(context.textContent).toContain('Show <b>context</b> usage');
-    await type('/cont');
-    expect(options()).toEqual(['/context']);
-    await type('/cont x');
+    expect(optionOf('/compact').textContent).toContain('[instructions]');
+    expect(optionOf('/contribute').textContent).toContain('Show <b>how</b> to');
+    await type('/contr');
+    expect(options()).toEqual(['/contribute']);
+    await type('/contr x');
     expect($('[role="listbox"]')).toBeNull();
     expect(box().getAttribute('aria-activedescendant')).toBeNull();
   });
 
   it('↑ and ↓ move, Enter takes one, and only the next Enter sends it', async () => {
     await render(composer());
-    await type('/');
+    await type('/co');
+    expect(options()).toEqual(['/compact', '/config', '/context', '/contribute']);
     expect(active()).toBe('/compact');
     expect((await press('ArrowDown')).defaultPrevented).toBe(true);
-    expect(active()).toBe('/context');
+    expect(active()).toBe('/config');
     await press('ArrowUp');
     await press('ArrowUp');
     expect(active()).toBe('/compact');
-    await press('ArrowDown');
+    for (let i = 0; i < 9; i++) await press('ArrowDown');
+    expect(active()).toBe('/contribute');
     await press('Enter');
-    expect(box().value).toBe('/context ');
+    expect(box().value).toBe('/contribute ');
     expect($('[role="listbox"]')).toBeNull();
     expect(sent).not.toHaveBeenCalled();
     // The arrows are the text's again.
     expect((await press('ArrowDown')).defaultPrevented).toBe(false);
     await press('Enter');
-    expect(sent).toHaveBeenCalledExactlyOnceWith({ text: '/context ', pictures: [] });
+    expect(sent).toHaveBeenCalledExactlyOnceWith({ text: '/contribute ', pictures: [] });
   });
 
   it('one typed in full is sent by the first Enter; Tab still takes it', async () => {
     await render(composer());
-    await type('/context');
-    expect(active()).toBe('/context');
+    await type('/contribute');
+    expect(active()).toBe('/contribute');
     await press('Tab');
-    expect(box().value).toBe('/context ');
+    expect(box().value).toBe('/contribute ');
     await type('');
-    await type('/context');
+    await type('/contribute');
     expect((await press('Enter')).defaultPrevented).toBe(true);
-    expect(sent).toHaveBeenCalledExactlyOnceWith({ text: '/context', pictures: [] });
+    expect(sent).toHaveBeenCalledExactlyOnceWith({ text: '/contribute', pictures: [] });
     expect(box().value).toBe('');
   });
 
@@ -715,28 +738,64 @@ describe('ChatComposer — `/` commands', () => {
     expect(box().value).toBe('/review ');
     expect((await press('Tab')).defaultPrevented).toBe(false);
     await type('/');
-    const option = $$('[role="option"]')[1];
+    const option = optionOf('/contribute');
     const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
     act(() => void option.dispatchEvent(down));
     expect(down.defaultPrevented).toBe(true); // the box keeps the keyboard
     await click(option);
-    expect(box().value).toBe('/context ');
+    expect(box().value).toBe('/contribute ');
   });
 
-  it('with Shift neither key takes one: Enter is a new line there too, and Tab goes back', async () => {
+  it('with Shift neither key takes one: Enter is a new line there too, and Tab is the next mode', async () => {
     await render(composer());
     await type('/rev');
-    for (const key of ['Enter', 'Tab']) expect((await press(key, { shiftKey: true })).defaultPrevented, key).toBe(false);
+    expect((await press('Enter', { shiftKey: true })).defaultPrevented).toBe(false);
+    await press('Tab', { shiftKey: true });
     expect([box().value, active(), sent.mock.calls]).toEqual(['/rev', '/review', []]);
+  });
+
+  it('one that opens a panel opens it as it is picked, and the box is empty again; Tab writes it, for words after it', async () => {
+    await render(composer());
+    await type('/mod');
+    await press('Enter');
+    expect(opened).toHaveBeenLastCalledWith({ is: 'model' });
+    expect(box().value).toBe('');
+    await type('/usa');
+    await click(optionOf('/usage'));
+    expect(opened).toHaveBeenLastCalledWith({ is: 'usage' });
+    await type('/mod');
+    await press('Tab');
+    expect([box().value, opened.mock.calls.length, sent.mock.calls]).toEqual(['/model ', 2, []]);
+  });
+
+  it('the button writes the slash; with something written it shows them all, and the one you pick goes in front of it', async () => {
+    await render(composer());
+    await click(buttonNamed('Commands'));
+    expect([box().value, options().length]).toEqual(['/', EVERY.length]);
+    expect(buttonNamed('Commands').getAttribute('aria-expanded')).toBe('true');
+    await click(buttonNamed('Commands'));
+    expect($('[role="listbox"]')).toBeNull();
+    await type('the auth part');
+    expect($('[role="listbox"]')).toBeNull();
+    await click(buttonNamed('Commands'));
+    expect(options()).toEqual(EVERY);
+    await click(optionOf('/review'));
+    expect([box().value, $('[role="listbox"]')]).toEqual(['/review the auth part', null]);
+    // One that opens a panel leaves what is written as it is.
+    await type('half a th');
+    await click(buttonNamed('Commands'));
+    await click(optionOf('/context'));
+    expect(opened).toHaveBeenLastCalledWith({ is: 'context' });
+    expect(box().value).toBe('half a th');
   });
 
   it('the pointer picks one when it moves, not when the list opens or scrolls under it', async () => {
     await render(composer());
     await type('/');
-    const last = $$('[role="option"]')[2];
-    act(() => void last.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
+    const other = optionOf('/review');
+    act(() => void other.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
     expect(active()).toBe('/compact');
-    act(() => void last.dispatchEvent(new MouseEvent('mousemove', { bubbles: true })));
+    act(() => void other.dispatchEvent(new MouseEvent('mousemove', { bubbles: true })));
     expect(active()).toBe('/review');
   });
 
@@ -752,7 +811,7 @@ describe('ChatComposer — `/` commands', () => {
     expect(stopped).toHaveBeenCalledTimes(1);
     await type('');
     await type('/');
-    expect(options()).toHaveLength(3);
+    expect(options()).toEqual(EVERY);
   });
 
   it('are only there while you are in the box', async () => {
@@ -761,28 +820,50 @@ describe('ChatComposer — `/` commands', () => {
     act(() => box().blur());
     expect($('[role="listbox"]')).toBeNull();
     act(() => box().focus());
-    expect(options()).toHaveLength(3);
+    expect(options()).toEqual(EVERY);
   });
 
   it('one that needs a terminal isn’t sent: it says so, with the switch and a way to send it all the same', async () => {
     await render(composer());
-    await type('/login now');
+    await type('/vim now');
     await press('Enter');
     expect(sent).not.toHaveBeenCalled();
-    expect(alerts()[0]).toContain('/login');
+    expect(alerts()[0]).toContain('/vim');
     act(() => buttonNamed('Switch to Terminal').focus());
     await click(buttonNamed('Switch to Terminal'));
     expect(switched).toHaveBeenCalledExactlyOnceWith('terminal');
-    expect(box().value).toBe('/login now');
+    expect(box().value).toBe('/vim now');
     // The button is off while it is switched. Cancelled or refused, you are still somewhere.
     expect(document.activeElement).toBe(box());
     // Another text is another question.
-    await type('/login');
+    await type('/vim');
     expect(alerts()).toEqual([]);
     await press('Enter');
     await click(buttonNamed('Send anyway'));
-    expect(sent).toHaveBeenCalledExactlyOnceWith({ text: '/login', pictures: [] });
+    expect(sent).toHaveBeenCalledExactlyOnceWith({ text: '/vim', pictures: [] });
     expect(alerts()).toEqual([]);
+  });
+
+  it('one that is a menu in a terminal opens its panel here, and is never sent; with words after it, it is its agent’s', async () => {
+    await render(composer({ ownAbout: null }));
+    for (const [text, is] of [
+      ['/login', 'login'],
+      ['/cost ', 'usage'],
+      ['/rewind', 'rewind'],
+    ] as const) {
+      await type(text);
+      await press('Enter');
+      expect(opened).toHaveBeenLastCalledWith({ is });
+      expect(box().value).toBe('');
+      expect(document.activeElement).toBe(box());
+    }
+    expect(sent).not.toHaveBeenCalled();
+    expect(alerts()).toEqual([]);
+    await render(composer({ ownAbout: { ...ABOUT, commands: [{ name: 'model' }] } }));
+    await type('/model sonnet');
+    await press('Enter');
+    expect(sent).toHaveBeenCalledExactlyOnceWith({ text: '/model sonnet', pictures: [] });
+    expect(opened).toHaveBeenCalledTimes(3);
   });
 
   it('another session’s agent doesn’t judge them: asleep, its own command is sent, and only a menu every agent has is not', async () => {
@@ -790,182 +871,33 @@ describe('ChatComposer — `/` commands', () => {
     await type('/our-own thing');
     await press('Enter');
     expect(sent).toHaveBeenCalledExactlyOnceWith({ text: '/our-own thing', pictures: [] });
-    await type('/login');
+    await type('/login now');
     await press('Enter');
     expect(sent).toHaveBeenCalledTimes(1);
     expect(alerts()[0]).toContain('/login');
   });
 });
 
-// ---- The line over it ----
+describe('ChatComposer — Stop', () => {
+  const names = () => $$('.wd-chat-composer-foot button').map((b) => b.getAttribute('aria-label'));
 
-type Bar = ComponentProps<typeof ChatBar>;
-const STATE: ChatState = {
-  work: 'idle',
-  conversation: 'c',
-  live: null,
-  asks: [],
-  queued: 0,
-  sent: [],
-  model: 'claude-opus-5',
-  mode: 'default',
-};
-const set = vi.fn<Bar['onSet']>();
-beforeEach(() => {
-  set.mockReset().mockResolvedValue(OK);
-});
-const bar = (state: Partial<ChatState> | null, over: Partial<Bar> = {}) =>
-  createElement(ChatBar, {
-    state: state && { ...STATE, ...state },
-    runs: state && 'chat',
-    heard: true,
-    about: ABOUT,
-    settingUp: false,
-    closed: null,
-    onStop: stopped,
-    onStopped: () => {},
-    onSet: set,
-    ...over,
-  });
-const words = () => $('.wd-chat-bar-now')?.textContent;
-const pick = (label: string) => $<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
-const shownIn = (label: string) => pick(label).selectedOptions[0]?.textContent;
-const choose = (label: string, value: string) =>
-  act(async () => {
-    pick(label).value = value;
-    pick(label).dispatchEvent(new Event('change', { bubbles: true }));
-  });
-const ASK = { id: 'a', at: '2026-12-22T00:00:00Z' };
-
-describe('ChatBar', () => {
-  it('says what its agent does', async () => {
-    for (const [state, said] of [
-      [null, 'Asleep: starts with your next message'],
-      [{ work: 'starting' }, 'Starting…'],
-      [{ work: 'working' }, 'Working…'],
-      [{ work: 'working', asks: [ASK] }, 'Waits for you'],
-      [{ work: 'idle' }, 'Idle'],
-      [{ work: 'working', queued: 1 }, 'Working… · 1 message waits'],
-      [{ work: 'working', queued: 2 }, 'Working… · 2 messages wait'],
-    ] satisfies Array<[Partial<ChatState> | null, string]>) {
-      await render(bar(state));
-      expect(words()).toBe(said);
-      // In the cue's colour only what waits for you.
-      expect(!!$('.wd-chat-bar-waits')).toBe(said === 'Waits for you');
-    }
-    // It has yet to be moved here: it isn't asleep, and a message wouldn't start it.
-    await render(bar(null, { runs: 'terminal' }));
-    expect(words()).toBe('Runs in its terminal');
-    // Its setup script runs: a message doesn't start it either, its end does. Run again, it says nothing of an agent that runs.
-    await render(bar(null, { settingUp: true }));
-    expect(words()).toBe(SETTING_UP);
-    await render(bar({ work: 'idle' }, { settingUp: true }));
-    expect(words()).toBe('Idle');
+  it('is in Send’s place while a turn runs; once you write Send is there too, and it stays in reach', async () => {
+    await render(composer());
+    expect(names()).toContain('Send');
+    expect(names()).not.toContain('Stop');
+    await render(composer({ working: true }));
+    expect(names()).toContain('Stop');
+    expect(names()).not.toContain('Send');
+    await type('and then');
+    expect(names()).toContain('Send');
+    expect(names()).toContain('Stop');
+    await click(buttonNamed('Stop'));
+    expect(stopped).toHaveBeenCalledTimes(1);
   });
 
-  it('does not say that it sleeps before that is known: loaded again, it may well be at work', async () => {
-    await render(bar(null, { runs: 'chat', heard: false }));
-    expect(words()).toBe('');
-    await render(bar(null, { heard: false, settingUp: true }));
-    expect(words()).toBe(SETTING_UP);
-    // Shown before, and what it did then is known.
-    await render(bar({ work: 'working' }, { heard: false }));
-    expect(words()).toBe('Working…');
-  });
-
-  it('shows the model and the mode by their names, one that isn’t among them as itself', async () => {
-    await render(bar({ mode: 'acceptEdits' }));
-    expect(shownIn('Model')).toBe('Default (recommended)');
-    expect(shownIn('Permission mode')).toBe('Accept edits');
-    expect([...pick('Permission mode').options].map((o) => o.textContent)).toEqual(['Ask before edits', 'Accept edits', 'Plan']);
-    await render(bar({ model: 'claude-old-1', mode: 'brandNew' }));
-    expect(shownIn('Model')).toBe('claude-old-1');
-    expect(shownIn('Permission mode')).toBe('brandNew');
-  });
-
-  it('while no agent runs neither can be set, and it says when it can', async () => {
-    for (const state of [null, { work: 'starting' } as const]) {
-      await render(bar(state));
-      for (const label of ['Model', 'Permission mode']) {
-        expect(pick(label).disabled).toBe(true);
-        expect(pick(label).title).toBe(`${label}: can be set once its agent runs`);
-      }
-    }
-    await render(bar({}));
-    expect(pick('Model').disabled).toBe(false);
-  });
-
-  it('an archived one has nothing to say or to set', async () => {
-    await render(bar(null, { closed: 'This session is archived' }));
-    expect(container.textContent).toBe('');
-    // One that is being switched while it runs keeps its line, with everything off.
-    await render(bar({ work: 'working' }, { closed: 'Switching to Terminal…' }));
-    expect(pick('Model').disabled).toBe(true);
-    expect(buttonNamed('Stop').disabled).toBe(true);
-  });
-
-  it('what you pick is shown at once, and what its agent says after it counts', async () => {
-    const answer = deferred<Told>();
-    set.mockReturnValue(answer.promise);
-    await render(bar({}));
-    await choose('Model', 'sonnet');
-    expect(set).toHaveBeenCalledExactlyOnceWith({ model: 'sonnet' });
-    expect(shownIn('Model')).toBe('Sonnet');
-    await act(async () => answer.resolve(OK));
-    // Told that it went, not yet what it runs on: no way back for a moment.
-    expect(shownIn('Model')).toBe('Sonnet');
-    await render(bar({ model: 'claude-sonnet-5' }));
-    expect(shownIn('Model')).toBe('Sonnet');
-    // Set elsewhere since, to what it was before.
-    await render(bar({ model: 'claude-opus-5' }));
-    expect(shownIn('Model')).toBe('Default (recommended)');
-  });
-
-  it('refused, the one before is back, with the reason', async () => {
-    const answer = deferred<Told>();
-    set.mockReturnValue(answer.promise);
-    await render(bar({}));
-    await choose('Permission mode', 'plan');
-    expect(set).toHaveBeenCalledExactlyOnceWith({ mode: 'plan' });
-    expect(shownIn('Permission mode')).toBe('Plan');
-    await act(async () => answer.resolve({ ok: false, error: 'not with this model' }));
-    expect(shownIn('Permission mode')).toBe('Ask before edits');
-    expect(alerts()).toEqual(['not with this model']);
-    set.mockResolvedValue(OK);
-    await choose('Permission mode', 'acceptEdits');
-    expect(alerts()).toEqual([]);
-  });
-
-  it('two picked one after the other: what is shown is the last one that wasn’t refused, whichever answer comes first', async () => {
-    const NO: Told = { ok: false, error: 'no' };
-    for (const [label, first, second, before, afterFirst] of [
-      ['Permission mode', 'plan', 'acceptEdits', 'Ask before edits', 'Plan'],
-      ['Model', 'sonnet', 'claude-old-1', 'Default (recommended)', 'Sonnet'],
-    ] as const) {
-      const about = { ...ABOUT, models: [...ABOUT.models, { value: 'claude-old-1', name: 'Old' }] };
-      for (const [told, order, shown] of [
-        [[NO, NO], [0, 1], before],
-        [[NO, NO], [1, 0], before],
-        [[OK, NO], [0, 1], afterFirst],
-        [[OK, NO], [1, 0], afterFirst],
-      ] as const) {
-        const answers = [deferred<Told>(), deferred<Told>()];
-        set.mockReset().mockReturnValueOnce(answers[0].promise).mockReturnValueOnce(answers[1].promise);
-        await render(null);
-        await render(bar({}, { about }));
-        await choose(label, first);
-        await choose(label, second);
-        for (const n of order) await act(async () => answers[n].resolve(told[n]));
-        expect([label, told, order, shownIn(label)]).toEqual([label, told, order, shown]);
-      }
-    }
-  });
-
-  it('Stop is there while a turn runs, says that it stops, and can be pressed again when that didn’t help', async () => {
+  it('says that it stops, and can be pressed again when that didn’t help', async () => {
     vi.useFakeTimers();
-    await render(bar({}));
-    expect($$('button')).toHaveLength(0);
-    await render(bar({ work: 'working' }));
+    await render(composer({ working: true }));
     expect(buttonNamed('Stop').title).toContain('Esc');
     await click(buttonNamed('Stop'));
     expect(stopped).toHaveBeenCalledTimes(1);
@@ -976,23 +908,23 @@ describe('ChatBar', () => {
     await click(buttonNamed('Stop'));
     expect(buttonNamed('Stop').disabled).toBe(false);
     expect(alerts()).toEqual(['it is being restarted']);
-    await render(bar({ work: 'idle' }));
-    expect($$('button')).toHaveLength(0);
+    await render(composer({ working: true, closed: 'Switching to Terminal…' }));
+    expect(buttonNamed('Stop').disabled).toBe(true);
   });
 
   it('a turn that a waiting message starts right after it can be stopped at once', async () => {
-    await render(bar({ work: 'working', queued: 2 }));
+    await render(composer({ working: true, queued: 2 }));
     await click(buttonNamed('Stop'));
     // Another one waits: the turn it stops still runs.
-    await render(bar({ work: 'working', queued: 3 }));
+    await render(composer({ working: true, queued: 3 }));
     expect(buttonNamed('Stopping…').disabled).toBe(true);
-    await render(bar({ work: 'working', queued: 2 }));
+    await render(composer({ working: true, queued: 2 }));
     expect(buttonNamed('Stop').disabled).toBe(false);
   });
 
   it('once Stop was heard the keyboard is in the message box, unless you went elsewhere or it was refused', async () => {
     let answer = deferred<{ status: number; body: unknown }>();
-    const live = { state: { ...STATE, work: 'working' }, about: ABOUT };
+    const live = { state: stateWith({ work: 'working' }), about: ABOUT };
     const page = { conversation: null, messages: [], before: null, after: null, reset: false, more: false, runs: 'chat', live };
     vi.stubGlobal('fetch', async (url: string) => {
       const { status, body } = url.endsWith('/chat/stop')

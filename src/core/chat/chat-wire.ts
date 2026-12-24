@@ -1,11 +1,12 @@
 import type { RunsIn } from '../api-types.js';
-import type { ChatAbout, ChatState } from './chat-live.js';
+import type { ChatAbout, ChatQuery, ChatQueryAnswer, ChatState } from './chat-live.js';
 import type { ChatPage } from './chat-view.js';
 
 /**
  * What dirigent web and the page say to each other about a session in Chat (server/routes/chat-routes.ts; the demo's:
- * server/demo/demo-chat.ts). Types only. Two more bodies are what the PTY host takes, as they are: `ChatAnswer` for
- * `POST …/chat/answer` and `ChatSetting` for `POST …/chat/settings` (chat-live.ts). A refusal is `{ error }`.
+ * server/demo/demo-chat.ts). Types only. Four more bodies are what the PTY host takes, as they are: `ChatAnswer` for
+ * `POST …/chat/answer`, `ChatSetting` for `POST …/chat/settings`, `ChatQuery` for `POST …/chat/ask` and `ChatAct` for
+ * `POST …/chat/do` (chat-live.ts), the last answered with `{ ok: true }`. A refusal is `{ error }`.
  */
 
 /**
@@ -42,6 +43,47 @@ export interface ChatMessageRequest {
 
 export interface ChatSentWire {
   how: 'sent' | 'started';
+}
+
+/** POST /api/sessions/:id/chat/ask, a `ChatQuery`: what its running agent says. Starts nothing: 409 while none runs. */
+export interface ChatAskedWire<Q extends ChatQuery = ChatQuery> {
+  answer: ChatQueryAnswer<Q>;
+}
+
+/**
+ * GET /api/sessions/:id/chat/agent?tool=<the id of the call that started it> (or `?agent=` a workflow's agent, by its id),
+ * with `&before=` / `&after=` as the conversation's own: a subagent's conversation, also while it works. One that has
+ * written nothing yet, or isn't there, is an empty page whose `after` is '': ask for the newest page again.
+ */
+export type ChatAgentPageWire = ChatPage;
+
+/** GET /api/sessions/:id/chat/conversations: the ones of this session's own folder its agent could go on with, newest first. */
+export interface ChatConversationsWire {
+  conversations: ChatConversation[];
+}
+export interface ChatConversation {
+  id: string;
+  /** Its title, else the start of its first message. */
+  title: string;
+  /** When it was last written (ISO). */
+  at: string;
+  bytes: number;
+  /** The one the session is in. */
+  current?: true;
+}
+
+/**
+ * POST /api/sessions/:id/chat/conversation: go on in another of them. Its agent is stopped and started there; one that isn't
+ * running starts there next (`recorded`). Refused as `RunsInRefusedWire` says, `working` too.
+ */
+export interface ChatConversationRequest {
+  id: string;
+  /** Also while it works or waits on you: that turn is cut. */
+  force?: boolean;
+}
+export interface ChatConversationWire {
+  id: string;
+  how: RunsInWire['how'];
 }
 
 /** POST /api/sessions/:id/runs-in: switch the session between Terminal and Chat, on the same conversation. */

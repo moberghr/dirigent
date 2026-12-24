@@ -56,6 +56,20 @@ export function demoCodeFile(repos: DemoRepoFiles[], group: boolean, repo: strin
   return text === undefined ? null : { repo, path, size: text.length, text };
 }
 
+/** The one file that a conversation names, `deliver.ts:12` or its whole path; null when no file of the session is that one. */
+export function demoNamedFile(repos: DemoRepoFiles[], group: boolean, named: string): { repo: string; path: string; line?: number } | null {
+  const [, name, line] = /^(.+?)(?::(\d+))?(?::\d+)?$/.exec(named) ?? [];
+  if (!name) return null;
+  const whole = name.startsWith('~/');
+  const hits = demoCodeFiles(repos, group).repos.flatMap((r) =>
+    r.files.flatMap((path) => {
+      const at = `/${group ? `${r.name}/` : ''}${path}`;
+      return (whole ? name.endsWith(at) : at.endsWith(`/${name}`)) ? [{ repo: r.name, path }] : [];
+    }),
+  );
+  return hits.length === 1 ? { ...hits[0], ...(line && { line: Number(line) }) } : null;
+}
+
 /** The Code tab's search over the demo's files: by name (their declarations) and inside them. */
 export function demoCodeSearch(repos: DemoRepoFiles[], group: boolean, query: string): CodeSearchWire {
   const q = query.trim();

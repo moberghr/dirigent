@@ -57,6 +57,14 @@ describe('the newest page', () => {
     expect(messages[3]).not.toHaveProperty('id');
   });
 
+  it('a message says when it was written, where its line does', async () => {
+    const at = '2026-12-24T09:15:00.000Z';
+    fs.writeFileSync(file, [{ say: 'one', at }, { say: 'two' }].map((l) => JSON.stringify(l) + '\n').join(''));
+    const { messages } = await ask({ time: (l) => (l as { at?: string }).at });
+    expect(messages[0].time).toBe(at);
+    expect(messages[1]).not.toHaveProperty('time');
+  });
+
   it('a short conversation is one page, with nothing above it', async () => {
     write('one', 'two');
     expect(await ask()).toEqual({

@@ -43,7 +43,8 @@ src/
                             bodies and the export (plan-requests), modes and the edit gate's decision (plan-mode, plan-gate),
                             the critic, plan against result (plan-result), Markdown; plan-types.ts is what the SPA imports
     chat/                   a session in Chat (chat.md): a page of its conversation (chat-page, chat-view), its live state
-                            (chat-live), a message (chat-send, chat-order), the switch (run-in), new sessions; chat-view, chat-live and
+                            (chat-live), a message (chat-send, chat-order), what a page may ask and have done (chat-requests), the
+                            switch and going on in another conversation (run-in), new sessions; chat-view, chat-live and
                             chat-wire are what the SPA imports. The process itself: pty/chat-process.ts
     connections/            what Dirigent is connected to, as one list (connections.md)
     jira/                   acli issues, the Jira watch, worklogs, the board

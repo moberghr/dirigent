@@ -1,4 +1,8 @@
 export { Menu, type MenuEntry, type MenuItem, type MenuProps, type MenuSwatch, type MenuSwatches } from './Menu.js';
+export { Icon, type IconName } from './Icon.js';
+export { FoldCard } from './FoldCard.js';
+export { PillMenu, type PillOption } from './PillMenu.js';
+export { Ring, type RingTone } from './Ring.js';
 import type {
   ButtonHTMLAttributes,
   HTMLAttributes,
@@ -8,6 +12,7 @@ import type {
   SelectHTMLAttributes,
   TextareaHTMLAttributes,
 } from 'react';
+import { Icon, type IconName } from './Icon.js';
 
 /**
  * The shared pieces of the web UI: one implementation of each control (styles: ui.css, on the scale in
@@ -46,6 +51,7 @@ export function buttonClass(
     opts.danger && variant === 'row' ? 'wd-row-action-danger' : '',
     opts.size === 'sm' && framed ? 'wd-btn-sm' : '',
     opts.icon ? 'wd-btn-icon' : '',
+    opts.icon && opts.size === 'sm' ? 'wd-btn-icon-sm' : '',
     opts.tone && variant === 'link' ? `wd-link-button-${opts.tone}` : '',
     opts.className ?? '',
   ]
@@ -70,6 +76,33 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 /** A button. `type` is "button" unless said: none of ours submits a form by accident. */
 export function Button({ variant = 'secondary', danger, size, icon, tone, className, type = 'button', ...rest }: ButtonProps) {
   return <button type={type} className={buttonClass(variant, { danger, size, icon, tone, className })} {...rest} />;
+}
+
+/**
+ * A button that is an icon (Attach, Stop, a panel's Close): square, its words its accessible name and its tooltip. `on`: what
+ * it opens is open. For a glyph that is a character (a dialog's ×), a Button with `icon`.
+ */
+export function IconButton({
+  icon,
+  label,
+  title,
+  variant = 'quiet',
+  on,
+  className,
+  ...rest
+}: Omit<ButtonProps, 'icon' | 'children' | 'aria-label'> & { icon: IconName; label: string; on?: boolean }) {
+  return (
+    <Button
+      variant={variant}
+      icon
+      aria-label={label}
+      title={title ?? label}
+      className={[on ? 'wd-topnav-btn-on' : '', className ?? ''].filter(Boolean).join(' ') || undefined}
+      {...rest}
+    >
+      <Icon name={icon} />
+    </Button>
+  );
 }
 
 export interface SegmentedOption<T extends string> {

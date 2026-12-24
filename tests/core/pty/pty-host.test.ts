@@ -3,7 +3,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { WebSocket } from 'ws';
-import type { ChatFrame, ChatOutcome, ChatSettingOutcome, ChatState, LiveChat } from '../../../src/core/chat/chat-live.js';
+import {
+  NOTHING_SAID,
+  type ChatFrame,
+  type ChatOutcome,
+  type ChatQuery,
+  type ChatQueryOutcome,
+  type ChatSettingOutcome,
+  type ChatState,
+  type LiveChat,
+} from '../../../src/core/chat/chat-live.js';
 import { FOLLOWER_BEHIND_MAX, startPtyHost, type PtyHostHandle } from '../../../src/core/pty/pty-host.js';
 import { PtyRegistry, type PtyLike } from '../../../src/core/pty/pty-registry.js';
 import type { TypeOutcome } from '../../../src/core/pty/prompt-gate.js';
@@ -111,13 +120,24 @@ class ChatPty implements PtyLike {
   readonly pty = { pid: 3 };
   exited = false;
   onExit?: (code: number) => void;
-  state: ChatState = { work: 'idle', conversation: null, live: null, asks: [], queued: 0, sent: [], model: null, mode: null };
+  state: ChatState = {
+    work: 'idle',
+    conversation: null,
+    live: null,
+    asks: [],
+    queued: 0,
+    sent: [],
+    model: null,
+    mode: null,
+    ...NOTHING_SAID,
+  };
   readonly followers = new Set<(frame: ChatFrame) => void>();
   /** What it was told, in order. */
   readonly told: unknown[] = [];
   /** What it answers to anything it is told. */
   outcome: ChatOutcome = { ok: true };
   settingOutcome: ChatSettingOutcome = { ok: true };
+  asked: ChatQueryOutcome = { ok: false, why: 'gone' };
   readonly chat: LiveChat = {
     follow: (listener) => {
       this.followers.add(listener);
@@ -129,6 +149,8 @@ class ChatPty implements PtyLike {
     asks: () => this.state.asks,
     interrupt: () => (this.told.push('interrupt'), false),
     set: async (s) => (this.told.push({ set: s }), this.settingOutcome),
+    ask: async <Q extends ChatQuery>(q: Q) => (this.told.push({ ask: q }), this.asked as ChatQueryOutcome<Q>),
+    act: async (a) => (this.told.push({ act: a }), this.settingOutcome),
   };
   typeIn(text: string): Promise<TypeOutcome> {
     this.chat.send({ text });
@@ -206,7 +228,7 @@ describe('PTY host', () => {
   });
 
   it('says what it supports on /health (the accounts agentEnv, halt / resume): clients ask before relying on them', async () => {
-    expect(await client.features()).toEqual(['agentEnv', 'halt', 'tickets', 'type', 'answer', 'loginIds', 'chat']);
+    expect(await client.features()).toEqual(['agentEnv', 'halt', 'tickets', 'type', 'answer', 'loginIds', 'chat', 'chat-ask']);
   });
 
   it('says on /health which release it runs (it outlives updates: the dashboard says when it is older)', async () => {
@@ -1013,12 +1035,53 @@ describe('a session in Chat', () => {
     expect(await client.setChat('c', { model: 'x' })).toEqual({ ok: false, error: 'There is no such model' });
   });
 
+  it('takes a question and something to do, an effort, a no with words and a form, and passes on what it says', async () => {
+    const c = await start();
+    c.asked = { ok: true, answer: { files: ['src/a.ts'] } };
+    expect(await client.askChat('c', { ask: 'files', query: 'a' })).toEqual({ ok: true, answer: { files: ['src/a.ts'] } });
+    expect(await client.actInChat('c', { do: 'stop-task', taskId: 'b1' })).toEqual({ ok: true });
+    expect(await client.setChat('c', { effort: 'high' })).toEqual({ ok: true });
+    expect(await client.answerChat('c', { askId: 'x', answer: 'deny', words: 'not there' })).toEqual({ ok: true });
+    expect(await client.answerChat('c', { askId: 'x', form: { city: 'Rijeka' } })).toEqual({ ok: true });
+    expect(await client.answerChat('c', { askId: 'x', decline: true })).toEqual({ ok: true });
+    expect(c.told).toEqual([
+      { ask: { ask: 'files', query: 'a' } },
+      { act: { do: 'stop-task', taskId: 'b1' } },
+      { set: { effort: 'high' } },
+      { answer: { askId: 'x', answer: 'deny', words: 'not there' } },
+      { answer: { askId: 'x', form: { city: 'Rijeka' } } },
+      { answer: { askId: 'x', decline: true } },
+    ]);
+    c.asked = c.settingOutcome = { ok: false, error: 'No task found' };
+    expect(await client.askChat('c', { ask: 'output', taskId: 'b1' })).toEqual({ ok: false, error: 'No task found' });
+    expect(await client.actInChat('c', { do: 'mcp-reconnect', server: 'x' })).toEqual({ ok: false, error: 'No task found' });
+  });
+
   it('a body of a wrong shape is a 400, and nothing reaches its agent', async () => {
     const c = await start();
     const wrong: Array<[string, unknown[]]> = [
       ['message', [{}, { text: 1 }, { text: ' ' }, { text: 'x', id: 1 }, { text: 'x', images: 'a.png' }, { text: 'x', images: [1] }, null]],
-      ['chat-answer', [{}, { askId: 'x' }, { askId: 'x', answer: 'maybe' }, { askId: 'x', answers: [{}] }, null]],
-      ['chat-settings', [{}, { model: '' }, { mode: 1 }, { model: 'opus', mode: 'plan' }, null]],
+      [
+        'chat-answer',
+        [{}, { askId: 'x' }, { askId: 'x', answer: 'maybe' }, { askId: 'x', answers: [{}] }, { askId: 'x', form: [1] }, null],
+      ],
+      ['chat-settings', [{}, { model: '' }, { mode: 1 }, { model: 'opus', mode: 'plan' }, { effort: 7 }, null]],
+      // Two closed lists: a request of the agent's own that isn't on them never reaches it.
+      [
+        'chat-ask',
+        [
+          {},
+          { ask: 'get_settings' },
+          { ask: 'output', taskId: '../x' },
+          { ask: 'rewind', messageId: 'x' },
+          { subtype: 'mcp_status' },
+          null,
+        ],
+      ],
+      [
+        'chat-do',
+        [{}, { do: 'set_permission_mode', mode: 'bypassPermissions' }, { do: 'stop-task' }, { do: 'mcp-toggle', server: 'x' }, null],
+      ],
     ];
     for (const [what, bodies] of wrong) for (const body of bodies) expect((await post(`/ptys/c/${what}`, body)).status).toBe(400);
     expect(c.told).toEqual([]);
@@ -1026,6 +1089,8 @@ describe('a session in Chat', () => {
     expect((await post('/ptys/c/message', { text: '', images: ['a.png'] })).body).toEqual({ ok: true });
     // Nor is anything taken without the token.
     expect((await post('/ptys/c/message', { text: 'x' }, {})).status).toBe(403);
+    expect((await post('/ptys/c/chat-ask', { ask: 'context' }, {})).status).toBe(403);
+    expect((await post('/ptys/c/chat-do', { do: 'stop-task', taskId: 'b1' }, {})).status).toBe(403);
     expect(c.told).toHaveLength(1);
   });
 
@@ -1035,6 +1100,8 @@ describe('a session in Chat', () => {
       () => client.message('t', { text: 'rm -rf' }),
       () => client.answerChat('t', { askId: 'x', answer: 'allow' }),
       () => client.setChat('t', { mode: 'plan' }),
+      () => client.askChat('t', { ask: 'context' }),
+      () => client.actInChat('t', { do: 'stop-task', taskId: 'b1' }),
       () => client.interrupt('t'),
     ];
     for (const ask of asks) expect(await ask()).toEqual({ ok: false, why: 'terminal' });
@@ -1052,6 +1119,8 @@ describe('a session in Chat', () => {
       () => client.message('c', { text: 'x' }),
       () => client.answerChat('c', { askId: 'x', answer: 'allow' }),
       () => client.setChat('c', { mode: 'plan' }),
+      () => client.askChat('c', { ask: 'context' }),
+      () => client.actInChat('c', { do: 'stop-task', taskId: 'b1' }),
     ];
     const busy = async () => {
       for (const ask of asks) expect(await ask()).toEqual({ ok: false, why: 'busy' });

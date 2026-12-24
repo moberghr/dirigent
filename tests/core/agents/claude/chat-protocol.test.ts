@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { claudeAgent } from '../../../../src/core/agents/claude/adapter.js';
-import { CHAT_MIN_VERSION, claudeChatProtocol as protocol } from '../../../../src/core/agents/claude/chat-protocol.js';
+import { CHAT_MIN_VERSION, claudeChatProtocol as protocol, DENIED_WITH_WORDS } from '../../../../src/core/agents/claude/chat-protocol.js';
 import { claudeStatusEvent } from '../../../../src/core/agents/claude/hooks.js';
 import type { HeldAsk } from '../../../../src/core/agents/types.js';
 import type { ChatAnswer, ChatAsk } from '../../../../src/core/chat/chat-live.js';
@@ -105,7 +105,9 @@ describe('what is written to it', () => {
   });
 
   it('the first line, and an interrupt', () => {
-    expect(protocol.hello('r1')).toEqual({ type: 'control_request', request_id: 'r1', request: { subtype: 'initialize' } });
+    // Without the second word an interrupt would end what runs in the background too.
+    const hello = { subtype: 'initialize', perTaskStopAffordance: true };
+    expect(protocol.hello('r1')).toEqual({ type: 'control_request', request_id: 'r1', request: hello });
     expect(protocol.interrupt('r2')).toEqual({ type: 'control_request', request_id: 'r2', request: { subtype: 'interrupt' } });
   });
 
@@ -245,6 +247,62 @@ describe('the answer to a question menu', () => {
   });
 });
 
+describe('a no with your words', () => {
+  const said = (words?: string) =>
+    answered(protocol.answer(askIn(write()), { askId: 'ask-1', answer: 'deny', ...(words === undefined ? {} : { words }) }), 'ask-1');
+
+  it('is told to it as from its own terminal, and its turn goes on', () => {
+    expect(said('Put it in docs/ instead.')).toEqual({ behavior: 'deny', message: `${DENIED_WITH_WORDS}Put it in docs/ instead.` });
+  });
+
+  it('without words the turn ends', () => {
+    const plain = { behavior: 'deny', message: 'The user said no.', interrupt: true };
+    expect([said(), said(''), said(' \n')]).toEqual([plain, plain, plain]);
+  });
+});
+
+describe('what it is set to', () => {
+  const what = (line: unknown) => (line as { request: unknown } | null)?.request ?? null;
+
+  it('its effort, only one of the known: it says yes to any other word and does nothing', () => {
+    expect(protocol.set('r1', { effort: 'xhigh' })).toEqual({
+      type: 'control_request',
+      request_id: 'r1',
+      request: { subtype: 'apply_flag_settings', settings: { effortLevel: 'xhigh' } },
+    });
+    for (const effort of ['', 'ultra', 'HIGH', '__proto__']) expect(protocol.set('r1', { effort }), effort).toBeNull();
+  });
+
+  it('its effort and model are read from its settings, and nothing else of them', () => {
+    expect(what(protocol.holds.ask('r1'))).toEqual({ subtype: 'get_settings' });
+    const settings = { effective: { env: { TOKEN: 'hush' } }, sources: [{ source: 'userSettings', settings: { apiKeyHelper: 'hush' } }] };
+    const { read: holds } = protocol.holds;
+    expect(holds({ ...settings, applied: { model: 'claude-big-1', effort: 'high', ultracode: false } })).toEqual({
+      effort: 'high',
+      model: 'claude-big-1',
+    });
+    expect(holds({ ...settings, applied: { model: 'claude-small-1', effort: null } })).toEqual({ effort: null, model: 'claude-small-1' });
+    expect(holds({ applied: { effort: 'more than ever' } })).toEqual({ effort: null });
+    for (const odd of [undefined, null, 'x', settings, { applied: [] }]) expect(holds(odd)).toBeNull();
+  });
+
+  it('a model says how hard it can be told to think: those we know, least first', () => {
+    const models = [
+      { value: 'big', supportsEffort: true, supportedEffortLevels: ['max', 'low', 'medium', 'galactic', 'high', 'xhigh'] },
+      { value: 'old', supportsEffort: true, supportedEffortLevels: ['low', 'high'] },
+      { value: 'small' },
+      { value: 'odd', supportsEffort: false, supportedEffortLevels: ['low'] },
+    ];
+    const [e] = read(started({ models }));
+    expect(e.type === 'ready' && e.about.models.map((m) => m.efforts)).toEqual([
+      ['low', 'medium', 'high', 'xhigh', 'max'],
+      ['low', 'high'],
+      undefined,
+      undefined,
+    ]);
+  });
+});
+
 describe('what it says at its start', () => {
   it('its models, commands and mode', () => {
     expect(read(started())).toEqual([
@@ -312,26 +370,33 @@ describe('its answers to our requests', () => {
 
   it('what was set, by our id', () => {
     expect(reply({ subtype: 'success', request_id: 'r4', response: { model: 'claude-small-1' } })).toEqual([
-      { type: 'reply', id: 'r4', model: 'claude-small-1' },
+      { type: 'reply', id: 'r4', model: 'claude-small-1', said: { model: 'claude-small-1' } },
     ]);
     expect(reply({ subtype: 'success', request_id: 'r5', response: { mode: 'plan' } })).toEqual([
-      { type: 'reply', id: 'r5', mode: 'plan' },
+      { type: 'reply', id: 'r5', mode: 'plan', said: { mode: 'plan' } },
     ]);
-    expect(reply({ subtype: 'success', request_id: 'r6', response: { still_queued: [] } })).toEqual([{ type: 'reply', id: 'r6' }]);
-    expect(reply({ subtype: 'success', request_id: 'r7' })).toEqual([{ type: 'reply', id: 'r7' }]);
+    expect(reply({ subtype: 'success', request_id: 'r7' })).toEqual([{ type: 'reply', id: 'r7', said: {} }]);
+  });
+
+  it('what it says to a question is only for whoever asked it, who reads it with `told`', () => {
+    const said = { mcpServers: [{ name: 'tiny', status: 'connected' }] };
+    expect(reply({ subtype: 'success', request_id: 'r6', response: said })).toEqual([{ type: 'reply', id: 'r6', said }]);
   });
 
   it('a refusal, in its words', () => {
     expect(
       reply({ subtype: 'error', request_id: 'r8', error: "Model 'claude-x' not found", error_code: 'not_found', model: 'claude-small-1' }),
     ).toEqual([{ type: 'reply', id: 'r8', error: "Model 'claude-x' not found" }]);
+    // An MCP server's address may be in it, with a token.
+    const failed = { subtype: 'error', request_id: 'r9', error: 'GET https://ana:hush@mcp.example.com/sse?key=hush failed: 401' };
+    expect(reply(failed)).toEqual([{ type: 'reply', id: 'r9', error: 'GET https://mcp.example.com/sse failed: 401' }]);
     // Without words it is still a refusal, not a success.
     expect(reply({ subtype: 'error', request_id: 'r8' })).toEqual([{ type: 'reply', id: 'r8', error: expect.stringMatching(/refused/) }]);
   });
 
   it('our own answer to an ask, said back: a reply to an id nobody waits for', () => {
     const echo = protocol.answer(askIn(menu()), { askId: 'ask-2', answers: [{ picks: [1] }, { picks: [2] }] });
-    expect(read(echo)).toEqual([{ type: 'reply', id: 'ask-2' }]);
+    expect(read(echo)).toMatchObject([{ type: 'reply', id: 'ask-2' }]);
   });
 });
 
@@ -368,6 +433,8 @@ describe('a turn', () => {
   it('ends, however it did', () => {
     expect(read({ type: 'result', subtype: 'success', is_error: false, queued_turn_count: 0 })).toEqual([{ type: 'turn-end' }]);
     expect(read({ type: 'result', subtype: 'error_during_execution', is_error: true })).toEqual([{ type: 'turn-end' }]);
+    expect(read({ type: 'result', subtype: 'success', duration_ms: 4182 })).toEqual([{ type: 'turn-end', ms: 4182 }]);
+    expect(read({ type: 'result', duration_ms: 'long' })).toEqual([{ type: 'turn-end' }]);
   });
 
   it('what became of a message, by the id we gave it: taken once it is started, done once it is completed; any other end of it is lost', () => {
@@ -390,12 +457,61 @@ describe('a turn', () => {
     expect(read(init({ session_id: B }))[0]).toMatchObject({ type: 'turn', conversation: B });
   });
 
-  it('a change of mode; a status without one says nothing', () => {
-    expect(read({ type: 'system', subtype: 'status', status: null, permissionMode: 'plan', session_id: A })).toEqual([
-      { type: 'mode', mode: 'plan' },
+  const system = (subtype: string, more: Record<string, unknown> = {}) => read({ type: 'system', subtype, session_id: A, ...more });
+
+  it('a change of mode', () => {
+    expect(system('status', { permissionMode: 'plan' })).toEqual([{ type: 'mode', mode: 'plan' }]);
+    expect(system('status', { status: null, permissionMode: 'plan' })).toContainEqual({ type: 'mode', mode: 'plan' });
+    expect(system('thinking_tokens', { estimated_tokens: 50, permissionMode: 'plan' })).toEqual([{ type: 'thinking', tokens: 50 }]);
+  });
+
+  it('that it compacts its context, until its next status; and that it did', () => {
+    expect(system('status', { status: 'compacting' })).toEqual([{ type: 'doing', doing: { is: 'compacting' } }]);
+    expect(system('status', { status: 'requesting' })).toEqual([{ type: 'doing', doing: null }]);
+    expect(system('status', { status: null, compact_result: 'success' })).toEqual([{ type: 'doing', doing: null }]);
+    expect(system('compact_boundary', { compact_metadata: { trigger: 'auto', pre_tokens: 180000 } })).toEqual([{ type: 'compacted' }]);
+  });
+
+  it('how much it has thought so far; a subagent’s thinking is not its own', () => {
+    expect(system('thinking_tokens', { estimated_tokens: 250, estimated_tokens_delta: 50 })).toEqual([{ type: 'thinking', tokens: 250 }]);
+    for (const more of [{}, { estimated_tokens: '50' }, { estimated_tokens: -1 }, { estimated_tokens: 50, parent_tool_use_id: 'toolu_9' }])
+      expect(system('thinking_tokens', more), JSON.stringify(more)).toEqual([]);
+  });
+
+  it('that its API refused it for now: which try, of how many, in how long, and why in plain words', () => {
+    const retry = (more: Record<string, unknown> = {}) =>
+      system('api_retry', { attempt: 2, max_retries: 10, retry_delay_ms: 1200, error_status: 529, error: 'overloaded', ...more });
+    const doing = { is: 'retrying', attempt: 2, of: 10, inMs: 1200 };
+    expect(retry()).toEqual([{ type: 'doing', doing: { ...doing, why: "Claude's API is busy" } }]);
+    const why = (more: Record<string, unknown>) =>
+      retry(more).map((e) => (e.type === 'doing' && e.doing?.is === 'retrying' ? e.doing.why : ''));
+    expect(why({ error: 'something_new', error_status: 418 })).toEqual(["Claude's API answered with error 418"]);
+    expect(why({ error: 'unknown', error_status: null })).toEqual(["Claude's API can't be reached"]);
+    expect(retry({ attempt: undefined })).toEqual([]);
+  });
+
+  it('what is used of the plan: its two windows, whatever else the line says', () => {
+    const limits = (windows: unknown) =>
+      read({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: windows, account: 'ana@example.com' } });
+    const resetsAt = Date.UTC(2026, 11, 24, 15) / 1000;
+    expect(
+      limits({
+        five_hour: { status: 'allowed', resetsAt, utilization: 0.42 },
+        seven_day: { status: 'rejected', resetsAt: null, utilization: 1.2 },
+        seven_day_opus: { status: 'allowed', resetsAt, utilization: 0.9 },
+      }),
+    ).toEqual([
+      {
+        type: 'limits',
+        limits: [
+          { window: 'five_hour', used: 0.42, resetsAt: '2026-12-24T15:00:00.000Z' },
+          { window: 'seven_day', used: 1, resetsAt: null, reached: true },
+        ],
+      },
     ]);
-    expect(read({ type: 'system', subtype: 'status', status: 'requesting', session_id: A })).toEqual([]);
-    expect(read({ type: 'system', subtype: 'thinking_tokens', estimated_tokens: 50, permissionMode: 'plan' })).toEqual([]);
+    for (const odd of [undefined, null, [], {}, { five_hour: null }, { five_hour: { utilization: 'much' } }])
+      expect(limits(odd)).toEqual([]);
+    expect(read({ type: 'rate_limit_event' })).toEqual([]);
   });
 });
 
@@ -640,7 +756,7 @@ describe('what it does not know', () => {
     for (const line of [
       { type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } },
       { type: 'command_lifecycle', state: 'queued' },
-      { type: 'system', subtype: 'background_tasks_changed', tasks: [] },
+      { type: 'system', subtype: 'hook_started', hook_name: 'Stop' },
       { type: 'keep_alive' },
       { type: 'brand_new', message: { content: [] } },
       { type: 'constructor' },

@@ -39,6 +39,7 @@ import type {
   UpdateWire,
   ReleaseNote,
   SessionHistoryWire,
+  SessionShownWire,
   PrStartWire,
   UsageWire,
   AccountsWire,
@@ -53,7 +54,7 @@ import { DEMO_NO_LOGIN, demoConnections } from './demo-connections.js';
 import { demoUsage } from './demo-usage.js';
 import { dayKey } from '../../core/conversations/work-time-view.js';
 import { parsePoint } from '../../core/diff/diff-points.js';
-import { demoCodeFile, demoCodeFiles, demoCodeSearch } from './demo-code.js';
+import { demoCodeFile, demoCodeFiles, demoCodeSearch, demoNamedFile } from './demo-code.js';
 import { imageExtension, MAX_PASTED_IMAGE_BYTES } from '../../core/sessions/image-kind.js';
 import { DEFAULT_PROMPTS } from '../../core/sessions/saved-prompts.js';
 import { buildStamp } from '../../core/platform/build-stamp.js';
@@ -283,11 +284,18 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
   // The pane beside a session's terminal: its made-up Diff, Code and Review open there (in memory, as dirigent web's);
   // a file is never shown (its files are made up).
   // Its own small map: core/sessions/shown-file.ts reads files, which the demo never loads (demo-separation.test.ts).
-  const paneViews = new Map<string, { tab: 'diff' | 'code' | 'review'; at: string }>();
+  type Pane = NonNullable<SessionShownWire['pane']>;
+  const paneViews = new Map<string, Pane>();
+  const paneChanged = (sessionId: string) => broadcast({ event: 'session-show-changed', data: { sessionId } });
   const panes = {
     pane: (id: string) => paneViews.get(id) ?? null,
-    open: (id: string, tab: 'diff' | 'code' | 'review') => void paneViews.set(id, { tab, at: new Date(scenario.clockMs()).toISOString() }),
-    close: (id: string) => void paneViews.delete(id),
+    open: (id: string, tab: Pane['tab'], place?: Pane['place']) => {
+      paneViews.set(id, { tab, at: new Date(scenario.clockMs()).toISOString(), ...(place && { place }) });
+      paneChanged(id);
+    },
+    close: (id: string) => {
+      if (paneViews.delete(id)) paneChanged(id);
+    },
   };
   const known = (id: string) => scenario.list().some((x) => x.id === id);
   app.get('/api/sessions/:id/show', (c) =>
@@ -296,10 +304,17 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
   app.post('/api/sessions/:id/show', async (c) => {
     const id = c.req.param('id');
     if (!known(id)) return notFound(c);
-    const body = (await c.req.json().catch(() => ({}))) as { view?: unknown; close?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { view?: unknown; close?: unknown; file?: unknown; line?: unknown };
     if (body.close === true) {
       panes.close(id);
       return c.json({ shown: null, pane: null });
+    }
+    if (body.view === 'code' && typeof body.file === 'string') {
+      const r = demoRepos(id);
+      const place = r && demoNamedFile(r.repos, r.group, body.file);
+      if (!place) return c.json({ error: 'That file isn’t one the Code tab lists for this session.' }, 404);
+      panes.open(id, 'code', { ...place, ...(typeof body.line === 'number' && { line: body.line }) });
+      return c.json({ shown: null, pane: panes.pane(id) });
     }
     if (body.view === 'diff' || body.view === 'code' || body.view === 'review') {
       panes.open(id, body.view);
@@ -1162,12 +1177,24 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     c.json({ error: 'Demo mode: opening local apps is simulated — there is no real worktree.' }, 501);
   app.post('/api/sessions/:id/open-editor', (c) => noLocalApps(c));
   app.post('/api/sessions/:id/open-terminal', (c) => noLocalApps(c));
-  // No real files behind the demo's terminals: no path in them exists, and none is opened.
+  // No real files behind the demo's terminals: no path in them exists, and none is opened. A Chat's are the Code tab's.
   app.post('/api/sessions/:id/terminal-paths/resolve', async (c) => {
+    const s = scenario.sessions.get(c.req.param('id'));
+    const r = s?.runsIn === 'chat' ? demoRepos(s.id) : null;
     const body: unknown = await c.req.json().catch(() => ({}));
     const asked = body && typeof body === 'object' && 'paths' in body && Array.isArray(body.paths) ? body.paths : [];
     const paths = asked.filter((p): p is string => typeof p === 'string').slice(0, 50);
-    return c.json({ results: paths.map((raw) => ({ raw, path: null, kind: 'missing', opens: null })) } satisfies TerminalPathsWire);
+    return c.json({
+      results: paths.map((raw) => {
+        const is = r && demoNamedFile(r.repos, r.group, raw);
+        if (!is) return { raw, path: null, kind: 'missing', opens: null };
+        return {
+          ...{ raw, kind: 'file', opens: 'editor' },
+          path: `~/${r.group ? `${is.repo}/` : ''}${is.path}`,
+          ...(is.line && { line: is.line }),
+        };
+      }),
+    } satisfies TerminalPathsWire);
   });
   app.post('/api/sessions/:id/terminal-paths/open', (c) => noLocalApps(c));
   app.get('/api/sessions/:id/terminal/health', (c) => c.json({ ok: true }));

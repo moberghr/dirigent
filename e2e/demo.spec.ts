@@ -612,7 +612,7 @@ async function openChat(page: Page) {
       await box.press('Enter');
       await expect(box).toHaveValue('');
     },
-    idle: () => expect(page.locator('.wd-chat-bar-now')).toHaveText('Idle'),
+    idle: () => expect(page.locator('.wd-chat')).toHaveAttribute('data-work', 'idle'),
   };
 }
 
@@ -713,7 +713,8 @@ test('a message in Chat is shown at once and once, and answered as it is written
   await box.pressSequentially('/co');
   const commands = page.getByRole('listbox', { name: 'Commands' });
   // The names that start with it, then the one that has it in it.
-  await expect(commands.getByRole('option')).toHaveText([/^\/code-review/, /^\/compact/, /^\/context/, /^\/cost/, /^\/pr-comments/]);
+  const names = [/^\/code-review/, /^\/compact/, /^\/config/, /^\/context/, /^\/cost/, /^\/pr-comments/];
+  await expect(commands.getByRole('option')).toHaveText(names);
   await expect(commands.getByRole('option', { selected: true })).toContainText('/code-review');
   await box.press('ArrowDown');
   await expect(commands.getByRole('option', { selected: true })).toContainText('/compact');
@@ -726,10 +727,10 @@ test('a message in Chat is shown at once and once, and answered as it is written
   await idle();
 
   // One that needs a terminal isn't sent: the switch is offered.
-  await box.fill('/permissions');
+  await box.fill('/vim');
   await box.press('Enter');
-  await expect(page.locator('.wd-chat-foot')).toContainText("/permissions isn't one of the commands that work without a terminal");
-  await expect(box).toHaveValue('/permissions');
+  await expect(page.locator('.wd-chat-foot')).toContainText("/vim isn't one of the commands that work without a terminal");
+  await expect(box).toHaveValue('/vim');
   await expect(page.getByRole('button', { name: 'Switch to Terminal' })).toBeVisible();
 });
 
@@ -863,6 +864,192 @@ test('what a Chat asks is answered in it: a permission prompt allowed, a questio
   await expect(question).toHaveCount(0);
   await expect(log).toContainText('Then before each push: Unit tests, Browser tests.');
   await idle();
+});
+
+test('Chat is one column at every width: where you are, the conversation, the box and what opens over it have the same edges', async ({
+  page,
+}) => {
+  const { log, box, say } = await openChat(page);
+  const edgesOf = (parts: string[]) =>
+    page.evaluate(
+      (all) =>
+        all.map((part) => {
+          const { left, right } = document.querySelector(part)!.getBoundingClientRect();
+          return [Math.round(left), Math.round(right)];
+        }),
+      parts,
+    );
+  const PARTS = ['.wd-chat-where', '.wd-chat-status', '.wd-chat-composer-card', '.wd-popover'];
+  const sideways = () => page.locator('.wd-chat').evaluate((el) => el.scrollWidth - el.clientWidth);
+  await say('/context');
+  const panel = page.getByRole('dialog', { name: 'Context' });
+  await expect(panel).toContainText('Messages');
+  await expect(panel.locator(':focus')).toHaveCount(1);
+  const [first, text] = await edgesOf([PARTS[0], '.wd-chat-messages']);
+  // Once the panel has opened: it grows into its place.
+  await expect.poll(() => edgesOf(PARTS)).toEqual(PARTS.map(() => first));
+  expect(Math.abs(text[0] - first[0])).toBeLessThan(20);
+  expect(Math.abs(text[1] - first[1])).toBeLessThan(20);
+  // Nothing of it hides the end of the conversation's column, and it goes with Esc, the keyboard back in the box.
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect(box).toBeFocused();
+  // It knows that you write in it again.
+  await box.pressSequentially('/co');
+  await expect(page.getByRole('listbox', { name: 'Commands' })).toBeVisible();
+  await box.fill('');
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await expect(box).toBeVisible();
+  await expect.poll(sideways).toBe(0);
+  expect((await box.boundingBox())!.width).toBeGreaterThan(200);
+  await expect.poll(() => log.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+  // Low as it is, a panel is no higher than its room, and neither the box nor what it is asked is off the page.
+  await say('/mcp');
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Close' })).toBeInViewport({ ratio: 1 });
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+  await say('Run it, you have my permission');
+  await page.getByRole('group', { name: 'A permission prompt' }).getByRole('button', { name: 'Allow', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeInViewport({ ratio: 1 });
+  await box.fill('And then?');
+  const tops = await page.locator('.wd-chat-composer-picks .wd-pill').evaluateAll((all) => all.map((p) => p.getBoundingClientRect().top));
+  expect(new Set(tops).size).toBe(1);
+  // The model's name is whole: the mode's gives way.
+  const model = page.getByRole('button', { name: /^Model/ }).locator('.wd-pill-text');
+  expect(await model.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+});
+
+test('the terminal’s menus open over the box in Chat: MCP servers, another conversation, files put back, and the pills in its foot', async ({
+  page,
+}) => {
+  const { log, box, say, yours, idle } = await openChat(page);
+  await say('/mcp');
+  const servers = page.getByRole('dialog', { name: 'MCP servers' });
+  const row = (name: string) => servers.getByRole('listitem').filter({ hasText: name });
+  await expect(row('postgres')).toContainText('failed');
+  await row('postgres').getByRole('button', { name: 'Reconnect' }).click();
+  await expect(row('postgres')).toContainText('connected');
+  await row('linear').getByRole('button', { name: 'Reconnect' }).click();
+  await expect(servers.getByRole('alert')).toContainText('sign in');
+  await servers.getByRole('button', { name: 'Close' }).click();
+
+  await say('/rewind');
+  const rewind = page.getByRole('dialog', { name: 'Put files back' });
+  await rewind.locator('.wd-list-row').last().click();
+  await expect(rewind).toContainText('.ts');
+  await rewind.getByRole('button', { name: 'Put this file back' }).click();
+  await expect(rewind).toHaveCount(0);
+
+  const model = page.getByRole('button', { name: /^Model/ });
+  await model.click();
+  await page.getByRole('menuitemradio', { name: /^Haiku/ }).click();
+  await expect(model).toHaveText('Haiku');
+  // One that can't be told how hard to think.
+  await expect(page.getByRole('button', { name: /^Effort/ })).toHaveCount(0);
+
+  await say('/resume');
+  const resume = page.getByRole('dialog', { name: 'Go on in another conversation' });
+  await resume.getByRole('button', { name: /four seconds to open/ }).click();
+  await expect(yours('Why does the webhook list take four seconds to open?')).toHaveCount(1);
+  await expect(log).not.toContainText('Opened PR #221');
+  await expect(resume).toHaveCount(0);
+  await say('And now?');
+  await expect(log).toContainText('You wrote “And now?”');
+  await idle();
+  await expect(box).toBeFocused();
+});
+
+test('what a Chat runs in the background is over the box: what it does now, and its own Stop', async ({ page }) => {
+  const { log, say, idle } = await openChat(page);
+  await say('Run them in the background');
+  const running = page.locator('.wd-chat-running');
+  const line = running.getByRole('button', { name: '1 running: Run the webhook tests in a browser' });
+  await expect(line).toHaveAttribute('aria-expanded', 'false');
+  await expect(log.locator('.wd-chat-tool-background')).toHaveText(/in the background/);
+  // Its turn is over, and it goes on.
+  await idle();
+  await line.click();
+  await expect(running.getByRole('listitem')).toContainText(/ok +\d+ /);
+  await running.getByRole('button', { name: 'Stop: Run the webhook tests in a browser' }).click();
+  await expect(running).toHaveCount(0);
+  await expect(log).toContainText('In the background: “Run the webhook tests in a browser” was stopped');
+  await expect(log.locator('.wd-chat-tool-stopped')).toHaveText(/stopped/);
+});
+
+test('F6 and Shift+F6 go round the parts of a Chat, past the dashboard’s own keys: from the box Shift+Tab is the next mode', async ({
+  page,
+}) => {
+  const { log, box, say, idle } = await openChat(page);
+  await say('Run them in the background');
+  const running = page.locator('.wd-chat-running');
+  await expect(running).toBeVisible();
+  await idle();
+  await expect(box).toBeFocused();
+  await page.keyboard.press('Shift+F6');
+  await expect(running.getByRole('button').first()).toBeFocused();
+  await page.keyboard.press('Shift+F6');
+  await expect(log.locator(':focus')).toHaveCount(1);
+  await page.keyboard.press('Shift+F6');
+  await expect(box).toBeFocused();
+  await page.keyboard.press('F6');
+  await expect(log).toBeFocused();
+});
+
+test('a Chat told no with what to do instead goes on with that; an MCP server’s form is filled in there', async ({ page }) => {
+  const { log, box, say, idle } = await openChat(page);
+  await say('Make a plan');
+  const plan = page.getByRole('group', { name: 'A permission prompt' });
+  await expect(plan.getByRole('heading', { name: 'Follow a redirect once' })).toBeVisible();
+  await plan.getByRole('button', { name: 'Say what to change' }).click();
+  await page.keyboard.type('leave the delivery alone');
+  await page.keyboard.press('Enter');
+  await expect(plan).toHaveCount(0);
+  await expect(box).toBeFocused();
+  await expect(log).toContainText('You said “leave the delivery alone”: I do that instead.');
+  await idle();
+
+  await say('Fill in the form');
+  const form = page.getByRole('group', { name: 'A form for you' });
+  await expect(form).toContainText('The MCP server linear asks you something');
+  await expect(form.getByRole('textbox', { name: 'Title' })).toHaveValue('Webhooks: follow a redirect once');
+  const send = form.getByRole('button', { name: 'Send' });
+  await expect(send).toBeDisabled();
+  await form.getByRole('combobox').selectOption({ label: 'High' });
+  await send.click();
+  await expect(form).toHaveCount(0);
+  await expect(log).toContainText('Filed as PAY-231');
+  await idle();
+});
+
+test('a message that waits in a Chat can be taken back or edited, and what was said is found with Ctrl+F', async ({ page }) => {
+  const { log, box, say, yours, idle } = await openChat(page);
+  await say('Take a long one');
+  await expect(page.locator('.wd-chat')).toHaveAttribute('data-work', 'working');
+  await say('Not this');
+  await say('Nor this');
+  const waits = (text: string) => log.locator('.wd-chat-pending', { hasText: text });
+  await expect(waits('Not this')).toContainText('Waits until this turn is over');
+  await expect(page.locator('.wd-chat-status')).toContainText('2 messages wait');
+  await waits('Not this').getByRole('button', { name: 'Take back' }).click();
+  await expect(yours('Not this')).toHaveCount(0);
+  await waits('Nor this').getByRole('button', { name: 'Edit' }).click();
+  await expect(box).toHaveValue('Nor this');
+  await expect(yours('Nor this')).toHaveCount(0);
+  // With something to send, Send stands beside it.
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Stop', exact: true }).click();
+  await idle();
+  // Neither went.
+  await expect(log).not.toContainText('You wrote “No');
+
+  await box.press('ControlOrMeta+f');
+  const find = page.getByRole('textbox', { name: 'Find in the conversation' });
+  await expect(find).toBeFocused();
+  await find.fill('take a long one');
+  await find.press('Enter');
+  await expect(yours('Take a long one')).toBeInViewport();
+  await find.press('Escape');
+  await expect(box).toBeFocused();
 });
 
 test('Terminal | Chat: a session switches to its terminal and back on one conversation, and asks first while its agent works', async ({

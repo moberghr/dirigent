@@ -1,6 +1,7 @@
 import type { PermissionRequest, SessionQuestion } from '../api-types.js';
 import type { AgentInput, DialogCheck, MenuCheck } from '../agents/types.js';
 import type { ChatAnswer, ChatAsk, ChatQuestionAnswer, LiveChat } from '../chat/chat-live.js';
+import { chatFormFrom } from '../chat/chat-requests.js';
 
 /**
  * Answering an agent's permission prompt or question menu from the dashboard (`POST /api/sessions/:id/answer`,
@@ -127,13 +128,21 @@ export function answerSpecFrom(v: unknown): AnswerSpec | null {
 
 /** The answer to an ask of an agent in Chat, off the wire (the host's `/chat-answer`): null when it isn't one. */
 export function chatAnswerFrom(v: unknown): ChatAnswer | null {
-  const o = v as Partial<{ askId: unknown; answer: unknown; answers: unknown }> | null;
+  const o = v as Partial<Record<'askId' | 'answer' | 'words' | 'answers' | 'form' | 'decline', unknown>> | null;
   if (typeof o?.askId !== 'string' || !o.askId) return null;
-  const { askId, answer } = o;
-  // One or the other: a body with both says two things.
+  const { askId, answer, words } = o;
+  // One of them: a body with two says two things.
+  if ([answer, o.answers, o.form, o.decline].filter((x) => x !== undefined).length !== 1) return null;
+  // Words go with a no. With a yes they would be lost, and you not told.
+  if (words !== undefined && (answer !== 'deny' || typeof words !== 'string')) return null;
   if (answer !== undefined) {
-    const known = answer === 'allow' || answer === 'always' || answer === 'deny';
-    return known && o.answers === undefined ? { askId, answer } : null;
+    if (answer !== 'allow' && answer !== 'always' && answer !== 'deny') return null;
+    return { askId, answer, ...(typeof words === 'string' && words.trim() ? { words } : {}) };
+  }
+  if (o.decline !== undefined) return o.decline === true ? { askId, decline: true } : null;
+  if (o.form !== undefined) {
+    const form = chatFormFrom(o.form);
+    return form && { askId, form };
   }
   const answers = questionAnswersFrom(o.answers);
   return answers && { askId, answers };

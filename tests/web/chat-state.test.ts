@@ -1,24 +1,22 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatAbout, ChatAsk, ChatCommand, ChatModel, ChatSentState, ChatState } from '../../src/core/chat/chat-live.js';
-import type { ChatMessage, ChatRecord } from '../../src/core/chat/chat-view.js';
+import { NOTHING_SAID, type ChatAsk, type ChatSentState, type ChatState } from '../../src/core/chat/chat-live.js';
+import type { ChatMessage, ChatPage, ChatRecord } from '../../src/core/chat/chat-view.js';
 import type { ChatPageWire } from '../../src/core/chat/chat-wire.js';
 import {
-  currentModel,
   draftOf,
   dueIn,
   EMPTY_DRAFT,
   keepDraft,
   keepSent,
   liveText,
-  modeName,
-  needsTerminal,
   NOTHING_KNOWN,
   openAsks,
   pendingOf,
   storedSent,
-  suggestCommands,
   UNKNOWN_AFTER_MS,
+  withAgentNews,
+  withAgentOlder,
   withAnswered,
   withChecked,
   withKept,
@@ -27,10 +25,12 @@ import {
   withoutAgent,
   withoutAnswered,
   withoutSent,
+  withoutTakenBack,
   withoutWaitingText,
   withRefusal,
   withSent,
   withState,
+  withTakenBack,
   withText,
   wordsNow,
   type Known,
@@ -60,6 +60,7 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
   sent: [],
   model: null,
   mode: null,
+  ...NOTHING_SAID,
   ...over,
 });
 const ask = (id: string): ChatAsk => ({ id, at: '2026-12-23T10:00:00.000Z' }) as ChatAsk;
@@ -120,95 +121,6 @@ describe('a draft', () => {
     expect(draftOf('s1').text).toBe('half');
     expect(draftOf('s2')).toBe(EMPTY_DRAFT);
   });
-});
-
-describe('suggestCommands', () => {
-  const commands: ChatCommand[] = [
-    { name: 'recompact' },
-    { name: 'clear', aliases: ['reset', 'new'] },
-    { name: 'compact-all' },
-    { name: 'compact' },
-    { name: 'work:plan' },
-  ];
-  const names = (text: string) => suggestCommands(text, commands).map((c) => c.name);
-
-  it('the whole name first, then names that start with it, then an alias that does, then names that contain it', () => {
-    expect(names('/compact')).toEqual(['compact', 'compact-all', 'recompact']);
-    expect(names('/re')).toEqual(['recompact', 'clear']);
-    expect(names('/plan')).toEqual(['work:plan']);
-    expect(names('/c')).toEqual(['clear', 'compact-all', 'compact', 'recompact']);
-  });
-  it('any case, and all of them for a lone slash', () => {
-    expect(names('/CLEAR')).toEqual(['clear']);
-    expect(names('/')).toEqual(commands.map((c) => c.name));
-  });
-  it('nothing for what is not the start of a command', () => {
-    for (const text of ['', 'compact', '/zzz', '/compact ', '/compact now', ' /compact', '/etc/ho', 'say /compact', '/com\npact'])
-      expect(names(text), text).toEqual([]);
-  });
-});
-
-describe('needsTerminal', () => {
-  const about: ChatAbout = {
-    models: [],
-    modes: [],
-    commands: [{ name: 'compact' }, { name: 'clear', aliases: ['new'] }, { name: 'work:plan' }],
-  };
-
-  it('names a command that is not among those that work without a terminal', () => {
-    expect(needsTerminal('/config', about)).toBe('config');
-    expect(needsTerminal('/config theme dark', about)).toBe('config');
-    expect(needsTerminal('/mcp\nmore', about)).toBe('mcp');
-  });
-  it('null for one that does, by its name or an alias, in any case', () => {
-    for (const text of ['/compact', '/compact keep the plan', '/new', '/Clear', '/work:plan it'])
-      expect(needsTerminal(text, about), text).toBeNull();
-  });
-  it('null for what is no command', () => {
-    for (const text of ['/etc/hosts', '/etc/hosts is wrong', '/', '/ config', '//x', '/2 of them', 'see /config', '']) {
-      expect(needsTerminal(text, about), text).toBeNull();
-    }
-  });
-  it('while it is not known what works: only one that is a menu everywhere', () => {
-    for (const heard of [null, { ...about, commands: [] }]) {
-      expect(needsTerminal('/config', heard)).toBeNull();
-      for (const menu of ['permissions', 'login', 'resume', 'theme']) expect(needsTerminal(`/${menu}`, heard)).toBe(menu);
-      expect(needsTerminal('/Login now', heard)).toBe('Login');
-      expect(needsTerminal('/login/x', heard)).toBeNull();
-    }
-    expect(needsTerminal('/resume', { ...about, commands: [{ name: 'resume' }] })).toBeNull();
-  });
-});
-
-describe('currentModel', () => {
-  const models: ChatModel[] = [
-    { value: 'default', resolved: 'large-1', name: 'Default' },
-    { value: 'large', resolved: 'large-1', name: 'Large' },
-    { value: 'small', resolved: 'small-1', name: 'Small' },
-  ];
-  it('by what it stands for, or by its value', () => {
-    expect(currentModel(models, 'small-1')).toBe('small');
-    expect(currentModel(models, 'large')).toBe('large');
-  });
-  it('the one you chose, where two stand for the same model', () => {
-    expect(currentModel(models, 'large-1')).toBe('default');
-    expect(currentModel(models, 'large-1', 'large')).toBe('large');
-    expect(currentModel(models, 'small-1', 'large')).toBe('small');
-  });
-  it('null for one that is not in the list, and for none', () => {
-    expect(currentModel(models, 'other-1', 'large')).toBeNull();
-    expect(currentModel([{ value: 'default', name: 'Default' }], null)).toBeNull();
-  });
-});
-
-it('a mode has its words, one not known here its own name', () => {
-  expect(['default', 'acceptEdits', 'plan', 'auto', 'dontAsk'].map(modeName)).toEqual([
-    'Ask before edits',
-    'Accept edits',
-    'Plan',
-    'Auto',
-    'dontAsk',
-  ]);
 });
 
 describe('the pages of its conversation', () => {
@@ -371,6 +283,16 @@ describe('a message you sent', () => {
     const older = page([message(0, [{ kind: 'you', text: 'hello' }], 'm1')], { before: null });
     expect(shown(withOlder(late, older, 'c1:1'))).toEqual([]);
     expect(shown(withOlder(late, page([says(0, 'b')]), 'c1:1'))).toEqual(['hello: unknown']);
+  });
+
+  it('taken back is hidden at once, and is there again when that is refused; what is known of it is kept meanwhile', () => {
+    const two = withSent(withState(sent, said('waits')), mine('m2'));
+    const back = withTakenBack(two, 'm1');
+    expect(shown(back)).toEqual(['m2: sending']);
+    expect(back.sent).toBe(two.sent);
+    expect(shown(withoutTakenBack(back, 'm1'))).toEqual(['hello: waits', 'm2: sending']);
+    // Taken meanwhile: it says so, and the conversation has it.
+    expect(shown(withoutTakenBack(withState(back, said('taken')), 'm1'))).toEqual(['hello: taken', 'm2: sending']);
   });
 
   it('goes when you say so, and only that one', () => {
@@ -613,6 +535,12 @@ describe('the text being written', () => {
   it('thinking that had no text leaves nothing to wait for', () => {
     expect(liveText(written(writing(READ, '', 'thinking')))).toBeNull();
   });
+  it('goes with the line that says you stopped it: it has no message', () => {
+    const stopped = (known: Known) => withNews(known, page([message(3, [{ kind: 'notice', text: 'Interrupted' }])]));
+    expect(text(stopped(written(start)))).toBeNull();
+    expect(text(written(stopped(start)))).toBeNull();
+    expect(text(stopped(start))).toBe('Hello there.');
+  });
   it('goes without its message when that does not come, but not while it is written', () => {
     expect(text(withoutWaitingText(written(start)))).toBeNull();
     expect(withoutWaitingText(start)).toBe(start);
@@ -680,5 +608,25 @@ describe('an agent that ends', () => {
   });
   it('says nothing about one in a terminal', () => {
     expect(withoutAgent(withNews(READ, page([], { runs: 'terminal' })), null).runs).toBe('terminal');
+  });
+});
+
+describe("a subagent's conversation", () => {
+  const read = (messages: ChatMessage[], over: Partial<ChatPage> = {}): ChatPage => ({
+    ...{ messages, before: null, after: 'x', more: false, reset: false },
+    ...over,
+  });
+  const first = withAgentNews(null, read([says(5, 'e'), says(6, 'f')], { before: 'b5', after: 'a6' }));
+
+  it('news go behind what is there, and older ones in front, each once', () => {
+    const more = withAgentNews(first, read([says(6, 'f'), says(7, 'g')], { before: 'b6', after: 'a7' }));
+    expect([more.messages.map((m) => m.at), more.before, more.after]).toEqual([[5, 6, 7], 'b5', 'a7']);
+    const all = withAgentOlder(more, read([says(3, 'c'), says(4, 'd')], { before: null }), 'b5')!;
+    expect([all.messages.map((m) => m.at), all.before, all.after]).toEqual([[3, 4, 5, 6, 7], null, 'a7']);
+  });
+  it('one that starts over takes the place of what was there; an older page for another place is left', () => {
+    expect(withAgentNews(first, read([says(1, 'a')], { reset: true, after: 'a1' })).messages.map((m) => m.at)).toEqual([1]);
+    expect(withAgentOlder(first, read([says(3, 'c')]), 'b9')).toBe(first);
+    expect(withAgentOlder(null, read([says(3, 'c')]), 'b5')).toBeNull();
   });
 });

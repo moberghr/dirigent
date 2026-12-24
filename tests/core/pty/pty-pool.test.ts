@@ -185,6 +185,14 @@ vi.mock('../../../src/core/pty/pty-host-client.js', () => ({
       host.asked.push({ id, setting });
       return host.chatAnswer;
     }
+    async askChat(id: string, query: unknown) {
+      host.asked.push({ id, query });
+      return host.chatAnswer;
+    }
+    async actInChat(id: string, act: unknown) {
+      host.asked.push({ id, act });
+      return host.chatAnswer;
+    }
     async get(id: string) {
       host.gets++;
       if (host.getsMissing > 0) {
@@ -1215,6 +1223,8 @@ describe('a session in Chat', () => {
       () => pool.answerChat('chat', { askId: 'x', answer: 'always' }),
       () => pool.interruptChat('chat'),
       () => pool.setChat('chat', { mode: 'plan' }),
+      () => pool.queryChat('chat', { ask: 'context' }),
+      () => pool.actInChat('chat', { do: 'stop-task', taskId: 'b1' }),
     ];
     // No host: nothing runs, and none is started for it.
     for (const call of calls) expect(await call()).toEqual({ ok: false, why: 'gone' });
@@ -1226,6 +1236,8 @@ describe('a session in Chat', () => {
       { id: 'chat', answer: { askId: 'x', answer: 'always' } },
       { id: 'chat', interrupt: true },
       { id: 'chat', setting: { mode: 'plan' } },
+      { id: 'chat', query: { ask: 'context' } },
+      { id: 'chat', act: { do: 'stop-task', taskId: 'b1' } },
     ]);
     host.chatAnswer = { ok: false, why: 'terminal' };
     for (const call of calls) expect(await call()).toEqual({ ok: false, why: 'terminal' });

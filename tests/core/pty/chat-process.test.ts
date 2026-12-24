@@ -6,7 +6,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { WebSocket } from 'ws';
 import { encodeProjectDir } from '../../../src/core/agents/claude/activity.js';
 import { agentById } from '../../../src/core/agents/index.js';
-import type { ChatAbout, ChatFrame, ChatSentState, ChatState } from '../../../src/core/chat/chat-live.js';
+import {
+  NOTHING_SAID,
+  type ChatAbout,
+  type ChatAnswer,
+  type ChatFrame,
+  type ChatSentState,
+  type ChatState,
+} from '../../../src/core/chat/chat-live.js';
 import { getAiTool } from '../../../src/core/platform/ai-launcher.js';
 import { getConfigPath } from '../../../src/core/platform/config.js';
 import { collectingReporter, withReporter } from '../../../src/core/platform/report.js';
@@ -15,6 +22,7 @@ import { PtyHostClient } from '../../../src/core/pty/pty-host-client.js';
 import { startPtyHost, type PtyHostHandle } from '../../../src/core/pty/pty-host.js';
 import { PtyRegistry, type PtyLike } from '../../../src/core/pty/pty-registry.js';
 import { savePastedImage, pastedImagePath } from '../../../src/core/sessions/pasted-images.js';
+import { readReadings, usageDir } from '../../../src/core/usage/usage-store.js';
 import { isAlive, killTree, runAll } from '../../functional/fixtures/processes.js';
 
 /**
@@ -185,8 +193,11 @@ const lines = (file: string): unknown[] =>
     .filter(Boolean)
     .map((l) => JSON.parse(l) as unknown);
 const logged = () => lines(log) as Logged[];
-/** The lines it was sent. */
-const sent = () => logged().flatMap((l) => (l.in ? [l.in] : []));
+const requestOf = (line: Record<string, unknown>) => (line.request as { subtype?: string } | undefined)?.subtype ?? '';
+/** What Dirigent asks it by itself, beside whatever it does. */
+const OWN_QUESTIONS = ['get_settings', 'get_context_usage'];
+/** The lines it was sent, but for those questions. */
+const sent = () => logged().flatMap((l) => (l.in && !OWN_QUESTIONS.includes(requestOf(l.in)) ? [l.in] : []));
 const conversation = (id: string | null) =>
   lines(path.join(os.homedir(), '.claude', 'projects', encodeProjectDir(cwd), `${id}.jsonl`)) as Array<Record<string, unknown>>;
 
@@ -199,11 +210,12 @@ describe('starting it', () => {
     expect(c.state.work).toBe('starting');
     await c.idle();
 
-    const [start, ...rest] = logged();
-    expect(start).toEqual({ argv: [...protocol.args], cwd, port: '4321', claudeEnv: [] });
-    expect(rest).toMatchObject([
-      { in: { type: 'control_request', request: { subtype: 'initialize' } } },
-      { in: { type: 'user', message: { content: [{ type: 'text', text }] } } },
+    // Told to keep each file as it was before a message, which its terminal does by itself.
+    const claudeEnv = ['CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING'];
+    expect(logged()[0]).toEqual({ argv: [...protocol.args], cwd, port: '4321', claudeEnv });
+    expect(sent()).toMatchObject([
+      { type: 'control_request', request: { subtype: 'initialize' } },
+      { type: 'user', message: { content: [{ type: 'text', text }] } },
     ]);
     expect(c.text).toBe(`You said: ${text}`);
     // The pid is the agent's own, not a shim's or a shell's: it is what its process file and the leftovers go by.
@@ -219,7 +231,11 @@ describe('starting it', () => {
 
     const c = await ready({ resume: true, resumeId: id! });
     await c.say('go on');
-    expect(logged().at(-3)?.argv).toEqual(['--resume', id, ...protocol.args]);
+    expect(
+      logged()
+        .filter((l) => l.argv)
+        .at(-1)?.argv,
+    ).toEqual(['--resume', id, ...protocol.args]);
     expect(c.state.conversation).toBe(id);
     const said = conversation(id).flatMap((l) =>
       l.type === 'user' ? [(l.message as { content: Array<{ text: string }> }).content[0].text] : [],
@@ -290,7 +306,7 @@ describe('what a follower is told', () => {
     const c = await ready({}, Process);
     expect(c.frames[0]).toEqual({
       type: 'state',
-      state: { work: 'starting', conversation: null, live: null, asks: [], queued: 0, sent: [], model: null, mode: null },
+      state: { work: 'starting', conversation: null, live: null, asks: [], queued: 0, sent: [], model: null, mode: null, ...NOTHING_SAID },
     });
     expect(c.about?.commands.map((x) => x.name)).toEqual(['clear', 'compact', 'context', 'doctor']);
     expect(c.about?.models.map((x) => x.value)).toEqual(['default', 'small']);
@@ -690,6 +706,41 @@ describe('what it asks', () => {
     expect(await c.say('still there?')).toBe('You said: still there?');
   });
 
+  it('denied with words, it goes on with them in the same turn', async () => {
+    const c = await ask('ask');
+    expect(c.process.chat.answer({ askId: c.state.asks[0].id, answer: 'deny', words: 'Put it in docs/.' })).toEqual({ ok: true });
+    expect(c.state.work).toBe('working');
+    await c.idle();
+    expect(c.text).toMatch(/^Not a\.txt: .*Put it in docs\/\.$/s);
+  });
+
+  it("an MCP server's form: values that don't fit are refused and it waits on; filled in, or declined", async () => {
+    const c = await ready();
+    const told: string[] = [];
+    c.process.onForm = (asks) => told.push(asks);
+    c.process.chat.send({ text: 'form' });
+    await c.asked();
+    expect(told).toEqual(['The MCP server tiny asks: Where to?']);
+    const [{ id, form }] = c.state.asks;
+    expect(form).toMatchObject({ server: 'tiny', message: 'Where to?', fields: [{ key: 'city', required: true }, { key: 'nights' }] });
+    const wrong: ChatAnswer[] = [
+      { askId: id, form: {} },
+      { askId: id, form: { city: 'Rijeka', nights: 0 } },
+      { askId: id, answer: 'allow' },
+    ];
+    for (const answer of wrong) expect(c.process.chat.answer(answer)).toEqual({ ok: false, why: 'bad-answer' });
+    expect(c.state.asks).toHaveLength(1);
+    expect(c.process.chat.answer({ askId: id, form: { city: 'Rijeka', nights: 2 } })).toEqual({ ok: true });
+    await c.idle();
+    expect(c.text).toBe('The form was answered: {"action":"accept","content":{"city":"Rijeka","nights":2}}');
+
+    c.process.chat.send({ text: 'form' });
+    await c.asked();
+    expect(c.process.chat.answer({ askId: c.state.asks[0].id, decline: true })).toEqual({ ok: true });
+    await c.idle();
+    expect(c.text).toContain('{"action":"decline"}');
+  });
+
   it("a question menu: one option, several, your own words; an answer that doesn't fit is refused and it waits on", async () => {
     const c = await ask('question');
     const { id, questions, request } = c.state.asks[0];
@@ -766,6 +817,285 @@ describe('model and mode', () => {
     c.process.dispose();
     expect(await cut).toEqual({ ok: false, why: 'gone' });
     expect(await c.process.chat.set({ model: 'small' })).toEqual({ ok: false, why: 'gone' });
+  });
+});
+
+describe('how hard it thinks', () => {
+  it('what it is set to is known as it starts, with its model; changed while it runs; another word is refused here', async () => {
+    const c = await ready();
+    await c.until('its effort', () => c.state.effort !== null);
+    expect(c.state).toMatchObject({ effort: 'high', model: 'claude-large-1' });
+    expect(c.about?.models.map((m) => m.efforts)).toEqual([['low', 'medium', 'high', 'max'], undefined]);
+    expect(await c.process.chat.set({ effort: 'max' })).toEqual({ ok: true });
+    expect(c.state.effort).toBe('max');
+    expect(await c.process.chat.set({ effort: 'more' })).toEqual({ ok: false, error: 'Claude Code has no such effort' });
+    expect(sent().filter((l) => requestOf(l) === 'apply_flag_settings')).toHaveLength(1);
+  });
+
+  it('while it thinks how much, and nothing of it once it writes', async () => {
+    const c = await ready();
+    await c.say('think');
+    const seen = c.frames.flatMap((f) => (f.type === 'state' ? [[f.state.live?.kind ?? null, f.state.thinkingTokens] as const] : []));
+    for (const [kind, tokens] of seen) if (kind !== 'thinking') expect(tokens).toBeNull();
+    expect(c.state.thinkingTokens).toBeNull();
+    // Told with whatever comes next, at the latest 400 ms later.
+    c.process['on']({ type: 'live', kind: 'thinking' });
+    c.process['on']({ type: 'thinking', tokens: 50 });
+    c.process['on']({ type: 'thinking', tokens: 100 });
+    const from = c.frames.length;
+    await c.until('how much', () => c.state.thinkingTokens === 100);
+    expect(new Set(c.frames.slice(from).map((f) => f.type === 'state' && f.state.thinkingTokens))).toEqual(new Set([100]));
+  });
+});
+
+describe('what it runs beside its words', () => {
+  const running = (c: Chat) => c.state.tasks.filter((t) => t.is === 'running');
+
+  it('a command in the background outlives its turn; what it printed; stopped by a click', async () => {
+    const c = await ready();
+    expect(await c.say('task')).toBe('It runs.');
+    const [task] = c.state.tasks;
+    expect(task).toMatchObject({
+      kind: 'shell',
+      name: 'Watch the files',
+      background: true,
+      is: 'running',
+      toolId: expect.stringMatching(/^toolu_/),
+    });
+    expect(await c.say('hello')).toBe('You said: hello');
+    expect(running(c)).toHaveLength(1);
+
+    expect(await c.process.chat.ask({ ask: 'output', taskId: task.id })).toEqual({ ok: true, answer: { text: 'ready\n', cut: false } });
+    expect(await c.process.chat.act({ do: 'stop-task', taskId: task.id })).toEqual({ ok: true });
+    await c.until('its end', () => running(c).length === 0);
+    expect(c.state.tasks).toMatchObject([{ id: task.id, is: 'stopped', endedAt: expect.any(String) }]);
+
+    // Its own agent says yes to stopping one it doesn't know, so that is known here.
+    expect(await c.process.chat.act({ do: 'stop-task', taskId: task.id })).toEqual({ ok: false, error: 'that has ended already' });
+    expect(await c.process.chat.act({ do: 'stop-task', taskId: 'nobody' })).toMatchObject({ ok: false });
+    expect(await c.process.chat.ask({ ask: 'output', taskId: 'nobody' })).toEqual({
+      ok: false,
+      error: 'nothing is known of that any more',
+    });
+    expect(sent().filter((l) => requestOf(l) === 'stop_task')).toHaveLength(1);
+  });
+
+  it.each([
+    ['task ends', 'done'],
+    ['task fails', 'failed'],
+  ])('one that ends by itself says how (%s)', async (text, is) => {
+    const c = await ready();
+    await c.say('task');
+    await c.say(text);
+    await c.until('its end', () => running(c).length === 0);
+    expect(c.state.tasks.map((t) => t.is)).toEqual([is]);
+  });
+
+  it('a subagent its turn waits for: what it does; put in the background, the turn goes on without it', async () => {
+    const c = await ready();
+    c.process.chat.send({ text: 'subagent' });
+    await c.until('its last step', () => c.state.tasks[0]?.now === 'Reading 3.ts');
+    const [task] = c.state.tasks;
+    expect(task).toMatchObject({ kind: 'agent', agentType: 'Explore', background: false, is: 'running', tokens: 3000, toolUses: 3 });
+    expect(await c.process.chat.act({ do: 'background', toolId: task.toolId! })).toEqual({ ok: true });
+    await c.idle();
+    expect(c.text).toBe('The subagent: goes on');
+    expect(running(c)).toMatchObject([{ id: task.id, background: true }]);
+    expect(await c.process.chat.act({ do: 'background', toolId: task.toolId! })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('background'),
+    });
+  });
+
+  it('Stop ends the turn alone: what runs in the background goes on', async () => {
+    const c = await ready();
+    await c.say('task');
+    c.process.chat.send({ text: 'slow' });
+    await c.writing();
+    c.process.chat.interrupt();
+    await c.idle();
+    expect(running(c)).toHaveLength(1);
+  });
+
+  it('stopped with its turn, though nothing says so of the subagent', async () => {
+    const c = await ready();
+    c.process.chat.send({ text: 'subagent' });
+    await c.until('a subagent', () => running(c).length === 1);
+    c.process.chat.interrupt();
+    await c.idle();
+    expect(c.state.tasks).toMatchObject([{ is: 'stopped', endedAt: expect.any(String) }]);
+  });
+
+  it('all of it ends with its agent', async () => {
+    const c = await ready();
+    await c.say('task');
+    c.process.dispose();
+    await c.ended();
+    expect(c.state.tasks).toMatchObject([{ is: 'stopped' }]);
+    expect(await c.process.chat.act({ do: 'stop-task', taskId: c.state.tasks[0].id })).toEqual({ ok: false, why: 'gone' });
+    expect(await c.process.chat.ask({ ask: 'usage' })).toEqual({ ok: false, why: 'gone' });
+  });
+});
+
+describe('what else its state says', () => {
+  it('since when its turn runs, and how long the last one took', async () => {
+    const c = await ready();
+    expect(c.state).toMatchObject({ turnSince: null, lastTurnMs: null });
+    c.process.chat.send({ text: 'slow' });
+    await c.writing();
+    expect(Math.abs(Date.now() - Date.parse(c.state.turnSince!))).toBeLessThan(10_000);
+    const { turnSince } = c.state;
+    c.process.chat.interrupt();
+    await c.idle();
+    expect(c.state.turnSince).toBeNull();
+    expect(c.state.lastTurnMs).toBeGreaterThan(0);
+    expect(
+      c.frames.flatMap((f) => (f.type === 'state' && f.state.turnSince ? [f.state.turnSince] : [])).every((t) => t === turnSince),
+    ).toBe(true);
+  });
+
+  it('how full its context is: as it starts, after each turn, and once it compacted', async () => {
+    const c = await ready();
+    await c.until('its context', () => c.state.context !== null);
+    expect(c.state.context).toEqual({ used: 0, window: 200_000 });
+    await c.say('hello');
+    await c.until('one turn more', () => c.state.context!.used === 1000);
+    await c.say('hello');
+    await c.until('two', () => c.state.context!.used === 2000);
+    const from = c.frames.length;
+    await c.say('compact');
+    await c.until('compacted', () => c.state.context!.used === 0);
+    const doing = c.frames.slice(from).flatMap((f) => (f.type === 'state' ? [f.state.doing?.is ?? null] : []));
+    expect(doing.filter((d, i) => d !== doing[i - 1])).toEqual([null, 'compacting', null]);
+  });
+
+  it('that its API refused it for now, until it goes on', async () => {
+    const c = await ready();
+    const from = c.frames.length;
+    expect(await c.say('retry')).toBe('You said: retry');
+    const doing = c.frames.slice(from).flatMap((f) => (f.type === 'state' && f.state.doing ? [f.state.doing] : []));
+    expect(doing[0]).toMatchObject({ is: 'retrying', attempt: 1, of: 10, why: "Claude's API is busy" });
+    expect(doing[0].is === 'retrying' && Math.abs(Date.now() - Date.parse(doing[0].until))).toBeLessThan(10_000);
+    expect(c.state.doing).toBeNull();
+  });
+
+  it("the plan's limits, kept as a reading of the account it runs on too", async () => {
+    fs.rmSync(usageDir(), { recursive: true, force: true });
+    const c = await ready();
+    await c.say('limits');
+    const five = { window: 'five_hour', used: 0.42, resetsAt: '2026-12-24T15:00:00.000Z' };
+    expect(c.state.limits).toEqual([five]);
+    expect(readReadings('claude')).toMatchObject([{ account: 'default', windows: [{ id: 'five_hour', usedPercent: 42 }] }]);
+    // Asked for, the other one is known too; whose plan it is goes nowhere.
+    const r = await c.process.chat.ask({ ask: 'usage' });
+    expect(r).toMatchObject({ ok: true, answer: { costUsd: 0.01, models: [{ name: 'claude-large-1', input: 1, output: 2 }] } });
+    expect(c.state.limits).toEqual([five, { window: 'seven_day', used: 0.12, resetsAt: '2026-12-31T00:00:00.000Z' }]);
+    expect(JSON.stringify([r, c.frames])).not.toContain('hush');
+  });
+});
+
+describe('what a page asks it', () => {
+  it('each answered with only what is named, while it works too', async () => {
+    const c = await ready();
+    c.process.chat.send({ text: 'slow' });
+    await c.writing();
+    const { ask } = c.process.chat;
+    const answers = [
+      await ask({ ask: 'context' }),
+      await ask({ ask: 'files', query: 'src/b' }),
+      await ask({ ask: 'mcp' }),
+      await ask({ ask: 'rules' }),
+    ];
+    expect(answers).toEqual([
+      { ok: true, answer: { used: 1000, window: 200_000, parts: [{ name: 'Messages', tokens: 1000, kind: 'used' }] } },
+      { ok: true, answer: { files: ['src/b/'] } },
+      { ok: true, answer: { servers: [{ name: 'tiny', is: 'connected' }] } },
+      {
+        ok: true,
+        answer: { rules: [{ rule: 'Read(./secrets/**)', does: 'deny', where: 'this project, for everyone (.claude/settings.json)' }] },
+      },
+    ]);
+    expect(JSON.stringify([answers, c.frames])).not.toContain('hush');
+    expect(c.state.work).toBe('working');
+  });
+
+  it('an MCP server switched off, and on; one it doesn’t have; one that never answers', async () => {
+    const c = await ready();
+    const { act, ask } = c.process.chat;
+    expect(await act({ do: 'mcp-toggle', server: 'tiny', on: false })).toEqual({ ok: true });
+    expect(await ask({ ask: 'mcp' })).toMatchObject({ answer: { servers: [{ is: 'disabled' }] } });
+    expect(await act({ do: 'mcp-reconnect', server: 'tiny' })).toEqual({ ok: true });
+    expect(await act({ do: 'mcp-reconnect', server: 'other' })).toEqual({ ok: false, error: 'Server not found: other' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const late = act({ do: 'mcp-reconnect', server: 'slow' });
+    vi.advanceTimersByTime(25_000);
+    expect(await late).toEqual({ ok: false, error: "Claude Code didn't answer within 25 s" });
+  });
+
+  it('what going back to before a message would change, named from its folder; done only while it does nothing', async () => {
+    const c = await ready();
+    const id = randomUUID();
+    c.process.chat.send({ text: 'hello', id });
+    await c.done(id);
+    const files = ['a.txt', path.join('src', 'b.ts'), path.resolve('/elsewhere.txt')];
+    expect(await c.process.chat.ask({ ask: 'rewind', messageId: id })).toEqual({
+      ok: true,
+      answer: { can: true, files, added: 3, removed: 1, stay: 1 },
+    });
+    expect(await c.process.chat.act({ do: 'rewind', messageId: id })).toEqual({
+      ok: true,
+      but: expect.stringMatching(/^2 files were left as they are/),
+    });
+    const rewinds = sent().filter((l) => requestOf(l) === 'rewind_files');
+    expect(rewinds.map((l) => (l.request as { dry_run: boolean }).dry_run)).toEqual([true, false]);
+
+    c.process.chat.send({ text: 'slow' });
+    expect(await c.process.chat.act({ do: 'rewind', messageId: id })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('stop it first'),
+    });
+    await c.writing();
+    expect(await c.process.chat.act({ do: 'rewind', messageId: id })).toMatchObject({ ok: false });
+  });
+});
+
+describe('a message taken back', () => {
+  it('one that waits is gone from what it was sent, its picture kept; one it took, or never had, is too late', async () => {
+    const c = await ready();
+    const [first, second] = [randomUUID(), randomUUID()];
+    const picture = pastedImagePath((savePastedImage(PNG) as { id: string }).id)!;
+    c.process.chat.send({ text: 'slow', id: first });
+    await c.writing();
+    c.process.chat.send({ text: 'and then this', id: second, images: [picture] });
+    expect(c.state).toMatchObject({ queued: 1, sent: [{ id: first }, { id: second, is: 'waits' }] });
+
+    expect(await c.process.chat.act({ do: 'take-back', messageId: second })).toEqual({ ok: true });
+    expect(c.state).toMatchObject({ queued: 0, sent: [{ id: first, is: 'taken' }] });
+    expect(c.state.sent).toHaveLength(1);
+    expect(c.toldOf(second)).toEqual(['waits']); // never lost: that would say it has to be sent again
+    expect(fs.existsSync(picture)).toBe(true);
+    for (const messageId of [first, second, randomUUID()])
+      expect(await c.process.chat.act({ do: 'take-back', messageId })).toEqual({
+        ok: false,
+        error: 'too late to take it back: it was read already',
+      });
+
+    c.process.chat.interrupt();
+    await c.idle(); // at once: no turn is due for it
+    expect(c.text).not.toContain('and then this');
+  });
+
+  it('one it was just reading stays: its own word counts', async () => {
+    const c = await ready();
+    const id = randomUUID();
+    c.process.chat.send({ text: 'lose this', id }); // held, and not in its queue
+    expect(await c.process.chat.act({ do: 'take-back', messageId: id })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('too late'),
+    });
+    expect(c.is(id)).toBe('waits');
+    c.process['on']({ type: 'sent', id, is: 'lost' });
+    expect(c.is(id)).toBe('lost'); // and is said as any other
   });
 });
 
@@ -1045,7 +1375,8 @@ describe('in a real PTY host, over HTTP and a WebSocket', () => {
       this.text = '';
       const from = this.frames.length;
       expect(await send()).toEqual({ ok: true });
-      await this.until('a turn', () => this.works(from).join() === 'working,idle');
+      // An answer to one of Dirigent's own questions may still come first, while it is idle.
+      await this.until('a turn', () => /^(idle,)?working,idle$/.test(this.works(from).join()));
       await this.quiet();
       return this.text;
     }
@@ -1091,7 +1422,7 @@ describe('in a real PTY host, over HTTP and a WebSocket', () => {
 
     const before = p.frames.length;
     expect(await client.restart('c')).toBe('restarted');
-    await p.until('the next one', () => p.works(before).join() === 'ended,starting,idle');
+    await p.until('the next one', () => /^(idle,)?ended,starting,idle$/.test(p.works(before).join()));
     expect(p.closed).toBeNull();
     const now = await client.get('c');
     expect(now).toMatchObject({ form: 'chat', exited: false });

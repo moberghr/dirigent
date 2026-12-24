@@ -1,6 +1,20 @@
 import type { RunsIn } from '../../../core/api-types.js';
-import type { ChatAnswer, ChatFrame, ChatSetting } from '../../../core/chat/chat-live.js';
+import {
+  NOTHING_SAID,
+  type ChatAct,
+  type ChatAnswer,
+  type ChatFrame,
+  type ChatQuery,
+  type ChatQueryAnswer,
+  type ChatSetting,
+} from '../../../core/chat/chat-live.js';
 import type {
+  ChatAgentPageWire,
+  ChatAskedWire,
+  ChatConversation,
+  ChatConversationRequest,
+  ChatConversationsWire,
+  ChatConversationWire,
   ChatMessageRequest,
   ChatPageWire,
   ChatSentWire,
@@ -16,8 +30,13 @@ import type {
  * throws: a refusal is its reason, in the server's words, which are written for you.
  */
 
-export type Told = { ok: true } | { ok: false; error: string };
+/** `but`: done, and what of it was left (`ChatActOutcome`). */
+export type Told = { ok: true; but?: string } | { ok: false; error: string };
 export type Answered<T> = { ok: true; wire: T } | { ok: false; error: string };
+/** What its agent answered to a question of the page's. */
+export type Heard<T> = { ok: true; answer: T } | { ok: false; error: string };
+/** `working`: refused only because it works or waits on you, which `force` cuts off. */
+export type Switched<T> = { ok: true; wire: T } | { ok: false; error: string; working: boolean };
 
 /** Nothing came back, so whether it was done isn't known. */
 const NO_ANSWER = "dirigent web didn't answer";
@@ -49,11 +68,20 @@ const post = <T>(sessionId: string, path: string, body: unknown = {}) =>
 
 const told = (r: { ok: true } | Refusal): Told => (r.ok ? { ok: true } : { ok: false, error: r.error });
 
-/** A page of its conversation: the newest, or what stands `before` a cursor or was written `after` one. */
-export function fetchChatPage(sessionId: string, from: { before?: string; after?: string } = {}): Promise<Answered<ChatPageWire>> {
+/** Where a page of a conversation starts from: what stands `before` a cursor, or was written `after` one; neither: the newest. */
+type From = { before?: string; after?: string };
+
+/** A page of its conversation. */
+export function fetchChatPage(sessionId: string, from: From = {}): Promise<Answered<ChatPageWire>> {
   const query = new URLSearchParams(from).toString();
   return call<ChatPageWire>(sessionId, `/chat${query ? `?${query}` : ''}`);
 }
+
+/** A subagent, by the tool call that started it; a workflow's by its own id. */
+export type AgentOf = { tool: string } | { agent: string };
+/** A page of a subagent's conversation. */
+export const fetchAgentPage = (sessionId: string, of: AgentOf, from: From = {}): Promise<Answered<ChatAgentPageWire>> =>
+  call<ChatAgentPageWire>(sessionId, `/chat/agent?${new URLSearchParams({ ...of, ...from }).toString()}`);
 
 /** Where to follow its agent. Starts nothing. */
 export const askChatTicket = (sessionId: string): Promise<Answered<ChatTicketWire>> => post(sessionId, '/chat/ticket');
@@ -74,15 +102,34 @@ export const stopChat = async (sessionId: string): Promise<Told> => told(await p
 export const setChat = async (sessionId: string, setting: ChatSetting): Promise<Told> =>
   told(await post(sessionId, '/chat/settings', setting));
 
-/** Switch it between Terminal and Chat. `working`: refused only because it works or waits on you, which `force` cuts off. */
-export async function switchRunsIn(
-  sessionId: string,
-  to: RunsIn,
-  force: boolean,
-): Promise<{ ok: true; wire: RunsInWire } | { ok: false; error: string; working: boolean }> {
-  const r = await post<RunsInWire>(sessionId, '/runs-in', { in: to, ...(force ? { force } : {}) } satisfies RunsInRequest);
-  return r.ok ? r : { ok: false, error: r.error, working: (r.body as RunsInRefusedWire | null)?.working === true };
+/** Ask its running agent something; nothing is changed by it, and none is started for it. */
+export async function askChat<Q extends ChatQuery>(sessionId: string, query: Q): Promise<Heard<ChatQueryAnswer<Q>>> {
+  const r = await post<ChatAskedWire<Q>>(sessionId, '/chat/ask', query);
+  return r.ok ? { ok: true, answer: r.wire.answer } : { ok: false, error: r.error };
 }
+/** Have it do something: a click of yours, never the page's own idea. */
+export async function doInChat(sessionId: string, act: ChatAct): Promise<Told> {
+  const r = await post<{ but?: string }>(sessionId, '/chat/do', act);
+  return r.ok ? { ok: true, ...(r.wire.but && { but: r.wire.but }) } : { ok: false, error: r.error };
+}
+
+/** The conversations of its folder it could go on with, newest first. */
+export async function fetchConversations(sessionId: string): Promise<Heard<ChatConversation[]>> {
+  const r = await call<ChatConversationsWire>(sessionId, '/chat/conversations');
+  return r.ok ? { ok: true, answer: r.wire.conversations } : { ok: false, error: r.error };
+}
+
+const switched = <T>(r: { ok: true; wire: T } | Refusal): Switched<T> =>
+  r.ok ? r : { ok: false, error: r.error, working: (r.body as RunsInRefusedWire | null)?.working === true };
+const forced = (force: boolean) => (force ? { force } : {});
+
+/** Go on in another of them. */
+export const goOnInConversation = async (sessionId: string, id: string, force: boolean): Promise<Switched<ChatConversationWire>> =>
+  switched(await post(sessionId, '/chat/conversation', { id, ...forced(force) } satisfies ChatConversationRequest));
+
+/** Switch it between Terminal and Chat. */
+export const switchRunsIn = async (sessionId: string, to: RunsIn, force: boolean): Promise<Switched<RunsInWire>> =>
+  switched(await post(sessionId, '/runs-in', { in: to, ...forced(force) } satisfies RunsInRequest));
 
 // ---- Following its agent ----
 
@@ -125,10 +172,11 @@ export const waitAfter = (failed: number): number => Math.min(FIRST_WAIT_MS * 2 
 
 const FRAMES: readonly string[] = ['state', 'about', 'text', 'entry', 'none'] satisfies Array<ChatFrame['type']>;
 
-/** What the host said; null for anything that isn't a frame known here (a newer host may have more of them). */
+/** What the host said; null for anything that isn't a frame known here (a newer host may have more of them, an older one says less of its state). */
 function frameFrom(data: unknown): ChatFrame | null {
   try {
     const frame = JSON.parse(String(data)) as ChatFrame | null;
+    if (frame?.type === 'state') return { ...frame, state: { ...NOTHING_SAID, ...frame.state } };
     return frame && FRAMES.includes(frame.type) ? frame : null;
   } catch {
     return null;

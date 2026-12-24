@@ -1,4 +1,6 @@
-import { PICTURE_TYPES, stripAnsi, type ChatRecord } from '../../chat/chat-view.js';
+import { PICTURE_TYPES, stripAnsi, type ChatRecord, type ChatTaskEnd } from '../../chat/chat-view.js';
+import { isId, isObj, str, type Obj } from './chat-json.js';
+import { DENIED_WITH_WORDS } from './chat-protocol.js';
 import { isMetaLine, NOT_TYPED } from './entries.js';
 import type { TranscriptEntry } from './transcript-entry.js';
 
@@ -12,19 +14,20 @@ import type { TranscriptEntry } from './transcript-entry.js';
  * things as "user" lines too (`NOT_TYPED`, `isMetaLine`: entries.ts).
  */
 
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
-const str = (v: unknown): string => (typeof v === 'string' ? v : '');
-
 /** Lines about the run, not of the conversation: a hook's summary, a turn's length, a request Claude Code sent again by itself. */
 const NOISE_SYSTEM = new Set(['stop_hook_summary', 'turn_duration', 'api_error']);
 
 /** One transcript line in Dirigent's terms; none when it says nothing to a reader (meta, a subagent's, bookkeeping). */
-export function claudeChatRecords(line: unknown): ChatRecord[] {
-  if (!isObj(line) || line.isSidechain === true || isMetaLine(line as TranscriptEntry)) return [];
+export const claudeChatRecords = (line: unknown): ChatRecord[] => (isObj(line) && line.isSidechain !== true ? recordsOf(line) : []);
+
+/** The same for a line of a subagent's own file, where every line is one. What `you` said there is what it was asked. */
+export const claudeSubagentRecords = (line: unknown): ChatRecord[] => (isObj(line) ? recordsOf(line) : []);
+
+function recordsOf(line: Obj): ChatRecord[] {
+  if (isMetaLine(line as TranscriptEntry)) return [];
   switch (line.type) {
     case 'user':
-      return userRecords(isObj(line.message) ? line.message.content : null);
+      return userRecords(isObj(line.message) ? line.message.content : null, wentOn(line.toolUseResult));
     case 'assistant':
       return assistantRecords(isObj(line.message) ? line.message.content : null);
     case 'system':
@@ -52,20 +55,31 @@ export function claudeSentId(line: unknown): string | undefined {
   return line.type === 'user' ? str(line.uuid) || undefined : undefined;
 }
 
+/** When a line was written: ISO, as Claude Code writes it. */
+export const claudeLineTime = (line: unknown): string | undefined =>
+  isObj(line) && !Number.isNaN(Date.parse(str(line.timestamp))) ? str(line.timestamp) : undefined;
+
+/**
+ * The call only began something that runs on beside the turn: a command (also one you sent there), a subagent, a workflow
+ * (recorded, 2.1.358). Its result says no more than that; its end comes as a notification.
+ */
+const wentOn = (result: unknown): boolean =>
+  isObj(result) && (!!str(result.backgroundTaskId) || result.isAsync === true || result.status === 'async_launched');
+
 /** A message's content as blocks (a plain string is one text block). */
 function blocksOf(content: unknown): Obj[] {
   if (typeof content === 'string') return [{ type: 'text', text: content }];
   return Array.isArray(content) ? content.filter(isObj) : [];
 }
 
-function userRecords(content: unknown): ChatRecord[] {
+function userRecords(content: unknown, background = false): ChatRecord[] {
   const blocks = blocksOf(content);
   // A line with a tool's result is Claude's own loop: a text beside it isn't yours.
   const loop = blocks.some((b) => b.type === 'tool_result');
   return blocks.flatMap((b): ChatRecord[] => {
     switch (b.type) {
       case 'tool_result':
-        return [resultRecord(b)];
+        return [resultRecord(b, background)];
       case 'text': {
         const text = str(b.text);
         if (!text.trim()) return [];
@@ -86,10 +100,19 @@ function userRecords(content: unknown): ChatRecord[] {
  */
 const REFUSED = /^(The user doesn't want to proceed with this tool use\.|\[Request interrupted by user for tool use\]$)/;
 
-function resultRecord(b: Obj): ChatRecord {
+function resultRecord(b: Obj, background: boolean): ChatRecord {
   const text = resultText(b.content);
   const isError = b.is_error === true;
-  return { kind: 'tool-result', toolId: str(b.tool_use_id), text, isError, ...(isError && REFUSED.test(text) && { denied: true }) };
+  const denied = isError && REFUSED.test(text);
+  return {
+    kind: 'tool-result',
+    toolId: str(b.tool_use_id),
+    // Where you said what to do instead, only that: the rest is for Claude.
+    text: denied && text.startsWith(DENIED_WITH_WORDS) ? text.slice(DENIED_WITH_WORDS.length) : text,
+    isError,
+    ...(denied && { denied }),
+    ...(background && !isError && { background }),
+  };
 }
 
 function pictureRecord(source: unknown): ChatRecord {
@@ -150,6 +173,20 @@ function resultText(content: unknown): string {
   );
 }
 
+const ENDS = new Map<string | undefined, ChatTaskEnd['is']>([
+  ['completed', 'done'],
+  ['failed', 'failed'],
+  ['killed', 'stopped'],
+  ['stopped', 'stopped'],
+]);
+
+/** Which call's work ended, and how, where a notification says both. */
+function endOf(notification: string): { ended?: ChatTaskEnd } {
+  const toolId = inTag(notification, 'tool-use-id');
+  const is = ENDS.get(inTag(notification, 'status'));
+  return isId(toolId) && is ? { ended: { toolId, is } } : {};
+}
+
 const TAGGED = /<([a-z][\w-]*)>([\s\S]*?)<\/\1>/g;
 const inTag = (text: string, tag: string): string | undefined => new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(text)?.[1].trim();
 
@@ -178,7 +215,7 @@ function ownRecords(text: string): ChatRecord[] {
         if (body) out.push({ kind: 'command-output', text: body, isError: tag.endsWith('stderr') });
         break;
       case 'task-notification':
-        out.push({ kind: 'notice', text: inTag(body, 'summary') || `Background task ${inTag(body, 'status') || 'ended'}` });
+        out.push({ kind: 'notice', text: inTag(body, 'summary') || `Background task ${inTag(body, 'status') || 'ended'}`, ...endOf(body) });
         break;
       case 'command-message': // the command's name again
       case 'command-args': // said with its name

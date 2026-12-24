@@ -106,6 +106,17 @@ describe('the dispatcher', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it('a key that is only typing doesn’t look through the page for a dialog: that would hold up each letter', () => {
+    reg('nav.next', vi.fn());
+    focus('<textarea class="wd-chat-composer-text"></textarea>');
+    const looks = vi.spyOn(document, 'querySelector');
+    press('KeyA');
+    expect(looks).not.toHaveBeenCalled();
+    press('KeyJ', { alt: true });
+    expect(looks).toHaveBeenCalledOnce();
+    looks.mockRestore();
+  });
+
   it('the old bare keys do nothing by default: e, j, ?', () => {
     const archive = vi.fn();
     const next = vi.fn();
@@ -307,6 +318,14 @@ describe('labels', () => {
     takeKeysConfig({ leader: 'Ctrl+Space', labels: 'auto', bind: {} });
     expect(shortcutGroups().flatMap((g) => g.rows)).toContainEqual({ keys: ['Leader E'], label: 'Archive / Restore' });
     expect(shortcutGroups().flatMap((g) => g.rows)).toContainEqual({ keys: ['Alt+J'], label: 'Next session in the rail' });
+  });
+
+  it('the overlay has the keys of a Chat too', () => {
+    const chat = () => shortcutGroups().find((g) => g.title === 'Chat')!.rows;
+    expect(chat()).toContainEqual({ keys: ['Ctrl+F'], label: 'Find in the conversation' });
+    expect(chat().flatMap((r) => r.keys)).toEqual(['Ctrl+F', 'F6', 'Shift+F6', 'Shift+Tab', '↑', 'Esc']);
+    setKeyPlatform(true);
+    expect(chat()[0].keys).toEqual(['⌘F']);
   });
 
   it('every session action is a command of the keymap', () => {

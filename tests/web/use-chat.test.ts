@@ -2,7 +2,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { ChatAbout, ChatAsk, ChatFrame, ChatSentState, ChatState } from '../../src/core/chat/chat-live.js';
+import {
+  NOTHING_SAID,
+  type ChatAbout,
+  type ChatAnswer,
+  type ChatAsk,
+  type ChatFrame,
+  type ChatSentState,
+  type ChatState,
+} from '../../src/core/chat/chat-live.js';
 import type { ChatMessage } from '../../src/core/chat/chat-view.js';
 import type { ChatPageWire } from '../../src/core/chat/chat-wire.js';
 import type { SessionSummary } from '../../src/web/src/api/client.js';
@@ -22,7 +30,7 @@ vi.mock('../../src/web/src/api/events.js', () => ({
 }));
 
 import { followChat, switchRunsIn } from '../../src/web/src/api/chat-api.js';
-import { useChat, type Chat, type Told } from '../../src/web/src/hooks/use-chat.js';
+import { useChat, usePart, type Chat, type Told } from '../../src/web/src/hooks/use-chat.js';
 import { draftOf, EMPTY_DRAFT, keepDraft, storedSent } from '../../src/web/src/state/chat.js';
 
 const pass = (ms = 0) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
@@ -115,6 +123,7 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
   sent: [],
   model: null,
   mode: null,
+  ...NOTHING_SAID,
   ...over,
 });
 const stateIs = (over: Partial<ChatState> = {}) => frame({ type: 'state', state: state(over) });
@@ -137,7 +146,7 @@ let renders: Array<{ id: string; chat: Chat }> = [];
 /** `useChat`, of the page as it is loaded now. */
 let use = useChat;
 function Page({ session }: { session: SessionSummary }) {
-  chat = use(session);
+  chat = usePart(use(session), (all) => all);
   renders.push({ id: session.id, chat });
   return null;
 }
@@ -1086,6 +1095,55 @@ describe('what you sent', () => {
     });
   });
 
+  describe('one that waits for its turn', () => {
+    const waiting = async (text = 'later'): Promise<SessionSummary> => {
+      const session = await followed();
+      await sentWaiting(text);
+      asked = [];
+      return session;
+    };
+    /** What `how` came to, once it is over. */
+    const outcome = async (how: () => Promise<Told>) => {
+      const told: { is?: Told } = {};
+      await act(async () => void how().then((t) => (told.is = t)));
+      return told;
+    };
+
+    it('taken back is hidden at once and gone with its agent’s yes; its agent is asked for it, by its id', async () => {
+      const session = await waiting();
+      const told = await outcome(() => chat.remove(idOf('later')));
+      expect(sentAs()).toEqual([]);
+      expect(only('do').body).toEqual({ do: 'take-back', messageId: idOf('later') });
+      expect(storedSent(session.id)).toHaveLength(1); // not gone yet: the page could be closed now
+      await only('do').say({ ok: true });
+      expect(told.is).toEqual({ ok: true });
+      expect([sentAs(), storedSent(session.id), draftOf(session.id)]).toEqual([[], [], EMPTY_DRAFT]);
+    });
+
+    it('edited is in the box, only once its agent let go of it: it must not be there twice', async () => {
+      const session = await waiting();
+      const told = await outcome(() => chat.edit(idOf('later')));
+      expect(draftOf(session.id)).toEqual(EMPTY_DRAFT);
+      await only('do').say({ ok: true });
+      expect(told.is).toEqual({ ok: true });
+      expect([sentAs(), draftOf(session.id).text]).toEqual([[], 'later']);
+      keepDraft(session.id, EMPTY_DRAFT);
+    });
+
+    it('that its agent took by now is there again, as what it is, and why is said; nothing of it is in the box', async () => {
+      const session = await waiting();
+      for (const how of [() => chat.edit(idOf('later')), () => chat.remove(idOf('later'))]) {
+        const told = await outcome(how);
+        await sentIs({ later: 'taken' }, { work: 'working' });
+        expect(sentAs()).toEqual([]);
+        await only('do').say({ error: 'It has taken that message already' }, 409);
+        expect(told.is).toEqual({ ok: false, error: 'It has taken that message already' });
+        expect([sentAs(), draftOf(session.id)]).toEqual([['later: taken'], EMPTY_DRAFT]);
+        await sentIs({ later: 'waits' }, { work: 'working' });
+      }
+    });
+  });
+
   it('is looked for in an archived session too, where nobody tells more of it', async () => {
     const session = await followed();
     const at = Date.now();
@@ -1211,6 +1269,62 @@ describe('answering and telling it what to do', () => {
     expect(refused).toEqual({ body: { mode: 'auto' }, told: { ok: false, error: 'It has no such mode' } });
   });
 
+  it('denies with what to do instead, and answers a form', async () => {
+    await followed();
+    await stateIs({ work: 'working', asks: [ask('a1'), ask('a2'), ask('a3')] });
+    const answers: ChatAnswer[] = [
+      { askId: 'a1', answer: 'deny', words: 'use the staging one' },
+      { askId: 'a2', form: { title: 'x', labels: ['a', 'b'], urgent: true } },
+      { askId: 'a3', decline: true },
+    ];
+    for (const answer of answers) {
+      await act(async () => void chat.answer(answer));
+      expect(only('answer').body).toEqual(answer);
+      await only('answer').say({ ok: true });
+    }
+    expect(chat.asks).toEqual([]);
+  });
+
+  it('asks its agent and has it do something, each as the server takes it; what it says is what you get', async () => {
+    const session = await followed();
+    let heard: unknown;
+    const hear = (how: () => Promise<unknown>) => act(async () => void how().then((h) => (heard = h)));
+    await hear(() => chat.ask({ ask: 'files', query: 'src/a' }));
+    expect(only('ask')).toMatchObject({ sessionId: session.id, body: { ask: 'files', query: 'src/a' } });
+    await only('ask').say({ answer: { files: ['src/a.ts'] } });
+    expect(heard).toEqual({ ok: true, answer: { files: ['src/a.ts'] } });
+    await hear(() => chat.ask({ ask: 'usage' }));
+    await only('ask').say({ error: 'Its agent is asleep' }, 409);
+    expect(heard).toEqual({ ok: false, error: 'Its agent is asleep' });
+    await hear(() => chat.act({ do: 'stop-task', taskId: 't1' }));
+    expect(only('do').body).toEqual({ do: 'stop-task', taskId: 't1' });
+    await only('do').lose();
+    expect(heard).toEqual({ ok: false, error: "dirigent web didn't answer" });
+    await hear(() => chat.set({ effort: 'high' }));
+    expect(only('settings').body).toEqual({ effort: 'high' });
+  });
+
+  it('goes on in another conversation: refused because it works, a yes forces it, and its news are read at once', async () => {
+    const session = await followed();
+    let heard: unknown;
+    const hear = (how: () => Promise<unknown>) => act(async () => void how().then((h) => (heard = h)));
+    await hear(() => chat.conversations());
+    const one = { id: 'c0', title: 'The one before', at: '2026-12-22T10:00:00.000Z', bytes: 10 };
+    await only('conversations').say({ conversations: [one] });
+    expect(heard).toEqual({ ok: true, answer: [one] });
+    await hear(() => chat.goOnIn('c0'));
+    expect(only('conversation')).toMatchObject({ sessionId: session.id, body: { id: 'c0' } });
+    await only('conversation').say({ error: 'It works', working: true }, 409);
+    expect(heard).toEqual({ ok: false, error: 'It works', working: true });
+    await nothingNew();
+    await hear(() => chat.goOnIn('c0', true));
+    expect(only('conversation').body).toEqual({ id: 'c0', force: true });
+    await only('conversation').say({ id: 'c0', how: 'restarted' });
+    expect(heard).toEqual({ ok: true, wire: { id: 'c0', how: 'restarted' } });
+    await only('chat').say(page([says(1, 'from before')], { conversation: 'c0', reset: true }));
+    expect(texts()).toEqual(['from before']);
+  });
+
   it('switching says whether it is only refused because it works', async () => {
     const outcome = (force: boolean) => {
       let told: unknown;
@@ -1228,6 +1342,84 @@ describe('answering and telling it what to do', () => {
     const third = outcome(false);
     await only('runs-in').lose();
     expect(third()).toEqual({ ok: false, error: "dirigent web didn't answer", working: false });
+  });
+});
+
+describe('what a part of the page takes of it', () => {
+  it('is drawn only when that changed: not for the text being written, nor for a list with the same things in it', async () => {
+    const drawn = { items: 0, asks: 0, work: 0, live: 0 };
+    type Of = keyof typeof drawn;
+    const picks: Record<Of, (chat: Chat) => unknown> = {
+      items: (chat) => ({ items: chat.items, older: chat.hasOlder }),
+      asks: (chat) => chat.asks,
+      work: (chat) => chat.state?.work,
+      live: (chat) => chat.live?.text,
+    };
+    const Part = ({ session, of }: { session: SessionSummary; of: Of }) => {
+      usePart(useChat(session), picks[of]);
+      drawn[of]++;
+      return null;
+    };
+    const session = newSession();
+    const parts = (['items', 'asks', 'work', 'live'] as const).map((of) => createElement(Part, { key: of, session, of }));
+    await act(async () => root.render(createElement('div', null, parts)));
+    await only('chat').say(page([says(1, 'one')]));
+    await only('ticket').say({ url: 'ws://host/parts' });
+    await stateIs({ work: 'working', live: { kind: 'text', text: 'a' }, asks: [ask('a1')] });
+    await nothingNew();
+    Object.assign(drawn, { items: 0, asks: 0, work: 0, live: 0 });
+    for (const text of ['b', 'c', 'd']) {
+      await frame({ type: 'text', text });
+      await pass(20);
+    }
+    expect(drawn).toEqual({ items: 0, asks: 0, work: 0, live: 3 });
+    await stateIs({ work: 'working', live: { kind: 'text', text: 'abcd' }, asks: [ask('a1')], queued: 1 });
+    expect(drawn).toEqual({ items: 0, asks: 0, work: 0, live: 3 });
+    await stateIs({ work: 'idle' });
+    expect(drawn).toMatchObject({ items: 0, asks: 1, work: 1 });
+  });
+
+  it('can be a list made anew each time it is picked', async () => {
+    const Part = ({ session }: { session: SessionSummary }) => {
+      const { models } = usePart(useChat(session), (chat) => ({ models: chat.about?.models ?? [] }));
+      return createElement('p', null, `${models.length} models`);
+    };
+    const place = document.createElement('div');
+    const own = createRoot(place);
+    await act(async () => own.render(createElement(Part, { session: newSession() })));
+    expect(place.textContent).toBe('0 models');
+    await act(async () => own.unmount());
+  });
+
+  it('what you can do in it is the same as long as it is the same session', async () => {
+    await followed();
+    const { send, ask: question, act: does, answer } = chat;
+    await stateIs({ work: 'working' });
+    expect([chat.send, chat.ask, chat.act, chat.answer]).toEqual([send, question, does, answer]);
+  });
+
+  it('your messages are there with the ids a rewind names; not a command, nor one that came without an id', async () => {
+    const command: ChatMessage = { at: 4, id: 'm4', records: [{ kind: 'command', text: '/compact' }] };
+    const nameless: ChatMessage = { at: 5, records: [{ kind: 'you', text: 'from before' }] };
+    const then = { ...yours(3, 'then', 'm3'), time: '2026-12-23T10:00:00Z' };
+    await followed(newSession(), page([yours(1, 'first', 'm1'), says(2, 'done'), then, command, nameless]));
+    expect(chat.yours).toEqual([
+      { id: 'm1', key: chat.items[0].key, text: 'first' },
+      { id: 'm3', key: chat.items[2].key, text: 'then', time: '2026-12-23T10:00:00Z' },
+    ]);
+    const { yours: list } = chat;
+    await stateIs({ work: 'working' });
+    expect(chat.yours).toBe(list);
+  });
+
+  it('a host from before Chat said so much leaves some of it out, and the page goes on', async () => {
+    await show(newSession());
+    await only('chat').say(page([says(1, 'one')]));
+    await only('ticket').say({ url: 'ws://host/older' });
+    const older = Object.fromEntries(Object.entries(state({ work: 'working' })).filter(([key]) => !(key in NOTHING_SAID)));
+    await frame({ type: 'state', state: older as unknown as ChatState });
+    expect(older).not.toHaveProperty('tasks');
+    expect(chat.state).toEqual(state({ work: 'working' }));
   });
 });
 

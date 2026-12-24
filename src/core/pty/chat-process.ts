@@ -2,23 +2,35 @@ import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { agentById, type ResumeChoice } from '../agents/index.js';
 import type { ChatEvent, ChatPicture, ChatProtocol, HeldAsk } from '../agents/types.js';
-import type {
-  ChatAbout,
-  ChatAnswer,
-  ChatAsk,
-  ChatFrame,
-  ChatOutcome,
-  ChatSend,
-  ChatSentMessage,
-  ChatSentState,
-  ChatSetting,
-  ChatSettingOutcome,
-  ChatState,
-  LiveChat,
+import {
+  NOTHING_SAID,
+  type ChatAbout,
+  type ChatAct,
+  type ChatActOutcome,
+  type ChatAnswer,
+  type ChatAsk,
+  type ChatDoing,
+  type ChatFrame,
+  type ChatLimit,
+  type ChatOutcome,
+  type ChatQuery,
+  type ChatQueryAnswer,
+  type ChatQueryAnswers,
+  type ChatQueryOutcome,
+  type ChatRefusal,
+  type ChatSend,
+  type ChatSentMessage,
+  type ChatSentState,
+  type ChatSetting,
+  type ChatSettingOutcome,
+  type ChatState,
+  type LiveChat,
 } from '../chat/chat-live.js';
+import { ended, withBackground, withNews } from '../chat/chat-tasks.js';
 import { stripAnsi, type PictureType } from '../chat/chat-view.js';
 import { buildAiLaunchArgs, isConversationId } from '../platform/ai-launcher.js';
 import { launchFor } from '../platform/batch-launch.js';
@@ -36,8 +48,12 @@ import type { SpawnSpec } from './pty-host-protocol.js';
 
 /** The live text is told in pieces at most this often: a follower draws no faster, and a letter at a time is a lot of frames. */
 const TEXT_FRAME_MS = 50;
-/** How long a model or a mode is waited for. */
-const SETTING_MS = 10_000;
+/** What changes many times a second (what a task does now, how much it thinks) is told at most this often: each time, all of the state. */
+const SOON_MS = 400;
+/** How long a model, a mode or the answer to a question is waited for. */
+const ANSWER_MS = 10_000;
+/** How long it may take to do something: an MCP server it connects to takes its time. */
+const ACT_MS = 25_000;
 /** How long it has to end by itself once it is asked to. The registry gives up on it at 3 s. */
 const END_MS = 1500;
 /** Its process is gone but its output isn't closed (something it started holds it): how long the last of it is waited for. */
@@ -52,6 +68,10 @@ const STDERR_KEPT = 2048;
 /** The commands that need a terminal, by the agent's id, as one of it last named them: it does only as a turn starts, and until
  *  its first one it would offer them. */
 const terminalCommands = new Map<string, readonly string[]>();
+
+type Reply = Extract<ChatEvent, { type: 'reply' }>;
+type No = { ok: false; why: ChatRefusal } | { ok: false; error: string };
+const GONE: No = { ok: false, why: 'gone' };
 
 const MEDIA_TYPES: Record<NonNullable<ReturnType<typeof imageExtension>>, PictureType> = {
   png: 'image/png',
@@ -69,8 +89,9 @@ const MEDIA_TYPES: Record<NonNullable<ReturnType<typeof imageExtension>>, Pictur
  *
  * For the registry: `dispose()` gives it up to `END_MS` to end by itself, and then kills it. A host that stops has no such
  * time and its timers die with it: `disposeAllKeepingState` calls `dispose('now')`, which kills it before it returns.
- * `onActivity` is told of each message sent and each line read, `onConversation` of the conversation once it is known. There is no screen: `serialize` says '', so no raw output is
- * kept for a client attaching, and `setOutputHandler`'s handler is never called.
+ * `onActivity` is told of each message sent and each line read, `onConversation` of the conversation once it is known, `onForm`
+ * of an MCP server that asks you for something. There is no screen: `serialize` says '', so no raw output is kept for a client
+ * attaching, and `setOutputHandler`'s handler is never called.
  */
 export class ChatProcess {
   readonly pty: { pid: number };
@@ -78,6 +99,7 @@ export class ChatProcess {
   onExit?: (code: number) => void;
   onActivity?: () => void;
   onConversation?: (conversation: string) => void;
+  onForm?: (asks: string) => void;
 
   private readonly cwd: string;
   private readonly agentId: string;
@@ -103,6 +125,7 @@ export class ChatProcess {
     sent: [],
     model: null,
     mode: null,
+    ...NOTHING_SAID,
   };
   private about: ChatAbout | null = null;
   private held: HeldAsk[] = [];
@@ -110,22 +133,32 @@ export class ChatProcess {
   /** Live text the followers weren't told yet; `state.live` has it. */
   private untold = '';
   private textTimer?: ReturnType<typeof setTimeout>;
+  /** A change is still to be told (`updateSoon`). */
+  private stateTimer?: ReturnType<typeof setTimeout>;
   /** It takes messages: it answered `hello`, or does something already. */
   private up = false;
   /** A turn runs. */
   private turn = false;
+  /** Since when (`ChatState.turnSince`). */
+  private turnSince: string | null = null;
   /** The messages it was sent, as it is told (`ChatState.sent`): a new list each time, so one a follower was given stays as it was. */
   private sent: ChatSentMessage[] = [];
   /** The files of the pictures of each, by the message's id, until it took it. */
   private readonly pictures = new Map<string, readonly string[]>();
+  /** Messages it is asked to give back: one it cancels then isn't lost, it was never sent. */
+  private readonly takingBack = new Set<string>();
+  /** What ran in the background when it last said so. */
+  private inBackground: ReadonlySet<string> = new Set();
+  /** What it says of its plan goes to the readings of its account. */
+  private readonly heardLimits: (limits: readonly ChatLimit[]) => void;
   /** Stop was pressed before a message it has already started its turn. Claude Code says yes to an interrupt then and runs the
    *  whole turn all the same (recorded), so it is told once the turn starts. */
   private stopNext = false;
   /** Runs while a turn is over and messages wait for the next one. */
   private nextTurnTimer?: ReturnType<typeof setTimeout>;
   private readonly helloId = randomUUID();
-  /** The models and modes asked for, by their request's id, until it answers. */
-  private readonly settings = new Map<string, (outcome: ChatSettingOutcome, said?: { model?: string; mode?: string }) => void>();
+  /** Who waits for the answer to a request, by its id. Null: it ended first. */
+  private readonly replies = new Map<string, (reply: Reply | null) => void>();
 
   constructor(spec: SpawnSpec & ResumeChoice) {
     const { cwd, tool } = spec;
@@ -137,7 +170,7 @@ export class ChatProcess {
     this.protocol = agent.chat.protocol;
 
     // As PtySession starts one: a session of its own, never another agent's child.
-    const env: NodeJS.ProcessEnv = { ...agent.launch.cleanEnv(spec.env ?? process.env) };
+    const env: NodeJS.ProcessEnv = { ...agent.launch.cleanEnv(spec.env ?? process.env), ...agent.chat.env };
     if (spec.port !== undefined) env.PORT = String(spec.port);
     // Its first prompt isn't among the arguments: it is a message like any other, over its input.
     const { cmd, args } = buildAiLaunchArgs(tool, { resume: spec.resume, resumeId: spec.resumeId });
@@ -149,6 +182,8 @@ export class ChatProcess {
     // Last of all, and here, so that no start is without it: a restore and a restart are the host's own, asked of nobody.
     if (!agent.chat.trustedWith(env, cwd))
       throw new Error(`${agent.name} doesn't trust the folder ${cwd}, and without a terminal it can't ask you`);
+    const { chat } = agent;
+    this.heardLimits = (limits) => chat.heardLimits?.(env, limits);
     debug('ChatProcess spawn', { cmd: launch.cmd, args: launch.args, cwd });
     const child = spawn(launch.cmd, launch.args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     this.child = child;
@@ -180,6 +215,8 @@ export class ChatProcess {
       asks: () => this.state.asks,
       interrupt: () => this.interrupt(),
       set: (setting) => this.set(setting),
+      ask: (query) => this.ask(query),
+      act: (act) => this.act(act),
     };
     this.put(this.protocol.hello(this.helloId));
     if (spec.initialPrompt) this.sendFirst(spec.initialPrompt, spec.pasteImages);
@@ -216,9 +253,17 @@ export class ChatProcess {
   private update(change: Partial<ChatState>): void {
     // The last of a text is told before the text goes; any other state has all of it, so nothing of it is still to be told.
     if (change.live === null) this.tellText();
+    clearTimeout(this.stateTimer);
+    this.stateTimer = undefined;
     this.untold = '';
     this.state = { ...this.state, ...change };
     this.tell({ type: 'state', state: this.state });
+  }
+
+  /** As `update`, told within `SOON_MS` and with whatever else changes until then. */
+  private updateSoon(change: Partial<ChatState>): void {
+    this.state = { ...this.state, ...change };
+    this.stateTimer ??= setTimeout(() => this.update({}), SOON_MS).unref();
   }
 
   private tellText(): void {
@@ -270,18 +315,20 @@ export class ChatProcess {
         this.up = true;
         this.update({ ...this.standing(), ...(e.mode ? { mode: e.mode } : {}) });
         this.tell({ type: 'about', about: this.about });
+        this.askWhatHolds();
+        this.askContext();
         return;
       case 'turn':
         return this.turnStarts(e);
       case 'sent':
         return this.became(e.id, e.is);
       case 'turn-end':
-        return this.turnEnds();
+        return this.turnEnds(e.ms);
       case 'mode':
         if (e.mode !== state.mode) this.update({ mode: e.mode });
         return;
       case 'live':
-        return this.update({ live: { kind: e.kind, text: '' } });
+        return this.update({ live: { kind: e.kind, text: '' }, thinkingTokens: null, ...this.triedAgain() });
       case 'text':
         if (!state.live) return;
         this.state = { ...state, live: { ...state.live, text: state.live.text + e.text } };
@@ -289,22 +336,62 @@ export class ChatProcess {
         this.textTimer ??= setTimeout(() => this.tellText(), TEXT_FRAME_MS).unref();
         return;
       case 'live-end':
-        if (state.live) this.update({ live: null });
+        if (state.live) this.update({ live: null, thinkingTokens: null });
+        return;
+      case 'thinking':
+        // Only of what is being thought now: a count that comes after its end would stay.
+        if (state.live?.kind === 'thinking') this.updateSoon({ thinkingTokens: e.tokens });
         return;
       case 'entry':
+        if (state.doing?.is === 'retrying') this.update(this.triedAgain());
         return this.tell({ type: 'entry' });
+      case 'task': {
+        const tasks = withNews(state.tasks, e.id, e.news, { starts: e.starts, now: now() });
+        if (tasks === state.tasks) return;
+        // What it does now can change several times a second, and is told a moment later; a start and an end at once.
+        const change = { tasks: [...tasks] };
+        return e.starts || e.news.is || e.news.background !== undefined ? this.update(change) : this.updateSoon(change);
+      }
+      case 'background': {
+        const tasks = withBackground(state.tasks, e.tasks, { before: this.inBackground, now: now() });
+        this.inBackground = new Set(e.tasks.map((t) => t.id));
+        if (tasks !== state.tasks) this.update({ tasks: [...tasks] });
+        return;
+      }
+      case 'limits':
+        this.keepLimits(e.limits);
+        return this.heardLimits(e.limits);
+      case 'doing':
+        if (e.doing || state.doing) this.update({ doing: e.doing && doingNow(e.doing) });
+        return;
+      case 'compacted':
+        return this.askContext();
       case 'ask':
         this.held.push({ ...e.ask, ask: { ...e.ask.ask, at: new Date().toISOString() } });
-        return this.update({ asks: this.asks() });
+        this.update({ asks: this.asks() });
+        if (e.ask.ask.form) this.onForm?.(`The MCP server ${e.ask.ask.form.server} asks: ${e.ask.ask.form.message}`);
+        return;
       case 'ask-gone':
         return this.dropAsk(e.id);
       case 'reply':
         if (e.id === this.helloId) return this.saidNothingOfItself(e.error);
-        this.settings.get(e.id)?.(e.error === undefined ? { ok: true } : { ok: false, error: e.error }, e);
+        this.replies.get(e.id)?.(e);
         return;
       case 'unknown':
         return this.put(e.answer);
     }
+  }
+
+  /** It writes again: what it was waiting for its API for has gone through. */
+  private triedAgain(): Partial<ChatState> {
+    return this.state.doing?.is === 'retrying' ? { doing: null } : {};
+  }
+
+  /** Those it names, over what is known of the others. */
+  private keepLimits(limits: readonly ChatLimit[]): void {
+    const others = this.state.limits.filter((l) => !limits.some((n) => n.window === l.window));
+    const all = [...limits, ...others].sort((a, b) => a.window.localeCompare(b.window));
+    if (JSON.stringify(all) !== JSON.stringify(this.state.limits)) this.update({ limits: all });
   }
 
   /** It answered `hello` with a refusal, or nothing we know: no models or commands to offer, and it may take messages all the same. */
@@ -315,10 +402,10 @@ export class ChatProcess {
   }
 
   /** What it does, what became of the messages it was sent, and how many wait behind the turn that runs or is about to. */
-  private standing(): Pick<ChatState, 'work' | 'queued' | 'sent'> {
-    const { turn, sent, waiting } = this;
+  private standing(): Pick<ChatState, 'work' | 'queued' | 'sent' | 'turnSince'> {
+    const { turn, turnSince, sent, waiting } = this;
     const work = !this.up ? 'starting' : turn || waiting ? 'working' : 'idle';
-    return { work, queued: Math.max(0, waiting - (turn ? 0 : 1)), sent };
+    return { work, queued: Math.max(0, waiting - (turn ? 0 : 1)), sent, turnSince };
   }
 
   /** How many messages it hasn't said it took. */
@@ -330,10 +417,21 @@ export class ChatProcess {
   private became(id: string, is: ChatSentState): void {
     const message = this.sent.find((m) => m.id === id && m.is !== 'done');
     if (!message || message.is === is) return;
+    if (is === 'lost' && this.takingBack.has(id)) return this.tookBack(id);
     if (is !== 'lost') this.removePictures(id);
     // It had taken it: the turn was cut, and the message is in the conversation all the same.
     this.settle((m) => m === message, is === 'lost' && message.is === 'taken' ? 'done' : is);
     if (is === 'taken') this.inTurn();
+    this.update(this.standing());
+  }
+
+  /** You have the message back: it is none of its any more. Its pictures stay, to be sent again with it, until they are swept. */
+  private tookBack(id: string): void {
+    this.takingBack.delete(id);
+    if (!this.sent.some((m) => m.id === id)) return;
+    this.settle((m) => m.id === id, 'lost');
+    this.sent = this.sent.filter((m) => m.id !== id);
+    this.pictures.delete(id);
     this.update(this.standing());
   }
 
@@ -358,6 +456,7 @@ export class ChatProcess {
   private inTurn(): void {
     clearTimeout(this.nextTurnTimer);
     this.up = true;
+    if (!this.turn) this.turnSince = now();
     this.turn = true;
     if (!this.stopNext) return;
     this.stopNext = false;
@@ -369,6 +468,8 @@ export class ChatProcess {
     this.inTurn();
     // Before its followers hear of it: they read the conversation then, which is found by its record.
     if (e.conversation && e.conversation !== this.state.conversation) this.onConversation?.(e.conversation);
+    // Another model (a `/model` it was sent as a message): what it is set to may be another too.
+    if (e.model && this.state.model && e.model !== this.state.model) this.askWhatHolds();
     this.update({
       ...this.standing(),
       ...(e.conversation ? { conversation: e.conversation } : {}),
@@ -390,13 +491,24 @@ export class ChatProcess {
   /**
    * It is idle, unless a message waits: also one sent in the very moment the turn ended. No turn follows for it: that is no
    * reason to be `working` for good. What it asks stays: a turn that is stopped takes back its own asks (`ask-gone`), and a
-   * subagent that works on in the background still waits for the answer to its.
+   * subagent that works on in the background still waits for the answer to its. So does what runs in the background; what
+   * the turn waited for can't go on without it.
    */
-  private turnEnds(): void {
+  private turnEnds(ms?: number): void {
+    const took = ms ?? (this.turnSince ? Date.now() - Date.parse(this.turnSince) : null);
     this.turn = false;
+    this.turnSince = null;
     clearTimeout(this.nextTurnTimer);
     if (this.waiting) this.nextTurnTimer = setTimeout(() => this.giveUpWaiting(), NEXT_TURN_MS).unref();
-    this.update({ ...this.standing(), live: null });
+    this.update({
+      ...this.standing(),
+      live: null,
+      thinkingTokens: null,
+      doing: null,
+      tasks: [...ended(this.state.tasks, (t) => !t.background, now())],
+      ...(took === null ? {} : { lastTurnMs: took }),
+    });
+    this.askContext();
   }
 
   private giveUpWaiting(): void {
@@ -476,27 +588,123 @@ export class ChatProcess {
     return true;
   }
 
-  private set(setting: ChatSetting): Promise<ChatSettingOutcome> {
-    if (this.gone) return Promise.resolve({ ok: false, why: 'gone' });
+  /**
+   * A request, and what its answer says (`read`). None within `ms`: whoever asked is told so, and it is still listened for,
+   * since a yes that comes later has changed it all the same.
+   */
+  private request<T>(line: (id: string) => unknown, ms: number, read: (reply: Reply) => T): Promise<T | No> {
     const id = randomUUID();
-    const line = this.protocol.set(id, setting);
-    if (line === null) return Promise.resolve({ ok: false, error: 'Dirigent does not put a session in that mode' });
     return new Promise((resolve) => {
-      // Told so, and still listened for: a yes that comes later has changed it all the same.
-      const timer = setTimeout(
-        () => resolve({ ok: false, error: `${this.name} didn't answer within ${SETTING_MS / 1000} s` }),
-        SETTING_MS,
-      ).unref();
-      const settle = (outcome: ChatSettingOutcome, said: { model?: string; mode?: string } = {}) => {
+      const late = () => resolve({ ok: false, error: `${this.name} didn't answer within ${ms / 1000} s` });
+      const timer = setTimeout(late, ms).unref();
+      this.replies.set(id, (reply) => {
         clearTimeout(timer);
-        this.settings.delete(id);
-        // What it says it is in now, in its own name for it, rather than what was asked for.
-        if (outcome.ok) this.update('model' in setting ? { model: said.model ?? setting.model } : { mode: said.mode ?? setting.mode });
-        resolve(outcome);
-      };
-      this.settings.set(id, settle);
-      this.put(line);
+        this.replies.delete(id);
+        resolve(!reply ? GONE : reply.error !== undefined ? { ok: false, error: reply.error } : read(reply));
+      });
+      this.put(line(id));
     });
+  }
+
+  private set(setting: ChatSetting): Promise<ChatSettingOutcome> {
+    if (this.gone) return Promise.resolve(GONE);
+    if (this.protocol.set('', setting) === null) {
+      const error = 'effort' in setting ? `${this.name} has no such effort` : 'Dirigent does not put a session in that mode';
+      return Promise.resolve({ ok: false, error });
+    }
+    return this.request<ChatSettingOutcome>(
+      (id) => this.protocol.set(id, setting),
+      ANSWER_MS,
+      (said) => {
+        // What it says it is in now, in its own name for it, rather than what was asked for.
+        if ('mode' in setting) this.update({ mode: said.mode ?? setting.mode });
+        else if ('model' in setting) this.update({ model: said.model ?? setting.model });
+        else this.update({ effort: setting.effort });
+        // Another model has its own efforts and its own window, and an effort may not have been taken.
+        if (!('mode' in setting)) this.askWhatHolds();
+        if ('model' in setting) this.askContext();
+        return { ok: true };
+      },
+    );
+  }
+
+  /** Its effort, and its model before a first turn has named it: asked beside whatever it does. */
+  private askWhatHolds(): void {
+    const { ask, read } = this.protocol.holds;
+    void this.request(ask, ANSWER_MS, ({ said }) => {
+      const holds = read(said);
+      if (holds) this.update({ effort: holds.effort, model: this.state.model ?? holds.model ?? null });
+    });
+  }
+
+  /** How full its context is: answered within milliseconds, also while it works, so no message waits for it. */
+  private askContext(): void {
+    if (!this.gone) void this.ask({ ask: 'context' });
+  }
+
+  private ask<Q extends ChatQuery>(query: Q): Promise<ChatQueryOutcome<Q>> {
+    if (this.gone) return Promise.resolve(GONE);
+    if (query.ask === 'output' && !this.state.tasks.some((t) => t.id === query.taskId))
+      return Promise.resolve({ ok: false, error: 'nothing is known of that any more' });
+    return this.request<ChatQueryOutcome<Q>>(
+      (id) => this.protocol.ask(id, query),
+      ANSWER_MS,
+      ({ said }) => {
+        const answer = this.protocol.told(query, said);
+        if (!answer) return { ok: false, error: `${this.name} answered in a way Dirigent doesn't know` };
+        return { ok: true, answer: this.learn(query, answer) };
+      },
+    );
+  }
+
+  /** What an answer says of the state goes there too; the files it names are said from its folder. */
+  private learn<Q extends ChatQuery>(query: Q, answer: ChatQueryAnswer<Q>): ChatQueryAnswer<Q> {
+    if (query.ask === 'context') {
+      const { used, window } = answer as ChatQueryAnswers['context'];
+      const { context } = this.state;
+      if (context?.used !== used || context.window !== window) this.update({ context: { used, window } });
+    }
+    if (query.ask === 'usage') this.keepLimits((answer as ChatQueryAnswers['usage']).limits);
+    if (query.ask !== 'rewind') return answer;
+    const { files, ...rest } = answer as ChatQueryAnswers['rewind'];
+    return { ...rest, files: files.map((f) => fromFolder(this.cwd, f)) } as ChatQueryAnswer<Q>;
+  }
+
+  private async act(act: ChatAct): Promise<ChatActOutcome> {
+    if (this.gone) return GONE;
+    const cannot = this.cannot(act);
+    if (cannot) return { ok: false, error: cannot };
+    const message = act.do === 'take-back' ? act.messageId : null;
+    if (message) this.takingBack.add(message);
+    const done = await this.request<ChatActOutcome>(
+      (id) => this.protocol.act(id, act),
+      ACT_MS,
+      ({ said }) => {
+        const error = this.protocol.undone(act, said);
+        if (error !== null) return { ok: false, error };
+        if (message) this.tookBack(message);
+        const but = this.protocol.left(act, said);
+        return { ok: true, ...(but !== null && { but }) };
+      },
+    );
+    // It keeps the message: should it be lost after all, that is said.
+    if (message && !done.ok) this.takingBack.delete(message);
+    return done;
+  }
+
+  /** Why that can't be done, as far as is known here. */
+  private cannot(act: ChatAct): string | null {
+    switch (act.do) {
+      case 'stop-task':
+        return this.state.tasks.some((t) => t.id === act.taskId && t.is === 'running') ? null : 'that has ended already';
+      case 'take-back':
+        return this.sent.some((m) => m.id === act.messageId && m.is === 'waits') ? null : 'too late to take it back: it was read already';
+      case 'rewind':
+        // It would write the same files.
+        return this.turn || this.waiting ? 'it is working: stop it first, then put the files back' : null;
+      default:
+        return null;
+    }
   }
 
   // ---- Its end ----
@@ -534,17 +742,29 @@ export class ChatProcess {
   private finish(code: number | null, signal: NodeJS.Signals | null): void {
     if (this._exited) return;
     this._exited = true;
-    for (const timer of [this.killTimer, this.lastOutputTimer, this.textTimer, this.nextTurnTimer]) clearTimeout(timer);
+    for (const timer of [this.killTimer, this.lastOutputTimer, this.textTimer, this.nextTurnTimer, this.stateTimer]) clearTimeout(timer);
     // Whatever still holds the other ends isn't it.
     this.child.stdout?.destroy();
     this.child.stderr?.destroy();
     const said = stripAnsi(this.stderr).trim();
     debug('ChatProcess exited', { cwd: this.cwd, pid: this.pty.pid, code, signal, stderr: said });
-    for (const settle of [...this.settings.values()]) settle({ ok: false, why: 'gone' });
+    for (const tell of [...this.replies.values()]) tell(null);
     this.held = [];
     this.settle((m) => !isSettled(m), 'lost');
     const reason = said || (signal ? `${this.name} was ended (${signal})` : `${this.name} ended with exit code ${code}`);
-    this.update({ work: 'ended', ...(this.stopping ? {} : { reason }), live: null, asks: [], queued: 0, sent: this.sent });
+    this.update({
+      work: 'ended',
+      ...(this.stopping ? {} : { reason }),
+      live: null,
+      asks: [],
+      queued: 0,
+      sent: this.sent,
+      // What it ran went with it.
+      tasks: [...ended(this.state.tasks, () => true, now())],
+      doing: null,
+      turnSince: null,
+      thinkingTokens: null,
+    });
     this.onExit?.(code ?? 1);
   }
 
@@ -583,6 +803,22 @@ export class ChatProcess {
 
 /** Nothing more becomes of it, by what is known now. */
 const isSettled = (m: ChatSentMessage): boolean => m.is === 'done' || m.is === 'lost';
+
+const now = (): string => new Date().toISOString();
+
+type Doing = Extract<ChatEvent, { type: 'doing' }>['doing'];
+/** When it tries again, as a time: its follower may hear of it later. */
+function doingNow(doing: NonNullable<Doing>): ChatDoing {
+  if (doing.is === 'compacting') return doing;
+  const { inMs, ...rest } = doing;
+  return { ...rest, until: new Date(Date.now() + inMs).toISOString() };
+}
+
+/** A file as its folder names it; as it is where it isn't in there. */
+function fromFolder(folder: string, file: string): string {
+  const inside = path.relative(folder, file);
+  return !inside || inside.startsWith('..') || path.isAbsolute(inside) ? file : inside;
+}
 
 /** What it can be told, without these commands. */
 const withoutCommands = (about: ChatAbout, names: readonly string[]): ChatAbout => ({

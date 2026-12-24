@@ -102,6 +102,8 @@ Until you approve, the agent's file edits are refused (Claude Code's own edit to
 
 Each session has the agent's real terminal, a **Diff**, the **Code** as it is now, a **Review**, and its pull requests. Open any of them beside the terminal, as in the picture at the top. Click a file path the agent printed and it opens there too; Markdown, images and HTML pages the agent made are shown rendered.
 
+Prefer messages to a terminal? Switch the session to **Chat**: the same agent and the same conversation, with an ordinary text box, its permission prompts as cards, and what it runs in the background listed over the box. Switch back whenever you like. Chat needs Claude Code 2.1.355 or newer.
+
 <img src="docs/assets/screens/diff.png" alt="The Diff tab with the list of the agent's turns and the branch's commits to pick from" width="920">
 
 The Diff opens on what changed since you last looked. Pick one turn, one commit, or any span of them. Comment on a line and the agent gets it on its next turn; revert a file and it is told not to bring it back.

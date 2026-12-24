@@ -38,6 +38,8 @@ import { continueFrom, resumeFrom, type ResumeRefusal } from './output-tail.js';
 import type { ResumePoint } from './resume.js';
 import { startedUnder, stopLeftovers, type ProcessRow } from '../platform/process-tree.js';
 import { listProcessUsage } from '../platform/process-usage.js';
+import { callWorkWeb } from '../platform/web-discovery.js';
+import { recordStatusEvent } from '../status/session-status.js';
 
 const REPLAY_MAX = 256 * 1024;
 
@@ -96,6 +98,8 @@ export interface PtyLike {
   onActivity?: () => void;
   /** Called when it says which conversation it is in (ChatProcess): at its first turn, and when that is another one. */
   onConversation?: (conversation: string) => void;
+  /** Called when an MCP server asks you for something by way of it (ChatProcess), in a line. */
+  onForm?: (asks: string) => void;
   /** Serialized screen state (see PtySession.serialize); null when it couldn't be taken. Optional so test
    *  fakes can fall back to the raw replay buffer. */
   serialize?(opts?: SnapshotOptions): string | null;
@@ -282,6 +286,8 @@ export interface RegistryDeps {
   formOf?: (id: string) => RunsIn | null;
   /** Record the conversation its agent in Chat says it is in (default: on the session in state.db; an id that is no session's: nothing). */
   recordConversation?: (id: string, conversation: string) => void;
+  /** Have the session need your input (default: in state.db, dirigent web told; an id that is no session's: nothing). */
+  recordForm?: (id: string, cwd: string, asks: string) => Promise<void>;
   /** Where the restore list lives. Default: state.db. */
   sessions?: PtySessionsStore;
   /** Keep the restore list in this JSON file instead (tests, which must
@@ -365,6 +371,7 @@ export class PtyRegistry {
   private readonly conversationOf: (id: string) => SessionConversation | undefined;
   private readonly formOf: (id: string) => RunsIn | null;
   private readonly recordConversation: (id: string, conversation: string) => void;
+  private readonly recordForm: (id: string, cwd: string, asks: string) => Promise<void>;
   private readonly store: PtySessionsStore;
   private readonly cwdExists: (cwd: string) => boolean;
   private readonly keepEnvNames: () => string[];
@@ -406,6 +413,13 @@ export class PtyRegistry {
         const s = findSessionById(id);
         // Only one in Chat says it (`onConversation`), and it is in Chat also when the session was switched since.
         if (s) setSessionConversation(s.target, s.branch, conversation, true);
+      });
+    this.recordForm =
+      deps.recordForm ??
+      (async (id, cwd, asks) => {
+        if (!findSessionById(id)) return;
+        await recordStatusEvent(id, { kind: 'notification', type: 'elicitation_dialog', message: asks });
+        await callWorkWeb('POST', 'api/status-changed', { cwd });
       });
     this.store = deps.sessions ?? (deps.sessionsPath ? fileSessionsStore(deps.sessionsPath) : dbPtySessions);
     this.cwdExists = deps.cwdExists ?? ((p) => fs.existsSync(p));
@@ -629,6 +643,8 @@ export class PtyRegistry {
       entry.lastOutputAt = Date.now();
     };
     pty.onConversation = (conversation) => this.keepConversation(id, conversation);
+    // A hook says so of a prompt and a question; that one fires for a form without a terminal too isn't known.
+    pty.onForm = (asks) => void this.recordForm(id, entry.spec.cwd, asks).catch(swallow(`record that ${id} asks for a form`));
     for (const f of entry.followers) this.followProcess(entry, f);
     pty.onExit = (code) => {
       // Its last output before its end, and the final screen to a client that is behind (each told it ended after it).

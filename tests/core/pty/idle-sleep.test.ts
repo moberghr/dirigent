@@ -70,6 +70,8 @@ function chatPty() {
     asks: () => [],
     interrupt: () => false,
     set: async () => ({ ok: true }),
+    ask: async () => ({ ok: false, why: 'gone' }),
+    act: async () => ({ ok: true }),
   };
   const made: PtyLike = {
     pty: { pid: 1 },

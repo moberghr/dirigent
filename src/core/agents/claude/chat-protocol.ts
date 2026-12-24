@@ -2,6 +2,10 @@ import { isConversationId } from '../../platform/ai-launcher.js';
 import type { SessionQuestion } from '../../api-types.js';
 import type { ChatAbout, ChatAsk, ChatQuestionAnswer } from '../../chat/chat-live.js';
 import type { ChatEvent, ChatProtocol } from '../types.js';
+import { actRequest, askedOf, askRequest, leftOf, limitsOf, undoneBecause, withoutSecrets } from './chat-asked.js';
+import { formContent, formOf, type HeldForm } from './chat-form.js';
+import { isObj, isoOf, num, objects, str, strings, words, type Obj } from './chat-json.js';
+import { taskEvents } from './chat-tasks.js';
 import { describeToolUse } from './entries.js';
 import { parseQuestions } from './questions.js';
 
@@ -10,8 +14,9 @@ import { parseQuestions } from './questions.js';
  * value per line each way. Pure. The process is core/pty/chat-process.ts's.
  *
  * It is what the Agent SDK speaks to Claude Code; the command's help names the flags, not the lines. So they were recorded
- * (2.1.355 to 2.1.357, 2026-12: docs/specs/2026-12-22-session-chat.md, "The lines themselves") and are read strictly: a
- * shape not known here says nothing, and a request not known is answered with an error, so Claude never waits on us.
+ * (2.1.355 to 2.1.358, 2026-12: docs/specs/2026-12-22-session-chat.md, "The lines themselves", and
+ * 2026-12-24-chat-complete.md) and are read strictly: a shape not known here says nothing, and a request not known is
+ * answered with an error, so Claude never waits on us.
  */
 
 /** The Claude Code Chat was measured on: an older one isn't started this way (version.ts). */
@@ -34,26 +39,34 @@ const ARGS = [
  *  without asking (`bypassPermissions`, `dontAsk`): never offered, never sent. `auto` only where a model has it. */
 const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
 
+/** How hard it can be told to think. It says yes to any other word too, and does nothing (measured). */
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 /** What a denied call's result says. The turn ends with it, as with Esc in the terminal. */
 const DENIED = 'The user said no.';
 
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
-const str = (v: unknown): string => (typeof v === 'string' ? v : '');
-const strings = (v: unknown): string[] => (Array.isArray(v) ? v.map(str).filter(Boolean) : []);
-const objects = (v: unknown): Obj[] => (Array.isArray(v) ? v.filter(isObj) : []);
+/**
+ * What stands before your words where you say what to do instead: Claude Code's own, for "No, and tell Claude what to do
+ * differently" in the terminal. In words of ours the model took yours for a note from the tool and asked you again (measured).
+ */
+export const DENIED_WITH_WORDS =
+  "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\n";
 
 /** What only the answer to an ask needs (`HeldAsk.held`): the call's input as it came, and which of Claude's suggestions "don't ask again" passes on. */
 interface Held {
   input: Obj;
   suggested: Obj[];
+  /** An MCP server's form: then the other two are empty. */
+  form?: HeldForm;
 }
 
 const request = (id: string, what: Obj) => ({ type: 'control_request', request_id: id, request: what });
 
 export const claudeChatProtocol: ChatProtocol = {
   args: ARGS,
-  hello: (id) => request(id, { subtype: 'initialize' }),
+  // What it started in the background goes on after an interrupt only for one who says that it can stop each by itself: the page
+  // can (`stop-task`). From the SDK's types; without it Stop would end those too.
+  hello: (id) => request(id, { subtype: 'initialize', perTaskStopAffordance: true }),
   message({ text, id, pictures }) {
     const content = [
       ...pictures.map((p) => ({ type: 'image', source: { type: 'base64', media_type: p.mediaType, data: p.data } })),
@@ -63,8 +76,14 @@ export const claudeChatProtocol: ChatProtocol = {
     return { type: 'user', message: { role: 'user', content }, ...(isConversationId(id) ? { uuid: id } : {}) };
   },
   answer({ ask, held }, a) {
-    const { input, suggested } = held as Held; // as `askOf` made it
+    const { input, suggested, form } = held as Held; // as `askOf` made it
     const answer = (response: Obj) => ({ type: 'control_response', response: { subtype: 'success', request_id: ask.id, response } });
+    if (form) {
+      if ('decline' in a) return answer({ action: 'decline' });
+      const content = 'form' in a ? formContent(form, a.form) : null;
+      return content && answer({ action: 'accept', ...('fields' in form.form ? { content } : {}) });
+    }
+    if ('form' in a || 'decline' in a) return null;
     if ('answers' in a) {
       const answers = ask.questions ? answersOf(ask.questions, a.answers) : null;
       return answers && answer({ behavior: 'allow', updatedInput: { ...input, answers } });
@@ -76,7 +95,9 @@ export const claudeChatProtocol: ChatProtocol = {
       case 'always':
         return suggested.length ? answer({ behavior: 'allow', updatedInput: input, updatedPermissions: suggested }) : null;
       case 'deny':
-        return answer({ behavior: 'deny', message: DENIED, interrupt: true });
+        return a.words?.trim()
+          ? answer({ behavior: 'deny', message: `${DENIED_WITH_WORDS}${a.words}` })
+          : answer({ behavior: 'deny', message: DENIED, interrupt: true });
       default:
         return null;
     }
@@ -84,7 +105,25 @@ export const claudeChatProtocol: ChatProtocol = {
   interrupt: (id) => request(id, { subtype: 'interrupt' }),
   set(id, setting) {
     if ('model' in setting) return request(id, { subtype: 'set_model', model: setting.model });
+    if ('effort' in setting) {
+      const { effort } = setting;
+      return EFFORTS.includes(effort) ? request(id, { subtype: 'apply_flag_settings', settings: { effortLevel: effort } }) : null;
+    }
     return MODES.includes(setting.mode) ? request(id, { subtype: 'set_permission_mode', mode: setting.mode }) : null;
+  },
+  ask: (id, query) => request(id, askRequest(query)),
+  told: askedOf,
+  act: (id, act) => request(id, actRequest(act)),
+  undone: undoneBecause,
+  left: leftOf,
+  holds: {
+    ask: (id) => request(id, { subtype: 'get_settings' }),
+    // All your settings come with it: these two words are what is read of them.
+    read(said) {
+      const applied = isObj(said) && isObj(said.applied) ? said.applied : null;
+      const model = words(applied?.model);
+      return applied && { effort: EFFORTS.find((e) => e === applied.effort) ?? null, ...(model ? { model } : {}) };
+    },
   },
   read: (line) => (isObj(line) ? eventsOf(line) : []),
 };
@@ -127,9 +166,20 @@ function eventsOf(line: Obj): ChatEvent[] {
       return systemEvents(line);
     case 'command_lifecycle':
       return sentEvents(line);
-    case 'result':
+    case 'result': {
       // Its `queued_turn_count` is 0 also while messages wait: which ones do is known from `command_lifecycle`.
-      return [{ type: 'turn-end' }];
+      const ms = num(line.duration_ms);
+      return [{ type: 'turn-end', ...(ms !== undefined ? { ms } : {}) }];
+    }
+    case 'rate_limit_event': {
+      const info = isObj(line.rate_limit_info) ? line.rate_limit_info : {};
+      const limits = limitsOf(info.unifiedWindows, (w) => ({
+        used: num(w.utilization),
+        resetsAt: isoOf((num(w.resetsAt) ?? NaN) * 1000) ?? null, // in seconds
+        reached: w.status === 'rejected',
+      }));
+      return limits.length ? [{ type: 'limits', limits }] : [];
+    }
     case 'stream_event':
       return isObj(line.event) && !isSubagents(line) ? liveEvents(line.event) : [];
     case 'assistant':
@@ -158,13 +208,14 @@ function sentEvents(line: Obj): ChatEvent[] {
 function replyEvents(r: Obj): ChatEvent[] {
   const id = str(r.request_id);
   if (!id) return [];
-  if (r.subtype === 'error') return [{ type: 'reply', id, error: str(r.error) || 'Claude Code refused it and did not say why' }];
+  if (r.subtype === 'error')
+    return [{ type: 'reply', id, error: words(withoutSecrets(str(r.error)), 500) || 'Claude Code refused it and did not say why' }];
   if (r.subtype !== 'success') return [];
   const said = isObj(r.response) ? r.response : {};
   if (Array.isArray(said.commands) || Array.isArray(said.models)) return [readyEvent(said)];
   const model = str(said.model);
   const mode = str(said.mode);
-  return [{ type: 'reply', id, ...(model ? { model } : {}), ...(mode ? { mode } : {}) }];
+  return [{ type: 'reply', id, ...(model ? { model } : {}), ...(mode ? { mode } : {}), said }];
 }
 
 /** What it says at its start. That holds the account (email, organization), folders and more: only what is named here goes on, since a page is told it. */
@@ -177,6 +228,7 @@ function readyEvent(said: Obj): ChatEvent {
       ...(str(m.resolvedModel) && m.resolvedModel !== m.value ? { resolved: str(m.resolvedModel) } : {}),
       name: str(m.displayName) || str(m.value),
       ...(str(m.description) ? { description: str(m.description) } : {}),
+      ...effortsOf(m),
     }));
   const commands = objects(said.commands)
     .filter((c) => str(c.name))
@@ -192,10 +244,35 @@ function readyEvent(said: Obj): ChatEvent {
   return { type: 'ready', about, ...(mode ? { mode } : {}) };
 }
 
+/** Those we know, least first; one that can't be told has none. */
+function effortsOf(model: Obj): { efforts?: string[] } {
+  const said = strings(model.supportedEffortLevels);
+  const efforts = model.supportsEffort === true ? EFFORTS.filter((e) => said.includes(e)) : [];
+  return efforts.length ? { efforts } : {};
+}
+
 function systemEvents(line: Obj): ChatEvent[] {
   const mode = str(line.permissionMode);
-  if (line.subtype === 'status') return mode ? [{ type: 'mode', mode }] : [];
-  if (line.subtype !== 'init') return [];
+  switch (line.subtype) {
+    case 'init':
+      break;
+    case 'status': {
+      // `requesting` or nothing: whatever it was compacting or waiting for is over.
+      const doing: ChatEvent[] =
+        'status' in line ? [{ type: 'doing', doing: line.status === 'compacting' ? { is: 'compacting' } : null }] : [];
+      return [...(mode ? [{ type: 'mode' as const, mode }] : []), ...doing];
+    }
+    case 'thinking_tokens': {
+      const tokens = num(line.estimated_tokens);
+      return tokens === undefined || isSubagents(line) ? [] : [{ type: 'thinking', tokens }];
+    }
+    case 'compact_boundary':
+      return isSubagents(line) ? [] : [{ type: 'compacted' }];
+    case 'api_retry':
+      return isSubagents(line) ? [] : retryEvents(line);
+    default:
+      return taskEvents(line) ?? [];
+  }
   const model = str(line.model);
   return [
     {
@@ -207,6 +284,22 @@ function systemEvents(line: Obj): ChatEvent[] {
     },
   ];
 }
+
+/** Its API refused it for now (from the SDK's types, 2.1.358: none came while this was recorded). */
+function retryEvents(line: Obj): ChatEvent[] {
+  const [attempt, of, inMs] = [line.attempt, line.max_retries, line.retry_delay_ms].map(num);
+  if (attempt === undefined || of === undefined || inMs === undefined) return [];
+  const status = num(line.error_status);
+  const why = RETRY_REASONS.get(line.error) ?? (status ? `Claude's API answered with error ${status}` : "Claude's API can't be reached");
+  return [{ type: 'doing', doing: { is: 'retrying', attempt, of, inMs, why } }];
+}
+
+const RETRY_REASONS = new Map<unknown, string>([
+  ['overloaded', "Claude's API is busy"],
+  ['rate_limit', "Claude's API takes no more for now, by a limit of your plan or your organization"],
+  ['server_error', "Claude's API had an error of its own"],
+  ['authentication_failed', "Claude's API didn't accept the login"],
+]);
 
 /** The text being written. A tool call's input is written the same way and says nothing here: its message has it whole. */
 function liveEvents(event: Obj): ChatEvent[] {
@@ -231,7 +324,7 @@ function requestEvents(line: Obj): ChatEvent[] {
   const id = str(line.request_id);
   if (!id) return []; // nothing to answer it by
   const what = isObj(line.request) ? line.request : {};
-  const ask = what.subtype === 'can_use_tool' ? askOf(id, what) : null;
+  const ask = what.subtype === 'can_use_tool' ? askOf(id, what) : what.subtype === 'elicitation' ? formAskOf(id, what) : null;
   if (ask) return [ask];
   const error = `Dirigent does not know this request: ${str(what.subtype) || 'it has no name'}`;
   return [{ type: 'unknown', answer: { type: 'control_response', response: { subtype: 'error', request_id: id, error } } }];
@@ -262,6 +355,13 @@ function askOf(id: string, r: Obj): ChatEvent | null {
     type: 'ask',
     ask: { ask: { ...about, request: { tool, detail }, input, ...(always ? { always } : {}) }, held: held(suggested) },
   };
+}
+
+/** What an MCP server asks you for. One that can't be shown whole isn't asked: it is told that nobody can answer it. */
+function formAskOf(id: string, r: Obj): ChatEvent | null {
+  const form = formOf(r);
+  const held: Held = { input: {}, suggested: [], ...(form ? { form } : {}) };
+  return form && { type: 'ask', ask: { ask: { id, at: '', form: form.form }, held } };
 }
 
 /** Where Claude Code keeps what a suggestion changes (its `destination`), in words. */

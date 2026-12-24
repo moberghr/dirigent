@@ -1,20 +1,13 @@
 import type { RunsIn } from '../../../core/api-types.js';
-import type {
-  ChatAbout,
-  ChatAsk,
-  ChatCommand,
-  ChatModel,
-  ChatSentMessage,
-  ChatSentState,
-  ChatState,
-} from '../../../core/chat/chat-live.js';
-import { stripAnsi, type ChatMessage } from '../../../core/chat/chat-view.js';
+import type { ChatAbout, ChatAsk, ChatSentMessage, ChatSentState, ChatState } from '../../../core/chat/chat-live.js';
+import { stripAnsi, type ChatMessage, type ChatPage, type ChatRecord } from '../../../core/chat/chat-view.js';
 import type { ChatPageWire } from '../../../core/chat/chat-wire.js';
 
 /**
- * A session in Chat as its page knows it. Pure, but for what the browser keeps (the drafts, and what you sent): what you are
- * writing (drafts, `/` suggestions, the model's and the mode's names), and `Known`, what is put together from the pages of its
- * conversation, the frames of its agent and what you sent (hooks/use-chat.ts brings them, in whatever order they come).
+ * A session in Chat as its page knows it. Pure, but for what the browser keeps (the drafts, and what you sent): the drafts, and
+ * `Known`, what is put together from the pages of its conversation, the frames of its agent and what you sent (hooks/use-chat.ts
+ * brings them, in whatever order they come). What each part of the page makes of it is in a file of its own (chat-status.ts,
+ * chat-tasks.ts, chat-items.ts, chat-composer.ts, chat-panels.ts).
  */
 
 // ---- Drafts ----
@@ -105,67 +98,6 @@ const TURNS_TEXT = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 export const asWritten = (text: string): string =>
   text.replace(TURNS_TEXT, (c) => `<U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}>`);
 
-// ---- Commands, models, modes ----
-
-/**
- * The commands for what is typed: the text is `/` and the start of a name, nothing after it. Best first: a name that starts
- * with it (the whole name before a longer one), an alias that does, one that contains it. [] when there is nothing to suggest.
- */
-export function suggestCommands(text: string, commands: readonly ChatCommand[]): ChatCommand[] {
-  const typed = /^\/([^\s/]*)$/.exec(text)?.[1].toLowerCase();
-  if (typed === undefined) return [];
-  const rank = ({ name, aliases = [] }: ChatCommand): number => {
-    const lower = name.toLowerCase();
-    if (lower === typed) return 0;
-    if (lower.startsWith(typed)) return 1;
-    if (aliases.some((a) => a.toLowerCase().startsWith(typed))) return 2;
-    return lower.includes(typed) ? 3 : 4;
-  };
-  return commands
-    .map((command) => ({ command, rank: rank(command) }))
-    .filter((c) => c.rank < 4)
-    .sort((a, b) => a.rank - b.rank)
-    .map((c) => c.command);
-}
-
-/** Commands that are only a menu: they never work without a terminal. */
-const MENUS = ['permissions', 'login', 'resume', 'theme'];
-
-/** The name of the `/` command a text is; undefined: it isn't one, as a path such as /etc/hosts isn't. */
-const commandIn = (text: string): string | undefined => /^\/(\p{L}[\p{L}\p{N}_:.-]*)(?:\s|$)/u.exec(text)?.[1];
-
-/**
- * The name of a `/` command that isn't among those that work without a terminal; null: not a command, known, or nothing is
- * known yet: then only one that is a menu is named.
- */
-export function needsTerminal(text: string, about: ChatAbout | null): string | null {
-  const name = commandIn(text);
-  if (!name) return null;
-  const typed = name.toLowerCase();
-  // An agent that named no command at all didn't say what it can do.
-  if (!about?.commands.length) return MENUS.includes(typed) ? name : null;
-  const known = about.commands.some((c) => [c.name, ...(c.aliases ?? [])].some((n) => n.toLowerCase() === typed));
-  return known ? null : name;
-}
-
-/**
- * Which of the models is the current one, as its `value`; null: none of them (the bar then shows `current` itself).
- * `chosen`: the value you last picked here, which wins where two stand for the same model.
- */
-export function currentModel(models: readonly ChatModel[], current: string | null, chosen?: string | null): string | null {
-  const same = models.filter((m) => m.value === current || (current !== null && m.resolved === current));
-  return (same.find((m) => m.value === chosen) ?? same.find((m) => m.value === current) ?? same[0])?.value ?? null;
-}
-
-const MODES = new Map([
-  ['default', 'Ask before edits'],
-  ['acceptEdits', 'Accept edits'],
-  ['plan', 'Plan'],
-  ['auto', 'Auto'],
-]);
-/** A permission mode in words; one not known here as it is. */
-export const modeName = (mode: string): string => MODES.get(mode) ?? mode;
-
 // ---- What you sent ----
 
 /** A picture of a message: its id at dirigent web, and its preview's address, which doesn't outlive the page. */
@@ -255,6 +187,8 @@ export interface Known {
   answered: readonly string[];
   /** What you sent that the conversation doesn't have, in that order. */
   sent: SentMessage[];
+  /** Those you take back, by their ids, until that is answered. */
+  takenBack: readonly string[];
   /** What its agent says of the messages it was sent, by their ids; `done` and `lost` for good, also once it names them no more. */
   said: ReadonlyMap<string, ChatSentState>;
   /** What was known of them (`wordsNow`) as the last read of the news began that came to its end. */
@@ -270,6 +204,7 @@ export const NOTHING_KNOWN: Known = {
   block: null,
   answered: [],
   sent: [],
+  takenBack: [],
   said: new Map(),
   checked: new Map(),
 };
@@ -358,9 +293,12 @@ export function withOlder(known: Known, page: ChatPageWire, before: string): Kno
 export function withState(was: Known, state: ChatState): Known {
   const known = withSaid(was, state.sent);
   if (state.work === 'ended') return withoutAgent(known, state.reason ?? null);
+  // An ask doesn't change: told again it is the one that was there, so its card isn't drawn for whatever else did.
+  const asked = was.state?.asks ?? [];
+  const asks = state.asks.map((a) => asked.find((b) => b.id === a.id) ?? a);
   return {
     ...known,
-    state,
+    state: { ...state, asks },
     ended: null,
     block: nextBlock(known, state.live, state.conversation),
     answered: known.answered.filter((id) => state.asks.some((a) => a.id === id)),
@@ -401,15 +339,17 @@ export const withoutWaitingText = (known: Known): Known => (known.block?.over ? 
 /**
  * The text being written, as it is shown. It gives way to its message without a gap and without both at once: the agent
  * says "a message" and "nothing is being written" in either order, and the page reads the message later still. So the text
- * stays until a message that begins with it was read, whatever was said before.
+ * stays until a message that begins with it was read, whatever was said before. One that you stopped has none: it goes with the
+ * line that says so ("Interrupted"), or it would stand under your next message.
  */
 export function liveText({ block, read }: Pick<Known, 'block' | 'read'>): { kind: 'text' | 'thinking'; text: string } | null {
   if (!block) return null;
   const text = stripAnsi(block.text); // as its message has it
   const start = text.trim();
   const messages = read?.messages ?? [];
+  const isIt = (r: ChatRecord) => (r.kind === block.kind && r.text.trim().startsWith(start)) || (block.over && r.kind === 'notice');
   for (let i = messages.length - 1; start && i >= 0 && messages[i].at > block.since; i--) {
-    if (messages[i].records.some((r) => r.kind === block.kind && r.text.trim().startsWith(start))) return null;
+    if (messages[i].records.some(isIt)) return null;
   }
   return { kind: block.kind, text };
 }
@@ -438,8 +378,8 @@ export interface PendingMessage extends SentMessage {
   as: SentAs;
 }
 
-export const pendingOf = (known: Pick<Known, 'sent' | 'said' | 'checked'>): PendingMessage[] =>
-  known.sent.map((m) => ({ ...m, as: sentAs(m, known) }));
+export const pendingOf = (known: Pick<Known, 'sent' | 'said' | 'checked' | 'takenBack'>): PendingMessage[] =>
+  known.sent.filter((m) => !known.takenBack.includes(m.id)).map((m) => ({ ...m, as: sentAs(m, known) }));
 
 /** By what is known now, never by how that came about (the table in docs/specs/2026-12-22-session-chat.md, "Messages on their way"). */
 function sentAs(message: SentMessage, known: Pick<Known, 'said' | 'checked'>): SentAs {
@@ -508,5 +448,31 @@ export function withKept(known: Known, kept: readonly SentMessage[]): Known {
 
 export const withSent = (known: Known, message: SentMessage): Known => ({ ...known, sent: [...known.sent, message] });
 export const withoutSent = (known: Known, id: string): Known => ({ ...known, sent: known.sent.filter((m) => m.id !== id) });
+/** It is hidden at once, as an ask you answered is; refused (`withoutTakenBack`), it is there again. */
+export const withTakenBack = (known: Known, id: string): Known => ({ ...known, takenBack: [...known.takenBack, id] });
+export const withoutTakenBack = (known: Known, id: string): Known => ({
+  ...known,
+  takenBack: known.takenBack.filter((taken) => taken !== id),
+});
 export const withRefusal = (known: Known, id: string, refused: string): Known =>
   known.sent.some((m) => m.id === id) ? { ...known, sent: known.sent.map((m) => (m.id === id ? { ...m, refused } : m)) } : known;
+
+// ---- A subagent's conversation ----
+
+/** What was read of it. Nothing is sent to one, and none is written to it live: its file is all there is. */
+export type AgentRead = Pick<ChatPage, 'messages' | 'before' | 'after'>;
+
+/** Its newest page, or one of news. */
+export function withAgentNews(read: AgentRead | null, { messages, before, after, reset }: ChatPage): AgentRead {
+  if (!read?.after || reset) return { messages, before, after };
+  const last = read.messages.at(-1)?.at ?? -1;
+  const news = messages.filter((m) => m.at > last);
+  return { messages: news.length ? [...read.messages, ...news] : read.messages, before: read.before, after };
+}
+
+/** The page that was asked for `from`, in front; thrown away when it was read anew meanwhile. */
+export function withAgentOlder(read: AgentRead | null, page: ChatPage, from: string): AgentRead | null {
+  if (!read || page.reset || read.before !== from) return read;
+  const first = read.messages[0]?.at ?? Infinity;
+  return { ...read, messages: [...page.messages.filter((m) => m.at < first), ...read.messages], before: page.before };
+}

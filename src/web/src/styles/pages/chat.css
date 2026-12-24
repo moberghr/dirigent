@@ -1,10 +1,23 @@
-/* ── A session in Chat (components/Chat/ChatView.tsx, ChatMessages.tsx, ChatAsk.tsx) ────────────────────────
-   The box you write in and the line over it have a stylesheet of their own (chat-composer.css). */
+/* ── A session in Chat: the frame (components/Chat/ChatView.tsx) ────────────────────────────────────────────
+   Each part has a stylesheet of its own (chat-messages, chat-running, chat-status, chat-composer, chat-panels). For all of them:
 
-/* The list takes what the asks, the troubles and the box leave. */
+    1. One column. Every part is as wide as the text (--wd-chat-w) and starts and ends on its edges; nothing is wider.
+    2. One radius for what stands in it: --radius-xl for the box, a prompt, a panel, a card. In those: --radius, --radius-sm.
+    3. Two surfaces: the page (--bg) and what is on it (--wd-chat-surface). Lines are --wd-chat-line. No third grey, no gradient.
+    4. One accent, for what you can press next, the focus and the caret. --cue* only for what waits for you. Red only for a failure.
+    5. Type does the work: text 14, what is about it 12 and muted, a name in it 600. No capitals, no fourth size.
+    6. What an agent says stands on the page itself; a frame is for what you do something with. Never a frame in a frame.
+    7. Quiet until needed: tools of a row show when you point at it or come to it with a key, and where nothing can point.
+    8. Nothing jumps. What comes and goes has its place kept, opens over the page, or grows at the end you aren't reading.
+    9. Space in steps of the scale: 8 in a part, 12 between parts, 24 between two turns. Room before a line, a line before a box.
+   10. From 320 px up words give way with an ellipsis or wrap, never a button; motion only for who wants it, 150 ms at most. */
+
 .wd-chat {
   /* The column of text and the box you write in: as wide as text reads well. */
-  --wd-chat-w: 80ch;
+  --wd-chat-w: 96ch;
+  /* What stands on the page: a step from it in every theme, light or dark, without a colour of its own. */
+  --wd-chat-surface: color-mix(in srgb, var(--fg) 4%, var(--bg));
+  --wd-chat-line: color-mix(in srgb, var(--fg) 14%, var(--bg));
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -14,13 +27,41 @@
   background: var(--bg);
   color: var(--fg);
   font-size: var(--text-lg);
-  line-height: 1.5;
+  line-height: 1.55;
 }
+.wd-chat-head,
+.wd-chat-column,
+.wd-chat-dock {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: calc(var(--wd-chat-w) + 2 * var(--space-6));
+  margin: 0 auto;
+  /* A phone, a narrow window, a narrow split: the edges give way first. */
+  padding: 0 clamp(var(--space-2), 3%, var(--space-6));
+}
+/* The conversation keeps room for a scroll bar on both sides (`usePlace` measures it): so do these, or the box would be wider than
+   the text in a narrow window. */
+.wd-chat-head,
+.wd-chat-dock {
+  width: calc(100% - 2 * var(--wd-chat-gutter, 0px));
+}
+.wd-chat-head {
+  flex: none;
+}
+
+/* ── The conversation's place: it takes what the rest leaves ── */
+
 .wd-chat-frame {
   position: relative;
+  container: chat-frame / inline-size;
   display: flex;
   flex: 1 1 0;
   min-height: 96px;
+}
+/* In a low window what it asks goes before what it said: else the box's foot is off the page. (`data-asks` and not a `:has()`,
+   which would look through the whole conversation at every key.) */
+.wd-chat[data-asks] .wd-chat-frame {
+  min-height: 0;
 }
 /* No scroll anchoring of the browser's: ChatView keeps what you read in its place itself (usePlace), and two would move it
    twice. Room for a scroll bar on both sides, so the column stands over the box you write in. */
@@ -36,34 +77,81 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.wd-chat-column,
-.wd-chat-asks,
-.wd-chat-troubles,
-.wd-chat-foot {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: calc(var(--wd-chat-w) + 2 * var(--space-4));
-  margin: 0 auto;
-  padding: 0 var(--space-4);
-}
 .wd-chat-column {
-  padding-block: var(--space-4);
+  padding-block: var(--space-4) var(--space-6);
   overflow-wrap: anywhere;
 }
 .wd-chat-older {
   display: block;
-  margin: 0 auto var(--space-3);
+  margin: 0 auto var(--space-4);
 }
 .wd-chat-empty {
-  padding: var(--space-8) 0;
+  max-width: 48ch;
+  margin: 0 auto;
+  padding: 18vh 0 var(--space-8);
   text-align: center;
 }
 .wd-chat-newest {
   position: absolute;
-  bottom: var(--space-3);
+  bottom: var(--space-2);
   left: 50%;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
   transform: translateX(-50%);
 }
+/* Narrow, it would cover half a line of the text: at the side, and the arrow alone. */
+@container chat-frame (max-width: 480px) {
+  .wd-chat-newest {
+    /* Where the column ends: its padding, and the room for the scroll bar. */
+    right: calc(clamp(var(--space-2), 3%, var(--space-6)) + var(--wd-chat-gutter, 0px));
+    left: auto;
+    transform: none;
+  }
+  .wd-chat-newest-words {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+/* ── The dock: all that stands under the conversation. Short of room its prompts scroll, the box stays whole ── */
+
+.wd-chat-dock {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+  padding-bottom: var(--space-4);
+}
+.wd-chat-dock > * {
+  flex: none;
+  min-width: 0;
+}
+.wd-chat-dock > .wd-chat-asks {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 120px;
+  max-height: 60vh;
+  overflow-y: auto;
+  border-radius: var(--radius-xl);
+}
+.wd-chat-dock > .wd-chat-asks[hidden] {
+  display: none;
+}
+/* The panel that is open stands on its top edge. */
+.wd-chat-box {
+  position: relative;
+}
+.wd-chat-archived {
+  padding-top: var(--space-2);
+  text-align: center;
+}
+
+/* ── What several parts have ── */
 
 .wd-chat-quiet {
   margin: 0;
@@ -75,434 +163,116 @@
   color: var(--del-fg);
   font-size: var(--text-sm);
 }
-
-/* ── The conversation (ChatMessages.tsx) ── */
-
-.wd-chat-messages {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-/* One out of view isn't laid out or painted: a conversation of thousands scrolls like a short one. It clips what sticks out
-   of it, so the room for a focus ring is inside, and its text still starts where the column does. Once drawn, its height is
-   remembered. */
-.wd-chat-item {
-  min-width: 0;
-  margin: 0 calc(-1 * var(--space-1));
-  padding: var(--space-1);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 48px;
-}
-/* The newest are always laid out. A message that takes the live text's place would else be 48px high for a moment: the browser
-   moves the list up to fit, and once it is as high as the text was, nothing has changed its size, so nobody is told. */
-.wd-chat-item:nth-last-child(-n + 12) {
-  content-visibility: visible;
-}
-
-.wd-chat-you {
-  margin-top: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-lg);
-  background: var(--current);
-  white-space: pre-wrap;
-}
-.wd-chat-command {
-  font-family: var(--font-mono);
-  font-size: var(--text-md);
-}
-.wd-chat-picture {
-  display: block;
-  max-width: 100%;
-}
-.wd-chat-picture img {
-  display: block;
-  max-width: 100%;
-  max-height: 240px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-.wd-chat-picture-large {
-  max-width: 100%;
-  max-height: 75vh;
-  margin: 0 auto;
-  object-fit: contain;
-}
-.wd-chat-notice {
-  text-align: center;
-}
-.wd-chat-pending {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-1);
-}
-.wd-chat-pending .wd-chat-you {
-  color: var(--muted);
-}
-.wd-chat-pending-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin: var(--space-2) 0 var(--space-1);
-}
-
-/* A line that unfolds: a tool call, thinking, a record as it came. */
-.wd-chat-fold {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  width: 100%;
-  min-width: 0;
-}
-.wd-chat-fold-mark {
-  flex: none;
-  color: var(--muted);
-}
-/* Pointed at: a whole line underlined, its marks and gaps too, is hard to read. */
-.wd-chat-fold:hover:not(:disabled) {
-  text-decoration: none;
-}
-.wd-chat-fold:hover :is(.wd-chat-fold-mark, .wd-chat-tool-about) {
-  color: var(--fg);
-}
-.wd-chat-fold-body {
+/* What is wrong, or runs out, and what to do about it. Always there, so a screen reader hears what comes into it; empty, it
+   takes no room. */
+.wd-chat-notices {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  margin: var(--space-1) 0 var(--space-2) 5px;
-  padding-left: var(--space-3);
-  border-left: 1px solid var(--border);
 }
-.wd-chat-thought {
-  white-space: pre-wrap;
+.wd-chat-notices:empty {
+  margin-top: calc(-1 * var(--space-2));
 }
-
-.wd-chat-tool-name,
-.wd-chat-tool-about {
-  min-width: 0;
-  overflow: hidden;
-  font-size: var(--text-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.wd-chat-tool-name {
-  flex: 0 1 auto;
-  max-width: 50%;
-  font-weight: 600;
-}
-.wd-chat-tool-about {
-  flex: 1 1 0;
-  color: var(--muted);
-  font-family: var(--font-mono);
-}
-/* Its hidden word ("done") is placed in it, not somewhere up the page. */
-.wd-chat-tool-state {
-  position: relative;
-  flex: none;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-.wd-chat-tool-running .wd-chat-tool-glyph {
-  color: var(--add-fg);
-}
-.wd-chat-tool-failed {
-  color: var(--del-fg);
-}
-.wd-chat-tool-waiting {
-  color: var(--cue-fg);
-  font-weight: 600;
-}
-
-/* What a tool got and what it printed: text in a box that scrolls within itself. */
-.wd-chat-input {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.wd-chat-pre {
-  max-height: 360px;
-  margin: 0;
-  padding: var(--space-2);
-  overflow: auto;
-  border-radius: var(--radius);
-  background: var(--code-bg);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-.wd-chat-pre-bad {
-  color: var(--del-fg);
-}
-.wd-chat-path {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-}
-.wd-chat-line,
-.wd-chat-line-added,
-.wd-chat-line-removed {
-  display: block;
-}
-.wd-chat-line-added {
-  background: var(--add-bg);
-}
-.wd-chat-line-removed {
-  background: var(--del-bg);
-}
-
-/* ── An agent's text: Markdown on the page itself ── */
-
-.wd-chat-text {
-  position: relative;
-}
-.wd-chat-text :is(p, ul, ol, dl, blockquote, table, pre, details) {
-  margin: 0 0 var(--space-2);
-}
-.wd-chat-text > div > :last-child {
-  margin-bottom: 0;
-}
-.wd-chat-text :is(h1, h2, h3, h4, h5, h6) {
-  margin: var(--space-4) 0 var(--space-2);
-  font-size: var(--text-lg);
-  line-height: 1.3;
-}
-.wd-chat-text h1 {
-  font-size: var(--text-title);
-}
-.wd-chat-text h2 {
-  font-size: var(--text-xl);
-}
-.wd-chat-text > div > :first-child {
-  margin-top: 0;
-}
-.wd-chat-text :is(ul, ol) {
-  padding-left: var(--space-6);
-}
-.wd-chat-text li > :is(ul, ol) {
-  margin-bottom: 0;
-}
-.wd-chat-text blockquote {
-  padding-left: var(--space-3);
-  border-left: 3px solid var(--border);
-  color: var(--muted);
-}
-.wd-chat-text hr {
-  margin: var(--space-4) 0;
-  border: 0;
-  border-top: 1px solid var(--border);
-}
-.wd-chat-text a[href] {
-  color: var(--accent);
-}
-/* Its cells wrap, a heading not within a word. One with more columns than there is room for scrolls within itself. */
-.wd-chat-text table {
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
-  border-collapse: collapse;
-  font-size: var(--text-md);
-}
-.wd-chat-text :is(th, td) {
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--border);
-}
-.wd-chat-text th {
-  overflow-wrap: normal;
-}
-.wd-chat-text code {
-  padding: 1px var(--space-1);
-  border-radius: var(--radius-sm);
-  background: var(--code-bg);
-  font-family: var(--font-mono);
-  font-size: 0.9em;
-}
-/* Code keeps its lines: the block scrolls sideways, never the page. */
-.wd-chat-text pre {
-  padding: var(--space-3);
-  overflow-x: auto;
-  border-radius: var(--radius);
-  background: var(--code-bg);
-  line-height: 1.45;
-  overflow-wrap: normal;
-}
-.wd-chat-text pre code {
-  padding: 0;
-  background: none;
-  font-size: var(--text-sm);
-}
-.wd-chat-code {
-  position: relative;
-  margin-bottom: var(--space-2);
-}
-.wd-chat-code pre {
+.wd-chat-notices > .wd-chat-bad {
   margin: 0;
 }
-
-/* Copy: a block's at its top, a message's at its end. Out of the way until you point at it or come to it with the keyboard. */
-.wd-chat-copy {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  border-radius: var(--radius);
-  background: var(--bg);
-  opacity: 0;
-}
-.wd-chat-code .wd-chat-copy {
-  top: var(--space-1);
-  right: var(--space-1);
-  bottom: auto;
-}
-.wd-chat-text:hover > .wd-chat-copy,
-.wd-chat-code:hover > .wd-chat-copy,
-.wd-chat-copy:focus-within {
-  opacity: 1;
-}
-/* A last block of code leaves the message's own button its place. */
-.wd-chat-text > div > .wd-chat-code:last-child {
-  padding-bottom: var(--control-h);
-}
-@media (hover: none) {
-  .wd-chat-copy {
-    opacity: 1;
-  }
-  .wd-chat-text {
-    padding-bottom: var(--control-h);
-  }
-}
-
-/* What is being written: a caret where its text ends, so in the last block of all, however deep in lists and quotes, and not in
-   an item behind another block: that would be a line of its own. A table has no place for one, nor has code, which marked
-   ends with a line break. */
-.wd-chat-live > div:empty::after,
-.wd-chat-live
-  :is(p, h1, h2, h3, h4, h5, h6, li):last-child:not(
-    .wd-chat-live :not(:last-child) *,
-    :has(> :is(p, h1, h2, h3, h4, h5, h6, ul, ol, pre, blockquote, table):last-child)
-  )::after {
-  content: '';
-  display: inline-block;
-  width: 2px;
-  height: 1em;
-  margin-left: 2px;
-  background: var(--accent);
-  vertical-align: -2px;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .wd-chat-live ::after {
-    animation: wd-chat-blink 1.1s steps(2, jump-none) infinite;
-  }
-  .wd-chat-tool-running .wd-chat-tool-glyph {
-    animation: wd-chat-blink 1.4s ease-in-out infinite alternate;
-  }
-}
-@keyframes wd-chat-blink {
-  to {
-    opacity: 0.25;
-  }
-}
-
-/* ── What it asks you (ChatAsk.tsx): the one place here in the cue's colour, with the calls that wait ── */
-
-.wd-chat-asks {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  max-height: 65%;
-  min-height: 0;
-  padding-block: var(--space-2);
-  overflow-y: auto;
-}
-.wd-chat-asks[hidden] {
-  display: none;
-}
-.wd-chat-ask {
-  flex: none;
-  padding: var(--space-3);
-  border: 1px solid var(--cue);
-  border-radius: var(--radius-lg);
-  background: var(--cue-bg);
-  overflow-wrap: anywhere;
-}
-.wd-chat-ask-title {
-  position: relative;
-  margin: 0 0 var(--space-2);
-  font-weight: 600;
-}
-.wd-chat-ask-body {
-  max-height: 36vh;
-  overflow-y: auto;
-}
-.wd-chat-ask-body .wd-chat-pre {
-  max-height: none;
-}
-.wd-chat-ask-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin: var(--space-3) 0 var(--space-1);
-}
-.wd-chat-question {
-  min-width: 0;
-  margin: 0 0 var(--space-3);
-  padding: 0;
-  border: 0;
-}
-.wd-chat-question legend {
-  padding: 0;
-}
-.wd-chat-option {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  padding: var(--space-1) 0;
-  cursor: pointer;
-}
-.wd-chat-option-about {
-  display: block;
-}
-.wd-chat-words {
-  width: 100%;
-  margin-top: var(--space-1);
-}
-
-/* ── What is wrong ── */
-
-.wd-chat-trouble {
+.wd-chat-notice-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-2) var(--space-3);
-  margin: var(--space-2) 0;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--warn-fg);
-  border-radius: var(--radius);
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border-radius: var(--radius-xl);
+  background: var(--wd-chat-surface);
   font-size: var(--text-md);
   overflow-wrap: anywhere;
 }
-.wd-chat-trouble > div {
+.wd-chat-notice-line > :first-child {
   flex: 1 1 24ch;
   min-width: 0;
 }
-.wd-chat-trouble p {
+.wd-chat-notice-line p {
   margin: 0;
 }
 
-.wd-chat-foot {
-  flex: none;
-  padding-bottom: var(--space-3);
+/* The dot of something that runs. */
+@keyframes wd-chat-pulse {
+  to {
+    opacity: 0.3;
+  }
 }
-.wd-chat-archived {
-  padding-top: var(--space-2);
+/* A button that is a whole line: underlined, its signs and gaps too, it is hard to read. */
+:is(.wd-chat-fold, .wd-chat-task-what):hover:not(:disabled) {
+  text-decoration: none;
 }
 
-/* A phone, or a narrow window: the edges give way first. In a narrow split the column has no width of its own to lose. */
+/* ── The switch, in the session's strip (RunsInSwitch.tsx) ── */
+
+/* The right end of the strip on that tab: the switch, Dictate, Open side pane. Short of room it goes under the tabs, whole. */
+.wd-session-strip-end {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1) var(--space-4);
+  margin: var(--space-1) 0 var(--space-1) auto;
+}
+.wd-session-strip-end > :is(.wd-session-dictate, .wd-session-beside) {
+  margin-left: 0;
+}
+.wd-session-subtabs:has(.wd-runs-in) {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+/* What the switch says, over what is below it. */
+.wd-runs-in-said {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  right: 0;
+  z-index: 30;
+  width: max-content;
+  max-width: min(420px, 100vw - 2 * var(--space-6));
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+/* Nothing to see, but not display: none, which would take it from a screen reader too. */
+.wd-runs-in-said:empty {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+.wd-runs-in-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  border-color: var(--del-fg);
+  color: var(--del-fg);
+}
+.wd-runs-in-error p {
+  margin: 0;
+  padding: var(--space-1) 0;
+}
+
+/* ── Beside the side pane: as narrow as the terminal's place gets (dashboard.css, .wd-term-split) ── */
+
+.wd-term-split-shown > .wd-chat {
+  flex: 1 1 0;
+  min-width: 240px;
+}
+/* Kept behind another tab. */
+.wd-term-split[hidden] {
+  display: none;
+}
+
 @media (max-width: 700px) {
-  .wd-chat-column,
-  .wd-chat-asks,
-  .wd-chat-troubles,
-  .wd-chat-foot {
-    padding-inline: var(--space-2);
+  .wd-chat-dock {
+    padding-bottom: var(--space-2);
   }
 }

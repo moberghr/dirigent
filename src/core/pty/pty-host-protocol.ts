@@ -31,9 +31,11 @@ export const PROTOCOL_VERSION = 2;
  * sign-in again at its next start, so none is started in one (pty-pool.ts `startConnectionLogin`).
  * `chat`: a spawn's `form: 'chat'` runs its agent without a terminal, with the calls and the WebSocket that go with it — a
  * host without it would start a terminal instead, so a session in Chat isn't started in one.
+ * `chat-ask`: what a page asks of an agent in Chat and has it do (`ChatQuery`, `ChatAct`: `POST /ptys/:id/chat-ask`,
+ * `/chat-do`), its effort, a no with words, and all of `ChatState`; a host without it has the rest of Chat.
  * A client asks before sending something an older host would silently drop (pty-pool.ts).
  */
-export const HOST_FEATURES = ['agentEnv', 'halt', 'tickets', 'type', 'answer', 'loginIds', 'chat'] as const;
+export const HOST_FEATURES = ['agentEnv', 'halt', 'tickets', 'type', 'answer', 'loginIds', 'chat', 'chat-ask'] as const;
 export type HostFeature = (typeof HOST_FEATURES)[number];
 
 /** What a spawn is answered that was stopped while it waited for the agent before it to be gone (`PtyRegistry.start`): nothing was started. */

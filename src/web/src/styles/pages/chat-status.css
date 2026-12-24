@@ -1,0 +1,116 @@
+/* ── A session in Chat: where you are (components/Chat/ChatWhere.tsx), what its agent does now (ChatStatus.tsx), how full its
+   context is (ChatContext.tsx; its panel: chat-panels.css). The frame: chat.css ──────────────────────────────────────── */
+
+/* One line at the head: what the page's own header doesn't say. */
+.wd-chat-where {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: var(--control-h-lg);
+  border-bottom: 1px solid var(--wd-chat-line);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.wd-chat-where-place {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.wd-chat-where-folder {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+/* Short of room its start goes: the end says which one it is. The path itself is still written from left to right (<bdi>). */
+.wd-chat-where-path {
+  min-width: 0;
+  overflow: hidden;
+  direction: rtl;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Its place is kept while it doesn't show. */
+@media (hover: hover) {
+  .wd-chat-where:not(:hover, :focus-within) .wd-chat-where-open {
+    opacity: 0;
+  }
+}
+.wd-chat-where-changed {
+  flex: none;
+  color: inherit;
+  text-decoration: none;
+}
+.wd-chat-where-changed:hover {
+  color: var(--fg);
+  text-decoration: underline;
+}
+.wd-chat-where-added {
+  color: var(--add-fg);
+}
+.wd-chat-where-deleted {
+  color: var(--del-fg);
+}
+
+/* The line over the box is always as high, so the box stays where it is as its words come and go. */
+.wd-chat-status {
+  container: chat-status / inline-size;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+  height: var(--control-h-sm);
+  /* Its words start where the box's do, inside its border. */
+  padding: 0 calc(var(--space-4) + 1px);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.wd-chat-status p {
+  margin: 0;
+}
+.wd-chat-status-now {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.wd-chat-status-is,
+.wd-chat-status-counts {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+/* Short of room its words give way before its numbers: why it waits can be long, and when it goes on is what you look for. */
+.wd-chat-status-is {
+  flex-shrink: 1000;
+}
+.wd-chat-status-counts {
+  font-variant-numeric: tabular-nums;
+}
+.wd-chat-status-queued {
+  flex: none;
+}
+/* The messages themselves say that they wait. */
+@container chat-status (max-width: 360px) {
+  .wd-chat-status-queued {
+    display: none;
+  }
+}
+.wd-chat-status-waits .wd-chat-status-now {
+  color: var(--cue-fg);
+  font-weight: 600;
+}
+
+/* ── How full its context is ── */
+
+/* As large as the settings beside it. */
+.wd-chat-context-words {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}

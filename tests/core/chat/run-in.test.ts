@@ -23,6 +23,8 @@ function world(form: RunsIn, runs: RunsIn | null = form, over: Partial<RunInDeps
     s: inForm(form) as WorktreeSession | null,
     runs,
     log: [] as string[],
+    /** The conversation it is recorded in. */
+    in: 'one' as string | null,
     form: (): RunsIn => w.s?.runsIn ?? 'terminal',
   };
   const deps: RunInDeps = {
@@ -39,6 +41,14 @@ function world(form: RunsIn, runs: RunsIn | null = form, over: Partial<RunInDeps
       w.log.push(`record ${to}`);
       if (!w.s) return false;
       w.s = inForm(to, { archivedAt: w.s.archivedAt });
+      return true;
+    },
+    conversations: () => [{ id: 'one' }, { id: 'two' }],
+    conversation: () => w.in,
+    recordConversation: (_s, id) => {
+      w.log.push(`record ${id}`);
+      if (!w.s) return false;
+      w.in = id;
       return true;
     },
     stop: async () => {
@@ -117,6 +127,76 @@ describe('switching', () => {
     const meanwhile = async () => ((other.w.runs = 'terminal'), null);
     expect(await createRunIn({ ...other.deps, chatRefusal: meanwhile })('s', 'chat')).toMatchObject({ ok: false, working: true });
     expect(other.w.log).toEqual([]);
+  });
+});
+
+describe('going on in another conversation of its folder', () => {
+  const inChat = (over: Partial<RunInDeps> = {}, runs: RunsIn | null = 'chat') => world('chat', runs, over);
+
+  it('idle: recorded, stopped, recorded once more, and started in it', async () => {
+    const { w, runIn } = inChat();
+    expect(await runIn.conversation('s', 'two')).toEqual({ ok: true, id: 'two', how: 'restarted' });
+    // The last hook of the one that is stopped records the conversation that one was in.
+    expect(w.log).toEqual(['record two', 'stop', 'record two', 'start chat']);
+    expect([w.in, w.runs]).toEqual(['two', 'chat']);
+    expect(await runIn.conversation('s', 'two')).toEqual({ ok: true, id: 'two', how: 'same' });
+  });
+
+  it('not running: only recorded; its next start is in it', async () => {
+    const { w, runIn } = inChat({ busy: async () => true }, null);
+    expect(await runIn.conversation('s', 'two')).toEqual({ ok: true, id: 'two', how: 'recorded' });
+    expect(w.log).toEqual(['record two']);
+  });
+
+  it('working: asks first; with force it is done', async () => {
+    const { w, runIn } = inChat({ busy: async () => true });
+    expect(await runIn.conversation('s', 'two')).toMatchObject({ ok: false, status: 409, working: true });
+    expect(w.log).toEqual([]);
+    expect(await runIn.conversation('s', 'two', { force: true })).toMatchObject({ ok: true, how: 'restarted' });
+  });
+
+  it('one that is none of its own, or a session in Terminal: refused, with nothing touched', async () => {
+    const { w, runIn } = inChat();
+    for (const id of ['three', '', '../one']) expect(await runIn.conversation('s', id), id).toMatchObject({ ok: false, status: 404 });
+    expect(await runIn.conversation('nobody', 'two')).toMatchObject({ ok: false, status: 404 });
+    expect(w.log).toEqual([]);
+    const terminal = world('terminal');
+    expect(await terminal.runIn.conversation('s', 'two')).toMatchObject({
+      ok: false,
+      status: 409,
+      error: expect.stringContaining('/resume'),
+    });
+    const archived = inChat();
+    archived.w.s = inForm('chat', { archivedAt: '2026-12-24T00:00:00Z' });
+    expect(await archived.runIn.conversation('s', 'two')).toMatchObject({ ok: false, status: 409 });
+    expect([...terminal.w.log, ...archived.w.log]).toEqual([]);
+  });
+
+  it('it doesn’t start there: back in the one it had, running, and says so', async () => {
+    const { w, deps } = inChat();
+    const start = async (id: string) => {
+      if (w.in === 'two') throw new Error('No conversation found');
+      await deps.start(id);
+    };
+    const r = await createRunIn({ ...deps, start }).conversation('s', 'two');
+    expect(r).toMatchObject({ ok: false, status: 502 });
+    expect(errorOf(r)).toBe(
+      "its agent couldn't be started in that conversation (No conversation found); it stays in the conversation it had, where its agent runs",
+    );
+    expect([w.in, w.runs]).toEqual(['one', 'chat']);
+  });
+
+  it('one switch at a time, of either kind', async () => {
+    const { w, runIn } = inChat();
+    const first = runIn.conversation('s', 'two');
+    expect(runIn.switching('s')).toBe(true);
+    const other = await runIn('s', 'terminal');
+    expect(other).toMatchObject({ ok: false, status: 409 });
+    expect(errorOf(other)).toContain('switched to another conversation right now');
+    expect(await runIn.conversation('s', 'one')).toMatchObject({ ok: false, status: 409 });
+    expect(await runIn.conversation('s', 'two')).toEqual(await first);
+    expect(w.log.filter((l) => l === 'stop')).toHaveLength(1);
+    expect(runIn.switching('s')).toBe(false);
   });
 });
 

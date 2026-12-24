@@ -2,7 +2,7 @@
  * A stand-in for Claude Code without a terminal (`claude -p --input-format stream-json --output-format stream-json
  * --permission-prompt-tool stdio …`), for tests of a session in Chat. It speaks the lines recorded from the real one
  * (2.1.356, 2026-12-22, and what becomes of a message 2.1.357, 2026-12-23; docs/specs/2026-12-22-session-chat.md, "The
- * lines themselves") in their recorded order, with made-up ids, and no model behind it: what it does is chosen by words in
+ * lines themselves"; tasks, questions and acts 2.1.358, 2026-12-24-chat-complete.md) in their recorded order, with made-up ids, and no model behind it: what it does is chosen by words in
  * the message.
  *
  * Starting it. Put it on a PATH as `claude`: on Windows a `claude.cmd` beside a copy of this file, holding
@@ -11,13 +11,20 @@
  *
  * Words in a message (several may be combined where that makes sense: "stay slow"):
  *   (none of these)    answers "You said: <the message>", piece by piece; says how many pictures came with it
- *   think              a thinking block first (its text is empty, as the real one's)
+ *   think              a thinking block first (its text is empty, as the real one's), and how much it thinks
  *   slow               counts "1 2 3 …" until it is interrupted
  *   ask                asks to write a.txt, then says what became of it
  *   two asks           two calls in one message, a.txt and b.txt: the second is asked once the first is answered
  *   background         as a subagent that works on in the background would: asks to write a.txt, and its turn ends all the
  *                      same, that ask still waiting (NOT recorded)
  *   question           a question menu: "Which size?" (one) and "Which colours?" (several); then repeats the answers
+ *   form               an MCP server's form (`city`, `nights`), then says what it was answered
+ *   task               starts a command that runs on in the background, and its turn ends; "task ends" ends them all by
+ *                      themselves, "task fails" too, but as failed
+ *   subagent           a subagent its turn waits for, until it is stopped or put in the background
+ *   compact            compacts its context
+ *   retry              its API refuses it once, for 50 ms
+ *   limits             says what is used of the plan
  *   unknown request    asks something of its own that nobody knows, waits for the answer, and says it
  *   garbage            lines that aren't JSON, and JSON of no known shape, before it answers
  *   huge               answers with one line of 8 MB, of two-byte letters
@@ -35,11 +42,16 @@
  * A message during a turn waits for its end. All that wait then are ONE turn, one line in the conversation under the last
  * one's id, and each is said to be started and completed; a / command is a turn of its own. A turn that is cut ends with
  * `cancelled` for its messages. A denied call ends the turn when the answer says `interrupt`.
- * An interrupt before the turn of a message has started is answered like any other, and stops nothing.
+ * An interrupt before the turn of a message has started is answered like any other, and stops nothing. What runs in the
+ * background ends with an interrupt, unless `initialize` said `perTaskStopAffordance` (as the SDK's types have it).
  * The end of its input ends it: at once when idle, in the middle of a turn only 5.1 s later.
  *
  * Requests it answers: initialize, interrupt, set_permission_mode, set_model (the model "no-answer": never answered;
- * "slow-answer": the small one, 200 ms later); anything else with an error, and so a mode or a model it doesn't have. "Don't
+ * "slow-answer": the small one, 200 ms later), apply_flag_settings (an effort), get_settings, get_context_usage (1000 tokens
+ * more with each turn), get_usage, file_suggestions, get_task_output, list_permission_rules, mcp_status, mcp_toggle,
+ * mcp_reconnect (the server "slow": never answered), stop_task, background_tasks, cancel_async_message, rewind_files (only
+ * with file checkpoints on); anything else with an error, and so a mode or a model it doesn't have. What it says holds what
+ * the real one's does and nobody may be told: the marked "hush". "Don't
  * ask again" (`updatedPermissions` with a `setMode`) puts it in that mode; in acceptEdits it asks before no write. It never
  * writes the files it is asked for.
  *
@@ -88,6 +100,8 @@ const MODELS = [
     displayName: 'Default (recommended)',
     description: 'Large 1',
     supportsAutoMode: true,
+    supportsEffort: true,
+    supportedEffortLevels: ['low', 'medium', 'high', 'max'],
   },
   { value: 'small', resolvedModel: 'claude-small-1', displayName: 'Small 1', description: 'Fastest for quick answers' },
   { value: 'claude-large-0', resolvedModel: 'claude-large-0', displayName: 'Large 0', description: 'The one before', overflow: true },
@@ -111,6 +125,12 @@ const resumed = args.includes('--resume') ? args[args.indexOf('--resume') + 1] :
 let session = resumed ?? randomUUID();
 let model = 'claude-large-1';
 let mode = 'default';
+let effort = 'high';
+/** Whoever talks to it can stop each task by itself. */
+let stopsEach = false;
+/** Its MCP servers: whether each is on. */
+const servers = new Map([['tiny', true]]);
+let turns = 0;
 
 const projectDir = path.join(
   process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'),
@@ -165,6 +185,7 @@ const result = (what) =>
     is_error: false,
     num_turns: 1,
     permission_denials: [],
+    ...(turn ? { duration_ms: Date.now() - turn.since } : {}),
     ...what,
     type: 'result',
     queued_turn_count: 0,
@@ -200,7 +221,11 @@ async function write(pieces, { thinking = false } = {}) {
   if (thinking) {
     stream({ type: 'content_block_start', index, content_block: { type: 'thinking', thinking: '', signature: '' } });
     stream({ type: 'content_block_delta', index, delta: { type: 'thinking_delta', thinking: '', estimated_tokens: 50 } });
-    await pause(5 * PIECE_MS);
+    for (const n of [50, 100, 150]) {
+      say({ type: 'system', subtype: 'thinking_tokens', estimated_tokens: n, estimated_tokens_delta: 50 });
+      await pause(PIECE_MS);
+    }
+    await pause(2 * PIECE_MS);
     agentBlock(id, { type: 'thinking', thinking: '', signature: 'c2lnbmF0dXJl' });
     stream({ type: 'content_block_stop', index });
     index++;
@@ -335,6 +360,82 @@ async function askQuestions() {
   await write(words(refused ?? `You answered ${answers.join(', ')}`));
 }
 
+/** What an MCP server asks for. */
+async function askForm() {
+  const requested_schema = {
+    type: 'object',
+    properties: { city: { type: 'string', title: 'City' }, nights: { type: 'integer', minimum: 1 } },
+    required: ['city'],
+  };
+  const what = { subtype: 'elicitation', mcp_server_name: 'tiny', message: 'Where to?', mode: 'form', requested_schema };
+  const { response } = await request({ ...what, property_order: ['city', 'nights'] });
+  await write(words(`The form was answered: ${JSON.stringify(response)}`));
+}
+
+// ---- What it runs beside its words -----------------------------------------------------------------------------------
+
+/** Those that run: id → its lines' fields, whether in the background, and what it is that waits for it. */
+const tasks = new Map();
+const system = (subtype, what) => say({ type: 'system', subtype, ...what });
+const listTasks = () =>
+  system('background_tasks_changed', {
+    tasks: [...tasks].filter(([, t]) => t.background).map(([task_id, { about }]) => ({ task_id, ...about, start_time: Date.now() })),
+  });
+
+function startTask(background, about, done = () => {}) {
+  const id = `t${randomUUID().slice(0, 8)}`;
+  const toolId = `toolu_${randomUUID().replaceAll('-', '')}`;
+  tasks.set(id, { about, toolId, background, done });
+  // The list is written before the one it lists is said to start, as recorded.
+  if (background) listTasks();
+  system('task_started', { task_id: id, tool_use_id: toolId, ...about, is_backgrounded: background });
+  return id;
+}
+
+/** Its end: a notification for one its turn waited for; the change, the notification, then the list for one in the background. */
+function endTask(id, status) {
+  const { toolId, background, done } = tasks.get(id);
+  tasks.delete(id);
+  if (background)
+    system('task_updated', { task_id: id, patch: { status: status === 'stopped' ? 'killed' : status, end_time: Date.now() } });
+  system('task_notification', { task_id: id, tool_use_id: toolId, status, summary: 'It ended', output_file: '/tmp/hush' });
+  if (background) listTasks();
+  done(status);
+}
+
+const COMMAND = { task_type: 'local_bash', description: 'Watch the files' };
+const AGENT = { task_type: 'local_agent', description: 'Look around', subagent_type: 'Explore' };
+
+/** One its turn waits for: ended by a stop, or goes on without it. */
+async function runSubagent() {
+  let id;
+  const over = new Promise((resolve) => (id = startTask(false, AGENT, resolve)));
+  const cut = new Promise((_, reject) => {
+    turn.stop.signal.addEventListener('abort', () => reject(turn.stop.signal.reason), { once: true });
+  });
+  const { toolId } = tasks.get(id);
+  for (let n = 1; n <= 3; n++) {
+    const usage = { total_tokens: 1000 * n, tool_uses: n, duration_ms: 10 * n };
+    system('task_progress', { task_id: id, tool_use_id: toolId, description: `Reading ${n}.ts`, usage });
+  }
+  try {
+    await write([`The subagent: ${await Promise.race([over, cut])}`]);
+  } finally {
+    if (!tasks.get(id)?.background) tasks.delete(id); // cut with its turn, and nothing said of it
+  }
+}
+
+/** `background_tasks`: the one of that call. */
+function putInBackground(toolId) {
+  const [id, task] = [...tasks].find(([, t]) => t.toolId === toolId && !t.background) ?? [];
+  if (!task) return false;
+  task.background = true;
+  listTasks();
+  system('task_updated', { task_id: id, patch: { is_backgrounded: true } });
+  task.done('goes on');
+  return true;
+}
+
 // ---- A turn ----------------------------------------------------------------------------------------------------------
 
 /** Messages that wait for the running turn to end. */
@@ -392,7 +493,8 @@ async function work() {
   while (queue.length) {
     const group = nextGroup();
     await sleep(TAKE_MS);
-    turn = { stop: new AbortController(), calls: [], joined: [] };
+    turns++;
+    turn = { stop: new AbortController(), calls: [], joined: [], since: Date.now() };
     for (const m of group.slice(0, -1)) say({ type: 'user', message: m.message, uuid: m.uuid, parent_tool_use_id: null, isReplay: true });
     for (const m of group) lifecycle(m, 'started');
     await take(asOne(group));
@@ -435,6 +537,28 @@ async function act(text, pictures) {
   if (has(text, 'two asks')) return writeFiles(['a.txt', 'b.txt']);
   if (has(text, 'ask')) return writeFiles(['a.txt']);
   if (has(text, 'question')) return askQuestions();
+  if (has(text, 'form')) return askForm();
+  if (/\btask (ends|fails)\b/.test(text)) {
+    for (const id of [...tasks.keys()]) endTask(id, has(text, 'fails') ? 'failed' : 'completed');
+    return write(['Over.']);
+  }
+  if (has(text, 'task')) return (startTask(true, COMMAND), write(['It runs.']));
+  if (has(text, 'subagent')) return runSubagent();
+  if (has(text, 'compact')) {
+    status({ status: 'compacting' });
+    await pause(5 * PIECE_MS);
+    system('compact_boundary', { compact_metadata: { trigger: 'manual', pre_tokens: 1000 * turns } });
+    turns = 0;
+    return status({ status: null, compact_result: 'success' });
+  }
+  if (has(text, 'retry')) {
+    system('api_retry', { attempt: 1, max_retries: 10, retry_delay_ms: 50, error_status: 529, error: 'overloaded' });
+    await pause(50);
+  }
+  if (has(text, 'limits')) {
+    const five_hour = { status: 'allowed', utilization: 0.42, resetsAt: 1798124400 };
+    say({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour } } });
+  }
   if (has(text, 'huge')) return write([`-${'ž'.repeat(4 * 1024 * 1024)}`]);
   if (has(text, 'locale')) return write([process.env.LC_CTYPE || 'none']);
   if (has(text, 'unknown request')) {
@@ -523,6 +647,7 @@ function control(id, what) {
     case process.env.FAKE_CLAUDE_NO_HELLO && 'initialize':
       return fail(id, 'Unsupported control request subtype: initialize', 'unsupported_request');
     case 'initialize':
+      stopsEach = what.perTaskStopAffordance === true;
       return succeed(id, {
         commands: COMMANDS,
         models: MODELS,
@@ -536,6 +661,7 @@ function control(id, what) {
       if (waiting && turn) out({ type: 'control_cancel_request', request_id: waiting.id });
       waiting = null;
       succeed(id, { still_queued: queue.map((m) => m.uuid).filter(Boolean) });
+      if (!stopsEach) for (const [task, { background }] of [...tasks]) if (background) endTask(task, 'stopped');
       return turn?.stop.abort();
     case 'set_permission_mode':
       if (!MODES.includes(what.mode)) return fail(id, `Cannot set permission mode: must be one of ${MODES.join(', ')}`, 'invalid_mode');
@@ -548,6 +674,70 @@ function control(id, what) {
       if (!found) return fail(id, `Model '${what.model}' not found`, 'not_found', { model });
       model = found.resolvedModel;
       return succeed(id, { model });
+    }
+    case 'apply_flag_settings':
+      effort = what.settings.effortLevel ?? effort;
+      return succeed(id, {});
+    case 'get_settings':
+      return succeed(id, { applied: { model, effort, ultracode: false }, effective: { env: { TOKEN: 'hush' } }, sources: [] });
+    case 'get_context_usage':
+      return succeed(id, {
+        categories: [{ id: 'messages', name: 'Messages', tokens: 1000 * turns, kind: 'used' }],
+        totalTokens: 1000 * turns,
+        maxTokens: 200_000,
+        isAutoCompactEnabled: false,
+        memoryFiles: [{ path: '/home/hush/CLAUDE.md' }],
+      });
+    case 'get_usage':
+      return succeed(id, {
+        session: { total_cost_usd: 0.01, total_duration_ms: 5, model_usage: { [model]: { inputTokens: 1, outputTokens: 2 } } },
+        account: { email: 'hush@example.com' },
+        rate_limits: { seven_day: { utilization: 12, resets_at: '2026-12-31T00:00:00Z' } },
+      });
+    case 'file_suggestions':
+      return succeed(id, { suggestions: ['src/a.ts', 'src/b/'].filter((p) => p.includes(what.query)).map((p) => ({ path: p })) });
+    case 'get_task_output':
+      return tasks.has(what.task_id)
+        ? succeed(id, { output: '\x1b[32mready\x1b[0m\r\n', total_bytes: 20, truncated: false })
+        : fail(id, `No task found with ID: ${what.task_id}`);
+    case 'list_permission_rules':
+      return succeed(id, { state: { rules: [{ behavior: 'deny', source: 'projectSettings', rule: 'Read(./secrets/**)' }] } });
+    case 'mcp_status':
+      return succeed(id, {
+        mcpServers: [...servers].map(([name, on]) => ({
+          name,
+          status: on ? 'connected' : 'disabled',
+          config: { command: 'node', args: ['--token', 'hush'], env: { TOKEN: 'hush' } },
+        })),
+      });
+    case 'mcp_toggle':
+    case 'mcp_reconnect':
+      if (what.serverName === 'slow') return;
+      if (!servers.has(what.serverName)) return fail(id, `Server not found: ${what.serverName}`);
+      if (what.subtype === 'mcp_toggle') servers.set(what.serverName, what.enabled);
+      return succeed(id);
+    case 'stop_task':
+      if (tasks.has(what.task_id)) endTask(what.task_id, 'stopped');
+      return succeed(id, {}); // to one it doesn't know too
+    case 'background_tasks':
+      return succeed(id, { backgrounded: putInBackground(what.tool_use_id) });
+    case 'cancel_async_message': {
+      const at = queue.findIndex((m) => m.uuid === what.message_uuid);
+      if (at >= 0) lifecycle(queue.splice(at, 1)[0], 'cancelled');
+      return succeed(id, { cancelled: at >= 0 });
+    }
+    case 'rewind_files': {
+      if (!process.env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING)
+        return succeed(id, { canRewind: false, error: 'File rewinding is not enabled.' });
+      const files = ['a.txt', path.join('src', 'b.ts')].map((f) => path.join(process.cwd(), f));
+      const left = { skippedForFailedBackup: 1, ...(what.dry_run ? {} : { skippedLinks: 2 }) };
+      return succeed(id, {
+        canRewind: true,
+        filesChanged: [...files, path.resolve('/elsewhere.txt')],
+        insertions: 3,
+        deletions: 1,
+        ...left,
+      });
     }
     default:
       return fail(id, `Unsupported control request subtype: ${what.subtype}`, 'unsupported_request');
