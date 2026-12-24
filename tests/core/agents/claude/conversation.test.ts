@@ -146,7 +146,7 @@ describe('over the files Claude Code keeps', () => {
   });
 
   it('what a message says is no entrypoint: words about one change nothing', () => {
-    conversation(A, [user('cli', 'why does it say "entrypoint":"sdk-cli" here?'), user('sdk-cli')]);
+    conversation(A, [user('cli', 'why does it say "entrypoint":"sdk-cli" here?'), user('sdk-cli')], 1);
     expect(forChat()).toEqual({ resume: true, resumeId: A }); // made at a terminal, carried on in Chat
     conversation(B, [user(undefined, '"entrypoint":"sdk-cli"')]);
     expect(forChat().resumeId).toBe(B); // from a Claude Code that wrote none yet

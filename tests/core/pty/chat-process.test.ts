@@ -312,7 +312,8 @@ describe('starting it', () => {
 
   it('below normal priority with the setting agentsLowPriority, from its start', () => {
     // Not waited for: on a busy machine one below normal takes long to come up.
-    expect(os.getPriority(new Chat().process.pty.pid)).toBe(os.constants.priority.PRIORITY_NORMAL);
+    // This one's own: on GitHub's Windows machines the tests themselves run below normal, and what they start inherits that.
+    expect(os.getPriority(new Chat().process.pty.pid)).toBe(os.getPriority());
     fs.writeFileSync(getConfigPath(), JSON.stringify({ agentsLowPriority: true }));
     expect(os.getPriority(new Chat().process.pty.pid)).toBe(os.constants.priority.PRIORITY_BELOW_NORMAL);
   });
@@ -1106,7 +1107,7 @@ describe('what a page asks it', () => {
     const id = randomUUID();
     c.process.chat.send({ text: 'hello', id });
     await c.done(id);
-    const files = ['a.txt', path.join('src', 'b.ts'), path.resolve('/elsewhere.txt')];
+    const files = ['a.txt', path.join('src', 'b.ts'), path.resolve(cwd, '/elsewhere.txt')];
     expect(await c.process.chat.ask({ ask: 'rewind', messageId: id })).toEqual({
       ok: true,
       answer: { can: true, files, added: 3, removed: 1, stay: 1 },

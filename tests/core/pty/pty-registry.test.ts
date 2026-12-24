@@ -581,6 +581,9 @@ describe('the conversation a start resumes', () => {
 
   it('the id reaches the process the host starts', async () => {
     const started: string[] = [];
+    // Found also where Claude Code isn't installed; never started.
+    fs.writeFileSync(path.join(dir, 'claude.exe'), '');
+    vi.stubEnv('PATH', [dir, process.env.PATH].join(path.delimiter));
     vi.resetModules();
     vi.doMock('node-pty', () => ({
       default: {
@@ -596,6 +599,7 @@ describe('the conversation a start resumes', () => {
       expect(started.join()).toContain(`--resume ${A}`);
     } finally {
       vi.doUnmock('node-pty');
+      vi.unstubAllEnvs();
       vi.resetModules();
     }
   });
