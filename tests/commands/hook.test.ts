@@ -2,11 +2,16 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { assistantViewNow, computeHookOutput, runTurnHook } from '../../src/commands/hook.js';
+import { Readable } from 'node:stream';
+import { assistantViewNow, computeHookOutput, runHookEvent, runTurnHook, sessionStartNote } from '../../src/commands/hook.js';
+import { encodeProjectDir } from '../../src/core/agents/claude/activity.js';
+import { getConfigDir } from '../../src/core/platform/config.js';
+import { withDb } from '../../src/core/platform/db.js';
+import { INTERNAL_RUN_ENV } from '../../src/core/platform/internal-run.js';
 import { isOwnCheckout, ownCheckoutNote } from '../../src/core/worktree/own-checkout.js';
 import { readStatus } from '../../src/core/status/session-status.js';
 import { clearCommentStoreCache, getCommentFileStore } from '../../src/core/comments/comment-file-store.js';
-import { saveHistory, type WorktreeSession } from '../../src/core/sessions/history.js';
+import { loadHistory, saveHistory, setSessionRunsIn, type WorktreeSession } from '../../src/core/sessions/history.js';
 import { sessionIdFor } from '../../src/core/sessions/web-state.js';
 
 let tmpDir: string;
@@ -164,6 +169,96 @@ describe('runTurnHook (one hook per turn edge)', () => {
     const elsewhere: string[] = [];
     await runTurnHook(false, { cwd: path.join(tmpDir, 'not-a-session') }, { write: () => {}, post: async (r) => void elsewhere.push(r) });
     expect(elsewhere).toEqual(['api/checkpoint']);
+  });
+});
+
+describe('the conversation a session is in, recorded by the hooks', () => {
+  const A = '0a1b2c3d-1111-4222-8333-444455556666';
+  const B = '0a1b2c3d-7777-4888-9999-aaaabbbbcccc';
+  const now = () => loadHistory()[0];
+  const turn = async (start: boolean, payload: object) => {
+    const out: string[] = [];
+    const posts: string[] = [];
+    const io = { write: (t: string) => void out.push(t), post: async (r: string) => void posts.push(r), ownCheckoutNote: () => null };
+    await runTurnHook(start, { cwd: fakeSession().paths[0], ...payload }, io);
+    return { out: out.join(''), posts };
+  };
+  /** The hook as an agent runs it, with this on its stdin; what it printed. */
+  const hook = async (event: string, payload: object): Promise<string> => {
+    const out: string[] = [];
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from([Buffer.from(JSON.stringify(payload))]) as never);
+    vi.spyOn(process.stdout, 'write').mockImplementation((t) => (out.push(String(t)), true));
+    await runHookEvent(event);
+    return out.join('');
+  };
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('a turn starts: its conversation, and nothing said of it to the agent; a turn end and a folder that is no session record none', async () => {
+    saveHistory([fakeSession()]);
+    await turn(false, { session_id: A });
+    expect(now()).not.toHaveProperty('conversation');
+    await turn(true, { session_id: A, cwd: path.join(tmpDir, 'elsewhere') });
+    expect(now()).not.toHaveProperty('conversation');
+    expect((await turn(true, { session_id: A, cwd: `${fakeSession().paths[0]}/src` })).out).toBe('');
+    expect(now().conversation).toEqual({ id: A });
+    await turn(true, {}); // one that doesn't say
+    await turn(true, { session_id: '../../x' });
+    expect(now().conversation).toEqual({ id: A });
+  });
+
+  it('a session in Chat: marked so, and still so for the same conversation back in the Terminal', async () => {
+    saveHistory([{ ...fakeSession(), runsIn: 'chat' }]);
+    await turn(true, { session_id: A });
+    expect(now().conversation).toEqual({ id: A, chat: true });
+    setSessionRunsIn('repo', 'feat/x', null);
+    await turn(true, { session_id: A });
+    expect(now().conversation).toEqual({ id: A, chat: true });
+    await turn(true, { session_id: B });
+    expect(now().conversation).toEqual({ id: B });
+  });
+
+  it("another session's agent, gone into this one's folder with `cd`: its conversation is not this session's", async () => {
+    const own = fakeSession().paths[0];
+    const startedIn = (cwd: string) => ({
+      session_id: B,
+      transcript_path: path.join(tmpDir, '.claude', 'projects', encodeProjectDir(cwd), `${B}.jsonl`),
+    });
+    saveHistory([{ ...fakeSession(), conversation: { id: A, chat: true } }]);
+    await turn(true, startedIn('C:/work/other'));
+    await hook('session-start', { cwd: own, ...startedIn('C:/work/other') });
+    expect(now().conversation).toEqual({ id: A, chat: true });
+    // Its own agent's is, also while that works in a folder below.
+    await turn(true, { ...startedIn(own), cwd: `${own}/src` });
+    expect(now().conversation).toEqual({ id: B });
+  });
+
+  it('a conversation starts (a /clear too): the new one, before its first turn; the agent is told what it was told before', async () => {
+    saveHistory([{ ...fakeSession(), conversation: { id: A } }]);
+    const said = await hook('session-start', { cwd: fakeSession().paths[0], session_id: B, source: 'clear' });
+    expect(now().conversation).toEqual({ id: B });
+    expect(said).toBe((await sessionStartNote(fakeSession().paths[0])) + '\n');
+    expect(said).not.toContain(B);
+  });
+
+  it("one of Dirigent's own runs never records its conversation (a review in the session's folder)", async () => {
+    saveHistory([{ ...fakeSession(), conversation: { id: A } }]);
+    vi.stubEnv(INTERNAL_RUN_ENV, '1');
+    const payload = { cwd: fakeSession().paths[0], session_id: B };
+    expect(await hook('session-start', payload)).toBe('');
+    expect(await hook('turn-start', payload)).toBe('');
+    expect(now().conversation).toEqual({ id: A });
+  });
+
+  it("can't be recorded: the turn goes on, its notes handed over, nothing printed, and the debug log says why", async () => {
+    const s = fakeSession();
+    saveHistory([s]);
+    getCommentFileStore(sessionIdFor(s)).post({ body: 'fix this' });
+    withDb((d) => d.exec("CREATE TRIGGER no_writes BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'no room'); END"));
+    const { out, posts } = await turn(true, { session_id: A });
+    expect(out).toContain('fix this');
+    expect(posts.sort()).toEqual(['api/checkpoint/seal', 'api/status-changed']);
+    expect(out).not.toContain('no room');
+    expect(fs.readFileSync(path.join(getConfigDir(), 'debug.log'), 'utf-8')).toMatch(/record the conversation in .*no room/);
   });
 });
 

@@ -19,7 +19,7 @@ export const answerCommand: CommandModule = {
       .option('choose', {
         type: 'string',
         array: true,
-        describe: 'Its question: an option number, or your own words — once per question, in order',
+        describe: 'Its question: an option number (in Chat also several: 1,3), or your own words — once per question, in order',
       })
       .check((a) => !(a.allow && a.deny) || 'Either --allow or --deny, not both'),
   handler: async (argv) => {

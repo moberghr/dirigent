@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { configDirShown } from '../platform/config-dir.js';
+import type { ChatAnswer, ChatOutcome, ChatSend, ChatSetting, ChatSettingOutcome } from '../chat/chat-live.js';
 import { isAnswerRefusal, type AnswerOutcome, type AnswerSpec } from './answer-keys.js';
 import { spawnDetachedWork } from '../platform/process.js';
 import { getConfigDir } from '../platform/config.js';
@@ -188,6 +189,16 @@ async function waitForHost(timeoutMs: number): Promise<HostInfo> {
   throw new Error(`PTY host did not start (see ${configDirShown()}/pty-host.log)`);
 }
 
+/** A host from before Chat was asked something of one: nothing was done. Never `gone`, after which a caller starts it (in a terminal, there). */
+export type ChatUnsupported = { ok: false; why: 'unsupported' };
+
+/** How long a model or a mode may take: its agent is asked, and is given up on after 10 s (chat-process.ts). */
+const CHAT_SETTING_MS = 15_000;
+/** How long a start may take: more than the host waits for the agent before it to be gone. */
+const SPAWN_MS = 20_000;
+/** How long a stop may take: what the agent started is listed first (`listProcessUsage`, up to 20 s), then it has 3 s to end. */
+const KILL_MS = 25_000;
+
 export class PtyHostClient {
   constructor(readonly info: HostInfo) {}
 
@@ -224,7 +235,7 @@ export class PtyHostClient {
     return this.hostWork;
   }
 
-  private async call<T>(method: string, p: string, body?: unknown): Promise<T> {
+  private async call<T>(method: string, p: string, body?: unknown, timeoutMs = 5000): Promise<T> {
     const res = await fetch(`http://127.0.0.1:${this.info.port}${p}`, {
       method,
       headers: {
@@ -232,7 +243,7 @@ export class PtyHostClient {
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const json = (await res.json().catch(() => ({}))) as T & { error?: string };
     if (!res.ok) throw new Error(json.error ?? `PTY host ${method} ${p}: ${res.status}`);
@@ -247,8 +258,9 @@ export class PtyHostClient {
     return this.call<PtyInfo>('GET', `/ptys/${encodeURIComponent(id)}`).catch(() => null);
   }
 
+  /** As long as `restart` gets: the agent stopped for that session a moment before is waited for (`PtyRegistry.ended`). */
   spawn(id: string, spec: SpawnSpec): Promise<PtyInfo> {
-    return this.call('POST', `/ptys/${encodeURIComponent(id)}`, spec);
+    return this.call('POST', `/ptys/${encodeURIComponent(id)}`, spec, SPAWN_MS);
   }
 
   /** The session's visible screen as text; null when it has none — or the
@@ -353,12 +365,69 @@ export class PtyHostClient {
     throw new Error(json.error ?? `PTY host resume ${id}: ${res.status}`);
   }
 
+  /** Resolves once it is stopped. */
   async kill(id: string): Promise<void> {
-    await this.call('DELETE', `/ptys/${encodeURIComponent(id)}`);
+    await this.call('DELETE', `/ptys/${encodeURIComponent(id)}`, undefined, KILL_MS);
+  }
+
+  /** A message to a session in Chat (`LiveChat.send`): sent, or why not. */
+  message(id: string, message: ChatSend): Promise<ChatOutcome | ChatUnsupported> {
+    return this.chatCall(id, 'message', message);
+  }
+
+  /** The answer to something it asks, by the ask's own id (`LiveChat.answer`). */
+  answerChat(id: string, answer: ChatAnswer): Promise<ChatOutcome | ChatUnsupported> {
+    return this.chatCall(id, 'chat-answer', answer);
+  }
+
+  /** End its turn. Ok too when none runs any more. */
+  interrupt(id: string): Promise<ChatOutcome | ChatUnsupported> {
+    return this.chatCall(id, 'interrupt', {});
+  }
+
+  /** Its model or its permission mode; one it doesn't take is `error`, in its own words. */
+  setChat(id: string, setting: ChatSetting): Promise<ChatSettingOutcome | ChatUnsupported> {
+    return this.chatCall(id, 'chat-settings', setting, CHAT_SETTING_MS);
+  }
+
+  /**
+   * A call a host from before Chat answers 404 to, as it does any address it doesn't know. One that fails throws: the
+   * message may have reached the agent, so it is never `gone` and never sent again here.
+   */
+  private async chatCall<T extends ChatOutcome | ChatSettingOutcome>(
+    id: string,
+    what: string,
+    body: object,
+    timeoutMs = 5000,
+  ): Promise<T | ChatUnsupported> {
+    const res = await fetch(`http://127.0.0.1:${this.info.port}/ptys/${encodeURIComponent(id)}/${what}`, {
+      method: 'POST',
+      headers: { 'x-work-token': this.info.token, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.status === 404) return { ok: false, why: 'unsupported' };
+    const json = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
+    if (!res.ok || typeof json?.ok !== 'boolean') throw new Error(json?.error ?? `PTY host ${what} ${id}: ${res.status}`);
+    return json;
   }
 
   attachUrl(id: string): string {
     return `ws://127.0.0.1:${this.info.port}/ptys/${encodeURIComponent(id)}/attach?token=${this.info.token}`;
+  }
+
+  /** Where a session's Chat is followed (`ChatFrame`s), with the token: for work's own processes, never a page. */
+  chatUrl(id: string): string {
+    return `ws://127.0.0.1:${this.info.port}/ptys/${encodeURIComponent(id)}/chat?token=${this.info.token}`;
+  }
+
+  /** The same for a dashboard page, with a one-time ticket for its origin. Null from a host without Chat, or one that refused. */
+  async chatTicketUrl(id: string, origin: string): Promise<string | null> {
+    // One from before would take `chat` for nothing and issue a ticket for the terminal of that id.
+    if (!(await this.features())?.includes('chat')) return null;
+    const got = await this.call<{ ticket?: unknown }>('POST', '/tickets', { id, origin, chat: true }).catch(() => null);
+    const ticket = typeof got?.ticket === 'string' ? got.ticket : null;
+    return ticket ? `ws://127.0.0.1:${this.info.port}/ptys/${encodeURIComponent(id)}/chat?ticket=${ticket}` : null;
   }
 
   /**

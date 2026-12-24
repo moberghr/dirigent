@@ -19,6 +19,8 @@ import './styles/pages/today.css';
 import './styles/pages/inbox.css';
 import './styles/pages/sessions.css';
 import './styles/pages/session.css';
+import './styles/pages/chat.css';
+import './styles/pages/chat-composer.css';
 import './styles/pages/rail.css';
 import './styles/pages/reviews.css';
 import './styles/pages/plan.css';

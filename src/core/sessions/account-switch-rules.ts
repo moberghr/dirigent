@@ -25,6 +25,11 @@ export interface SwitchFacts {
 
 export type SwitchRefusal = { status: 400 | 409; error: string };
 
+/** Why a session in Chat stays on its account: what follows a switch (the agent's "whose conversation" question, answered on
+ *  its screen) needs a terminal. */
+export const CHAT_KEEPS_ITS_ACCOUNT =
+  "it is in Chat, where the account can't be changed: switch it to Terminal (in its first tab), change the account, then switch it back to Chat";
+
 /** Why the session can't be moved to `to` (status and reason), or null. In the order the user is told them. */
 export function switchRefusal(to: string, f: SwitchFacts): SwitchRefusal | null {
   if (f.archived) return { status: 409, error: 'it is archived: restore it first' };

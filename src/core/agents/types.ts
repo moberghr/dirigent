@@ -1,11 +1,14 @@
-import type { WorktreeSession } from '../sessions/session-types.js';
+import type { SessionConversation, WorktreeSession } from '../sessions/session-types.js';
 import type { AiToolSpec } from '../platform/ai-launcher.js';
 import type { WorkConfig } from '../platform/config.js';
 import type { StatusEvent } from '../status/status-event.js';
 import type { PermissionRequest, QuestionAnswer, SessionQuestion } from '../api-types.js';
 import type { UsageAccount } from '../usage/usage.js';
 import type { EnvDelta } from '../platform/env-delta.js';
+import type { PidTable } from '../platform/pid-names.js';
 import type { AccountIdentity } from '../sessions/account-identity.js';
+import type { ChatRecord, PictureType } from '../chat/chat-view.js';
+import type { ChatAbout, ChatAnswer, ChatAsk, ChatSentState, ChatSetting } from '../chat/chat-live.js';
 
 /**
  * What work needs from a coding agent (Claude Code today; Codex, Copilot CLI
@@ -94,10 +97,97 @@ export interface ConversationPrLink {
   at?: string;
 }
 
+/** A session in Chat: its conversation read for the page (core/chat/), and the agent run without a terminal. */
+export interface AgentChat {
+  /** The conversation the session's page shows — the one a start in Chat resumes, started in `cwd` (a group's may be kept
+   *  for one of its repos) — with its file; null: none yet. */
+  conversation(session: WorktreeSession): { id: string; file: string; cwd: string } | null;
+  /** What one line of that file (parsed) says; none for a line that says nothing to a reader. */
+  records(line: unknown): ChatRecord[];
+  /** The id a message of yours on that line was sent with (`ChatSend.id`); undefined for any other line. */
+  sentId(line: unknown): string | undefined;
+  /** Whether the installed agent can be run this way, and why not (its version). Asks the binary: awaited, and remembered. */
+  available(): Promise<{ ok: boolean; why?: string }>;
+  /** The folder is trusted on the session's account. Without a terminal the agent doesn't ask, so an untrusted one isn't started. */
+  trusted(session: Pick<WorktreeSession, 'account'> | null, cwd: string): boolean;
+  /** The same for the environment it is started with: asked where its process is started, so by the PTY host's own starts too. */
+  trustedWith(env: Readonly<NodeJS.ProcessEnv>, cwd: string): boolean;
+  /** What is written to its input and read from its output. */
+  protocol: ChatProtocol;
+}
+
+/** A picture of a message, read from its file. */
+export interface ChatPicture {
+  mediaType: PictureType;
+  /** base64 */
+  data: string;
+}
+
+/** An ask as its process holds it: what followers are shown (`ask`), and what only the protocol needs to answer it. */
+export interface HeldAsk {
+  ask: ChatAsk;
+  held: unknown;
+}
+
+/** What one line of its output says (`ChatProtocol.read`): none, one or several. */
+export type ChatEvent =
+  /** It answered `hello`: it takes messages, and this is what it can be told. */
+  | { type: 'ready'; about: ChatAbout; mode?: string }
+  /** A turn starts: one of yours, one it held, one of its own. `terminalCommands`: the commands of its list that need a terminal. */
+  | { type: 'turn'; conversation?: string; model?: string; mode?: string; terminalCommands?: string[] }
+  /** What became of a message of ours, by the id it was sent with (`ChatSentState`). `lost` of one it had taken: that turn was
+   *  cut, and with it is over. */
+  | { type: 'sent'; id: string; is: Exclude<ChatSentState, 'waits'> }
+  /** The turn ended, however it did. */
+  | { type: 'turn-end' }
+  | { type: 'mode'; mode: string }
+  /** A block of text (or thinking) starts, goes on, is done. Never a subagent's. */
+  | { type: 'live'; kind: 'text' | 'thinking' }
+  | { type: 'text'; text: string }
+  | { type: 'live-end' }
+  /** A whole message: it is in the conversation file, or will be within a moment. */
+  | { type: 'entry' }
+  | { type: 'ask'; ask: HeldAsk }
+  /** It no longer waits on this one (the turn was interrupted). */
+  | { type: 'ask-gone'; id: string }
+  /** The answer to one of our requests, by its id. */
+  | { type: 'reply'; id: string; error?: string; model?: string; mode?: string }
+  /** It asks something we don't know: `answer` is the line to write back, so it never waits on us. */
+  | { type: 'unknown'; answer: unknown };
+
+/**
+ * The lines between the PTY host and an agent without a terminal: one JSON value each way per line. Pure: the process and
+ * what it holds are core/pty/chat-process.ts's. Every function gives the value to write; none writes.
+ */
+export interface ChatProtocol {
+  /** Its arguments after the tool's own and what it resumes: nothing of a message, ever. */
+  args: readonly string[];
+  /** The first line: it answers with a `ready`. */
+  hello(id: string): unknown;
+  message(m: { text: string; id?: string; pictures: readonly ChatPicture[] }): unknown;
+  /** The answer to an ask; null: it doesn't fit (a pick that isn't an option, `always` with nothing suggested, answers for a prompt). */
+  answer(ask: HeldAsk, answer: ChatAnswer): unknown;
+  interrupt(id: string): unknown;
+  /** Null: never sent (a mode that skips permission checks). */
+  set(id: string, setting: ChatSetting): unknown;
+  /** What a parsed line says. Never throws: a shape it doesn't know says nothing. */
+  read(line: unknown): ChatEvent[];
+}
+
 /** Whose conversations a resume check looks in: a session's (its account), or the environment the agent will start with (`env` wins). */
 export interface ResumeVia {
-  session?: Pick<WorktreeSession, 'account'> | null;
+  session?: Pick<WorktreeSession, 'account' | 'conversation'> | null;
   env?: Readonly<Record<string, string | undefined>>;
+  /** The conversation the session is in, for a caller that has its environment and not its record (the PTY host); else `session`'s. */
+  conversation?: SessionConversation | null;
+  /** It is started in Chat, which resumes by id only. Absent: in the Terminal. */
+  forChat?: boolean;
+}
+
+/** What a start picks up, as the launcher takes it (`AiLaunchOpts`): nothing, what the agent's resume flag finds, or (`resumeId`) one conversation by its id. */
+export interface ResumeChoice {
+  resume: boolean;
+  resumeId?: string;
 }
 
 /**
@@ -120,8 +210,12 @@ export interface AgentLaunch {
    * `via` says whose conversations: the session (its account's folder) or the environment it will run with (what the PTY host restores from).
    */
   canResume(cwd: string, via?: ResumeVia): boolean;
-  /** Where to start a session to pick up its conversation (a group may have worked in its root or a repo), and whether there is one. */
-  resumeLaunch(session: WorktreeSession): { launchPath: string; hasConversation: boolean };
+  /** What a start in this folder picks up, for an agent that can resume one conversation by its id. Absent: `canResume` says, and
+   *  its resume flag picks. Asked through `resumeFor` (agents/index.ts), by every start. */
+  conversationToResume?(cwd: string, via?: ResumeVia): ResumeChoice;
+  /** Where to start a session to pick up its conversation (a group may have worked in its root or a repo), whether there is
+   *  one, and its id when it is resumed by that. */
+  resumeLaunch(session: WorktreeSession): { launchPath: string; hasConversation: boolean; resumeId?: string };
   /** The environment to start it with: what a parent session of this agent set (it would think it runs inside one) taken out. */
   cleanEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
   /**
@@ -293,7 +387,7 @@ export interface LiveAgent {
 /** Which of its processes run now, wherever they were started (a terminal of yours included). */
 export interface AgentLive {
   /** `table`: a process table the caller already has (pid → executable). */
-  running(table?: ReadonlyMap<number, string>): LiveAgent[];
+  running(table?: PidTable): LiveAgent[];
   /**
    * A command line that is one of its own tool shells (what runs a command it was asked to run, background ones
    * included): what that command is, in a line. Null: something else (an MCP server, a helper). Absent: none known.
@@ -329,8 +423,12 @@ export interface AgentEvents {
    * that has both runs each once — under owners `removeInstalled` takes out once those agents are gone.
    */
   bridge(): Promise<void>;
-  /** What a hook was sent (its stdin, parsed): the folder it fired in, and the status event it means. */
-  read(edge: TurnEdge, payload: unknown): { cwd?: string; status: StatusEvent | null };
+  /** What a hook was sent (its stdin, parsed): the folder it fired in, the status event it means, and the id of the
+   *  conversation it fired in (absent: it doesn't say). */
+  read(edge: TurnEdge, payload: unknown): { cwd?: string; status: StatusEvent | null; conversation?: string };
+  /** That conversation is this session's own: kept for a folder its agent is started in. The folder a hook fired in doesn't
+   *  say so, since an agent's `cd` goes into other sessions' folders too. Absent: the agent can't tell, and it is taken as its own. */
+  ownConversation?(payload: unknown, session: Pick<WorktreeSession, 'paths' | 'isGroup'>): boolean;
   /** The hook output that hands `text` (pending notes) to the agent: at a turn's start as more context, at its end as "go on with this". */
   handOver(edge: 'turn-start' | 'turn-end', text: string): string;
   /**
@@ -522,6 +620,8 @@ export interface AgentAdapter {
   launch: AgentLaunch;
   /** Reading its conversations; absent: work can't for this agent. */
   conversation?: AgentConversation;
+  /** Its conversation as the Chat page shows it; absent: its sessions are in the Terminal only. */
+  chat?: AgentChat;
   /** Hearing its turns through hooks; absent: no hook status (the PTY host's output stands in). */
   events?: AgentEvents;
   /** Its running processes; absent: work sees only the ones the PTY host runs. */

@@ -375,7 +375,7 @@ describe('Restart all Claudes (asked for: a plugin turned off, or any change to 
   it('says how many restarted, how many wait for their turn, and the first that couldn’t; all failing is an error', async () => {
     const { restartAllNote } = await import('../../src/web/src/state/agent-restart-view.js');
     expect(restartAllNote({ now: ['a', 'b'], later: ['c'], failed: [] })).toEqual({
-      text: '2 sessions restarted · 1 restarts when its turn ends.',
+      text: '2 sessions restarted · 1 restarts when it is done.',
     });
     expect(restartAllNote({ now: ['a'], later: [], failed: [{ id: 'b', error: 'no host' }] }).text).toBe(
       "1 session restarted · 1 couldn't: no host.",

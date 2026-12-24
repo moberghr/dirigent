@@ -42,10 +42,14 @@ src/
                             (plan-notes), what the page, the row and the agent are given (plan-wire), the routes' request
                             bodies and the export (plan-requests), modes and the edit gate's decision (plan-mode, plan-gate),
                             the critic, plan against result (plan-result), Markdown; plan-types.ts is what the SPA imports
+    chat/                   a session in Chat (chat.md): a page of its conversation (chat-page, chat-view), its live state
+                            (chat-live), a message (chat-send, chat-order), the switch (run-in), new sessions; chat-view, chat-live and
+                            chat-wire are what the SPA imports. The process itself: pty/chat-process.ts
     connections/            what Dirigent is connected to, as one list (connections.md)
     jira/                   acli issues, the Jira watch, worklogs, the board
     pty/                    the PTY host (server, registry, client, protocol), the pool, idle sleep;
-                            pty-session.ts: PtySession (node-pty + its screen-mirror.ts), the PTY host's only
+                            pty-session.ts: PtySession (node-pty + its screen-mirror.ts), the PTY host's only;
+                            chat-process.ts: the same agent without a terminal (chat.md)
     git/                    git wrapper, HEAD reading, base specs
     platform/               infrastructure: db (state.db), config, fs-safe, fs-watcher, settings
                             editor, hook installer, logger, report, process, web discovery,

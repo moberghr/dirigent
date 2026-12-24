@@ -180,7 +180,7 @@ export function launchAi(cwd: string, tool: AiToolSpec, opts: AiLaunchOpts = {},
   const spawnOpts: Parameters<typeof spawn.sync>[2] =
     // The AI tool runs in this terminal: nothing to hide.
     env ? { cwd, stdio: 'inherit', windowsHide: false, env: env as NodeJS.ProcessEnv } : { cwd, stdio: 'inherit', windowsHide: false };
-  // Windows: npm's claude.cmd is skipped for node on its script, and another batch file never gets a prompt
+  // Windows: npm's claude.cmd is skipped for what it starts, and another batch file never gets a prompt
   // cmd.exe would act on (`&`, `%`, quotes, a line break that cuts the rest): refused, said why (batch-launch.ts).
   const launch = launchFor(cmd, args, { env: env ?? process.env });
   if ('refused' in launch) throw new Error(`${launch.refused} (give it the prompt in its terminal instead)`);

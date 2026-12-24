@@ -14,6 +14,9 @@ const h = vi.hoisted(() => ({
   ci: { repos: [] } as unknown as SessionCi,
   replies: { replies: [], waiting: [] } as RepliesWire,
   history: { scopeHash: 'x', entries: [] as unknown[], commits: [] as unknown[], spans: [] as unknown[] },
+  /** The sessions a terminal was drawn for. */
+  terminals: [] as string[],
+  switchRunsIn: vi.fn(),
 }));
 
 vi.mock('../../src/web/src/api/panes.js', () => ({
@@ -36,8 +39,43 @@ vi.mock('../../src/web/src/api/client.js', async (orig) => ({
 }));
 // Keep the detail view light: the header is what's under test.
 vi.mock('../../src/web/src/components/Diff/DiffView.js', () => ({ DiffView: () => null }));
-vi.mock('../../src/web/src/components/Terminal/PtyView.js', () => ({ PtyView: () => null }));
+vi.mock('../../src/web/src/components/Terminal/PtyView.js', () => ({
+  PtyView: ({ sessionId }: { sessionId: string }) => {
+    h.terminals.push(sessionId);
+    return null;
+  },
+}));
 vi.mock('../../src/web/src/components/Dashboard/TimelineView.js', () => ({ TimelineView: () => null }));
+vi.mock('../../src/web/src/api/chat-api.js', async (orig) => ({
+  ...(await orig<typeof import('../../src/web/src/api/chat-api.js')>()),
+  switchRunsIn: h.switchRunsIn,
+}));
+vi.mock('../../src/web/src/components/Chat/ChatView.js', async () => {
+  const react = await import('react');
+  return {
+    ChatView: ({
+      session,
+      shown,
+      switching,
+      onSwitch,
+    }: {
+      session: { id: string };
+      shown: boolean;
+      switching: string | null;
+      onSwitch: (to: string) => void;
+    }) => {
+      // Whose it is, from its first render on: one that isn't keyed would keep the other session's.
+      const [first] = react.useState(session.id);
+      return react.createElement('button', {
+        'data-chat': session.id,
+        'data-first': first,
+        'data-shown': shown,
+        'data-switching': switching ?? '',
+        onClick: () => onSwitch('terminal'),
+      });
+    },
+  };
+});
 
 import { SessionDetail } from '../../src/web/src/components/Dashboard/SessionDetail.js';
 import { dispatchKey, hasCommand } from '../../src/web/src/state/keyboard.js';
@@ -53,6 +91,8 @@ beforeEach(() => {
   h.devActions = [];
   h.ci = { repos: [] } as unknown as SessionCi;
   h.replies = { replies: [], waiting: [] };
+  h.terminals = [];
+  h.switchRunsIn.mockReset();
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -392,6 +432,156 @@ describe('sub-tabs', () => {
     ]);
     expect(pills[0].className).toContain('wd-pr-stage-good');
     expect(pills[1].className).toContain('wd-pr-stage-bad');
+  });
+});
+
+describe('Terminal or Chat (SC13)', () => {
+  const can = { read: true, hooks: true, live: true, answer: true };
+  const claude: SessionSummary = { ...base, agent: { id: 'claude', name: 'Claude Code', can: { ...can, chat: true } } };
+  const inChat: SessionSummary = { ...claude, runsIn: 'chat' };
+  const tabs = () => [...container.querySelectorAll('[role="tab"]')].map((t) => t.textContent);
+  const strip = () => container.querySelector('.wd-session-subtabs')!;
+  /** The strip's buttons that aren't tabs, in their order. */
+  const atItsEnd = () => [...strip().querySelectorAll('button:not([role="tab"])')].map((b) => b.textContent);
+  const chat = () => container.querySelector<HTMLElement>('[data-chat]');
+  const press = (action: SessionAction) =>
+    act(() => void window.dispatchEvent(new CustomEvent(SESSION_ACTION_EVENT, { detail: { id: 'sess-1', action } })));
+
+  it('the switch stands before Dictate, only for an agent that can and never on an archived session', async () => {
+    await render(claude);
+    expect(atItsEnd()).toEqual(['Terminal', 'Chat', '🎤 Dictate', 'Open side pane ⇥']);
+    expect(tabs()[0]).toBe('Terminal');
+    // Not the tab's own words: a link or a test that looks for the tab still finds one.
+    expect(tabs().filter((t) => t === 'Terminal')).toHaveLength(1);
+    await render(base);
+    expect(atItsEnd()).toEqual(['🎤 Dictate', 'Open side pane ⇥']);
+    await render({ ...base, agent: { id: 'other', name: 'Other', can: { ...can, chat: false } } });
+    expect(atItsEnd()).toEqual(['🎤 Dictate', 'Open side pane ⇥']);
+    for (const s of [claude, inChat]) {
+      await render({ ...s, archivedAt: '2026-12-22T00:00:00Z' });
+      expect(atItsEnd()).toEqual([]);
+    }
+    // Only on its own tab.
+    await act(async () => root.render(createElement(SessionDetail, { session: claude, subTab: 'diff', onSelectSubTab, onDelete })));
+    expect(atItsEnd()).toEqual(['Beside the terminal ⇥']);
+    await act(async () => root.render(createElement(SessionDetail, { session: inChat, subTab: 'diff', onSelectSubTab, onDelete })));
+    expect(atItsEnd()).toEqual(['Beside the Chat ⇥']);
+  });
+
+  it('in Chat the first tab is Chat, with its page in it: no terminal, no place given to one, no Dictate', async () => {
+    const slots = vi.fn();
+    const show = async (session: SessionSummary, onTermSlot?: (el: HTMLDivElement | null) => void) => {
+      await act(async () => root.render(createElement(SessionDetail, { session, subTab: 'term', onSelectSubTab, onDelete, onTermSlot })));
+      await act(async () => {});
+    };
+    await show(inChat, slots);
+    expect(tabs()).toEqual(['Chat', 'Diff', 'Code', 'Review', 'Plan']);
+    expect(atItsEnd()).toEqual(['Terminal', 'Chat', 'Open side pane ⇥']);
+    expect(chat()!.dataset.chat).toBe('sess-1');
+    expect(chat()!.closest('[data-tour="terminal"]')).not.toBeNull();
+    await show(inChat);
+    expect(slots).not.toHaveBeenCalled();
+    expect(container.querySelector('.wd-term-slot, .wd-term-loading')).toBeNull();
+    expect(h.terminals).toEqual([]);
+    // Another session's Chat is another one, not this one with other words in it.
+    await show({ ...inChat, id: 'other' });
+    expect(chat()!.dataset).toMatchObject({ chat: 'other', first: 'other' });
+    await show(claude, slots);
+    expect(chat()).toBeNull();
+    expect(slots.mock.calls.at(-1)![0]).toBe(container.querySelector('.wd-term-slot'));
+  });
+
+  it('a look at another tab keeps it, out of sight: what you had filled in and where you read is there when you are back', async () => {
+    const show = (session: SessionSummary, subTab: 'term' | 'diff') =>
+      act(async () => root.render(createElement(SessionDetail, { session, subTab, onSelectSubTab, onDelete })));
+    // Not before it was opened: nothing is read for a tab you don't look at.
+    await show(inChat, 'diff');
+    expect(chat()).toBeNull();
+    await show(inChat, 'term');
+    const page = chat()!;
+    const split = page.closest<HTMLElement>('.wd-term-split')!;
+    expect([page.dataset.shown, split.hidden]).toEqual(['true', false]);
+    await show(inChat, 'diff');
+    expect(chat()).toBe(page);
+    expect([page.dataset.shown, split.hidden]).toEqual(['false', true]);
+    await show(inChat, 'term');
+    expect(chat()).toBe(page);
+    expect([page.dataset.shown, split.hidden]).toEqual(['true', false]);
+    // Another session's isn't kept with it, nor its own once it is in Terminal.
+    await show({ ...inChat, id: 'other' }, 'diff');
+    expect(chat()).toBeNull();
+    await show(inChat, 'term');
+    await show(claude, 'diff');
+    expect(chat()).toBeNull();
+    expect(container.querySelector('.wd-term-split')).toBeNull();
+  });
+
+  it('archived, its conversation is still there; its folder gone, it says that instead while no agent runs', async () => {
+    await render({ ...inChat, archivedAt: '2026-12-22T00:00:00Z' });
+    expect(chat()).not.toBeNull();
+    expect(tabs()[0]).toBe('Chat');
+    await render({ ...inChat, folderGone: true });
+    expect(chat()).toBeNull();
+    expect(container.querySelector('.wd-folder-gone')).not.toBeNull();
+    await render({ ...inChat, folderGone: true, ptyStatus: 'running' });
+    expect(chat()).not.toBeNull();
+  });
+
+  it('its tab keys are the same ones: the first is its Chat', async () => {
+    window.addEventListener('keydown', dispatchKey, true);
+    try {
+      await render(inChat);
+      for (const [digit, tab] of [
+        [1, 'term'],
+        [2, 'diff'],
+        [4, 'code'],
+        [5, 'review'],
+        [6, 'plan'],
+      ] as const) {
+        const e = new KeyboardEvent('keydown', { code: `Digit${digit}`, altKey: true, shiftKey: true, bubbles: true, cancelable: true });
+        act(() => void window.dispatchEvent(e));
+        expect(onSelectSubTab).toHaveBeenLastCalledWith(tab);
+      }
+    } finally {
+      window.removeEventListener('keydown', dispatchKey, true);
+    }
+  });
+
+  it('its menu has nothing about a terminal, and the keys for one say why', async () => {
+    await render(inChat);
+    act(() => more().click());
+    expect(menuItems().some((i) => /terminal/i.test(i!))).toBe(false);
+    expect(menuItems()).toContain('Restart Claude (reads settings, MCP servers, plugins again)');
+    act(() => more().click());
+    onSelectSubTab.mockClear();
+    for (const action of ['terminal', 'reconnect'] as const) {
+      press(action);
+      expect(header().querySelector('.wd-session-action-note')!.textContent).toContain('in Chat');
+    }
+    expect(h.openInTerminal).not.toHaveBeenCalled();
+    expect(onSelectSubTab).not.toHaveBeenCalled();
+    // Switched, that isn't so any more.
+    await render(claude);
+    expect(header().querySelector('.wd-session-action-note')).toBeNull();
+  });
+
+  it('a click switches it: the page is in the other form as soon as that is done, before its row says so', async () => {
+    const d = deferred<unknown>();
+    h.switchRunsIn.mockReturnValue(d.promise);
+    await render(claude);
+    act(() => [...strip().querySelectorAll('button')].find((b) => b.textContent === 'Chat')!.click());
+    expect(h.switchRunsIn).toHaveBeenCalledExactlyOnceWith('sess-1', 'chat', false);
+    expect(strip().textContent).toContain('Switching to Chat…');
+    expect(chat()).toBeNull();
+    await act(async () => d.resolve({ ok: true, wire: { in: 'chat', how: 'restarted' } }));
+    expect(tabs()[0]).toBe('Chat');
+    expect(chat()!.dataset.switching).toBe('');
+    // And back, from the Chat itself (a command that needs a terminal).
+    h.switchRunsIn.mockReturnValue(new Promise(() => {}));
+    await render(inChat);
+    act(() => chat()!.click());
+    expect(h.switchRunsIn).toHaveBeenLastCalledWith('sess-1', 'terminal', false);
+    expect(chat()!.dataset.switching).toBe('terminal');
   });
 });
 

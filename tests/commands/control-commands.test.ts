@@ -16,6 +16,7 @@ vi.mock('../../src/core/platform/web-discovery.js', async (orig) => ({
   }),
 }));
 
+const { callWorkWeb } = await import('../../src/core/platform/web-discovery.js');
 const { setSessionArchived, upsertSession } = await import('../../src/core/sessions/history.js');
 const { sessionIdFor } = await import('../../src/core/sessions/session-id.js');
 const { recordStatusEvent } = await import('../../src/core/status/session-status.js');
@@ -164,6 +165,11 @@ describe('dirigent start | stop | screen', () => {
     expect(out).toEqual(['api · feat/x: started (`dirigent attach` to watch it)', 'api · feat/x: stopped', '❯ ready']);
   });
 
+  it("stop waits as long as start does: a host that doesn't answer is said by the route, after more than a call's usual 15 s", async () => {
+    await run(stopCommand);
+    expect(vi.mocked(callWorkWeb).mock.lastCall?.[3]).toBe(60_000);
+  });
+
   it('screen with no terminal in the host says so (exit 1); no dirigent web says how to start one', async () => {
     answer = () => ({ ok: true, body: { text: null } });
     await run(screenCommand);
@@ -219,7 +225,9 @@ describe('dirigent restart', () => {
     answer = () => ({ ok: true, body: { now: [], later: [id], failed: [{ id: 'assistant', error: 'host said no' }] } });
     await run(restartCommand, { outdated: true });
     expect(calls.at(-1)?.body).toEqual({ outdated: true });
-    expect(out).toEqual(['api · feat/x: restarts when its turn ends (it is working or waiting on you)']);
+    expect(out).toEqual([
+      'api · feat/x: restarts when it is done (it is working, waiting on you, or has something running in the background)',
+    ]);
     expect(errors.join('\n')).toContain("the assistant (Ctrl+K): couldn't restart: host said no");
     expect(process.exitCode).toBe(1);
     process.exitCode = 0;

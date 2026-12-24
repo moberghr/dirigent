@@ -11,6 +11,7 @@ import { parseDuration, sendHowText, waitForTurn } from '../core/sessions/sessio
 import type { SendWire } from '../core/api-types.js';
 import { sessionFromArgs, sessionPositionals } from './shared/session-arg.js';
 import { formatConversation, READ_AS_DATA } from './shared/conversation-format.js';
+import { inChat } from './shared/runs-in-chat.js';
 import { cliWaitDeps } from './shared/turn-wait.js';
 
 /**
@@ -54,7 +55,7 @@ export const sendCommand: CommandModule = {
       process.exitCode = 1;
       return;
     }
-    console.error(chalk.gray(`${s.target} · ${s.branch}: ${sendHowText(r.body.how, r.body.held)}`));
+    console.error(chalk.gray(`${s.target} · ${s.branch}: ${sendHowText(r.body.how, r.body.held, { inChat: inChat(s) })}`));
     if (!argv.wait) return;
 
     console.error(chalk.gray('Waiting for its turn to end…'));

@@ -1,0 +1,196 @@
+import { PICTURE_TYPES, stripAnsi, type ChatRecord } from '../../chat/chat-view.js';
+import { isMetaLine, NOT_TYPED } from './entries.js';
+import type { TranscriptEntry } from './transcript-entry.js';
+
+/**
+ * Claude Code's transcript lines as the Chat shows them (`ChatRecord`s,
+ * chat-view.ts). Pure. It reads the format, not Claude's features: a tool call
+ * is a tool call whatever the tool, and a block or a message it doesn't know
+ * comes back `raw`.
+ *
+ * What you didn't type never comes back as yours: Claude Code writes its own
+ * things as "user" lines too (`NOT_TYPED`, `isMetaLine`: entries.ts).
+ */
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+/** Lines about the run, not of the conversation: a hook's summary, a turn's length, a request Claude Code sent again by itself. */
+const NOISE_SYSTEM = new Set(['stop_hook_summary', 'turn_duration', 'api_error']);
+
+/** One transcript line in Dirigent's terms; none when it says nothing to a reader (meta, a subagent's, bookkeeping). */
+export function claudeChatRecords(line: unknown): ChatRecord[] {
+  if (!isObj(line) || line.isSidechain === true || isMetaLine(line as TranscriptEntry)) return [];
+  switch (line.type) {
+    case 'user':
+      return userRecords(isObj(line.message) ? line.message.content : null);
+    case 'assistant':
+      return assistantRecords(isObj(line.message) ? line.message.content : null);
+    case 'system':
+      return systemRecords(line);
+    case 'attachment':
+      return attachmentRecords(line.attachment);
+    case 'progress':
+      return [];
+    default:
+      // The conversation's own lines have an id (each names the one before it); titles, file snapshots, the
+      // queue and the like have none. So a new kind of message shows, and new bookkeeping doesn't.
+      return typeof line.uuid === 'string' ? [{ kind: 'raw', label: str(line.type) || 'message', raw: line }] : [];
+  }
+}
+
+/**
+ * The id a message of yours was sent with: its line's, or for one Claude took into a running turn the one its attachment
+ * names (recorded, 2.1.356). A line of a tool's result is Claude's own.
+ */
+export function claudeSentId(line: unknown): string | undefined {
+  if (!isObj(line)) return undefined;
+  const { attachment } = line;
+  if (line.type === 'attachment')
+    return isObj(attachment) && attachment.type === 'queued_command' ? str(attachment.source_uuid) || undefined : undefined;
+  return line.type === 'user' ? str(line.uuid) || undefined : undefined;
+}
+
+/** A message's content as blocks (a plain string is one text block). */
+function blocksOf(content: unknown): Obj[] {
+  if (typeof content === 'string') return [{ type: 'text', text: content }];
+  return Array.isArray(content) ? content.filter(isObj) : [];
+}
+
+function userRecords(content: unknown): ChatRecord[] {
+  const blocks = blocksOf(content);
+  // A line with a tool's result is Claude's own loop: a text beside it isn't yours.
+  const loop = blocks.some((b) => b.type === 'tool_result');
+  return blocks.flatMap((b): ChatRecord[] => {
+    switch (b.type) {
+      case 'tool_result':
+        return [resultRecord(b)];
+      case 'text': {
+        const text = str(b.text);
+        if (!text.trim()) return [];
+        if (NOT_TYPED.test(text)) return ownRecords(text);
+        return [{ kind: loop ? 'notice' : 'you', text: stripAnsi(text) }];
+      }
+      case 'image':
+        return [pictureRecord(b.source)];
+      default:
+        return [{ kind: 'raw', label: `user ${str(b.type) || 'block'}`, raw: b }];
+    }
+  });
+}
+
+/**
+ * What Claude Code tells Claude of a call you refused, in a terminal or in Chat, and of one whose subagent's call you refused
+ * (recorded, 2.1.356). To the reader it is an error like any other.
+ */
+const REFUSED = /^(The user doesn't want to proceed with this tool use\.|\[Request interrupted by user for tool use\]$)/;
+
+function resultRecord(b: Obj): ChatRecord {
+  const text = resultText(b.content);
+  const isError = b.is_error === true;
+  return { kind: 'tool-result', toolId: str(b.tool_use_id), text, isError, ...(isError && REFUSED.test(text) && { denied: true }) };
+}
+
+function pictureRecord(source: unknown): ChatRecord {
+  const s = isObj(source) ? source : {};
+  const mediaType = PICTURE_TYPES.find((t) => t === s.media_type);
+  if (s.type === 'base64' && mediaType && str(s.data)) return { kind: 'picture', mediaType, data: str(s.data) };
+  return { kind: 'notice', text: "A picture that can't be shown here" };
+}
+
+function assistantRecords(content: unknown): ChatRecord[] {
+  return blocksOf(content).flatMap((b): ChatRecord[] => {
+    switch (b.type) {
+      case 'text': {
+        const text = stripAnsi(str(b.text));
+        return text.trim() ? [{ kind: 'text', text }] : [];
+      }
+      case 'thinking': {
+        const text = str(b.thinking);
+        return text.trim() ? [{ kind: 'thinking', text }] : [];
+      }
+      case 'redacted_thinking':
+        return []; // nothing readable
+      case 'tool_use':
+      case 'server_tool_use':
+        return [{ kind: 'tool', id: str(b.id), name: str(b.name) || 'tool', input: b.input }];
+      default:
+        return [{ kind: 'raw', label: str(b.type) || 'block', raw: b }];
+    }
+  });
+}
+
+function systemRecords(line: Obj): ChatRecord[] {
+  const subtype = str(line.subtype);
+  if (NOISE_SYSTEM.has(subtype)) return [];
+  if (subtype === 'compact_boundary') return [{ kind: 'notice', text: 'Conversation compacted' }];
+  const text = str(line.content);
+  if (!text.trim()) return [{ kind: 'raw', label: `system ${subtype}`.trim(), raw: line }];
+  // A `/` command's lines are written here as well as in "user" lines.
+  return NOT_TYPED.test(text) ? ownRecords(text) : [{ kind: 'notice', text: stripAnsi(text) }];
+}
+
+/** Of what Claude Code hands Claude beside your message, only one is a message: what you sent while it worked, which has no line of its own. */
+function attachmentRecords(attachment: unknown): ChatRecord[] {
+  if (!isObj(attachment) || attachment.type !== 'queued_command' || attachment.isMeta === true) return [];
+  return userRecords(attachment.prompt);
+}
+
+/** A tool result's content as text (a string, or text blocks; another block is named), without terminal codes. */
+function resultText(content: unknown): string {
+  if (content == null) return '';
+  if (typeof content === 'string') return stripAnsi(content);
+  if (!Array.isArray(content)) return JSON.stringify(content);
+  return stripAnsi(
+    content
+      .filter(isObj)
+      .map((b) => (b.type === 'text' ? str(b.text) : `[${str(b.type) || 'block'}]`))
+      .join('\n'),
+  );
+}
+
+const TAGGED = /<([a-z][\w-]*)>([\s\S]*?)<\/\1>/g;
+const inTag = (text: string, tag: string): string | undefined => new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(text)?.[1].trim();
+
+/**
+ * A text Claude Code wrote as yours (`NOT_TYPED`): a `/` or `!` command and
+ * what it printed, a background task's end, an interrupt. Whatever is left
+ * over is a notice — kept, and never your words: a command's output can hold
+ * a closing tag of its own.
+ */
+function ownRecords(text: string): ChatRecord[] {
+  if (/^\s*\[Request interrupted/.test(text)) return [{ kind: 'notice', text: 'Interrupted' }];
+  const out: ChatRecord[] = [];
+  const rest = text.replace(TAGGED, (_all, tag: string, inside: string) => {
+    const body = stripAnsi(inside).trim();
+    switch (tag) {
+      case 'command-name':
+        out.push({ kind: 'command', text: [body, inTag(text, 'command-args')].filter(Boolean).join(' ') });
+        break;
+      case 'bash-input':
+        out.push({ kind: 'command', text: `!${body}` });
+        break;
+      case 'bash-stdout':
+      case 'bash-stderr':
+      case 'local-command-stdout':
+      case 'local-command-stderr':
+        if (body) out.push({ kind: 'command-output', text: body, isError: tag.endsWith('stderr') });
+        break;
+      case 'task-notification':
+        out.push({ kind: 'notice', text: inTag(body, 'summary') || `Background task ${inTag(body, 'status') || 'ended'}` });
+        break;
+      case 'command-message': // the command's name again
+      case 'command-args': // said with its name
+      case 'local-command-caveat': // for Claude, as is a reminder
+      case 'system-reminder':
+        break;
+      default:
+        if (body) out.push({ kind: 'notice', text: body });
+    }
+    return '';
+  });
+  const left = stripAnsi(rest).trim();
+  if (left) out.push({ kind: 'notice', text: left });
+  return out;
+}

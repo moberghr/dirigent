@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { bootTime, processTable } from '../../platform/process.js';
+import { pidNames, UNTOLD, type PidTable } from '../../platform/pid-names.js';
+import { bootTime } from '../../platform/process.js';
 import { claudeAccounts } from './accounts.js';
 import type { LiveAgent } from '../types.js';
 
@@ -53,11 +54,14 @@ export function parseLiveClaude(raw: unknown): LiveClaude | null {
  */
 const CLAUDE_EXE = /^(claude|node|\d+\.\d+\.\d+(-[\w.]+)?)(\.exe)?$/i;
 
-/** Keep the ones whose pid is a live Claude started since this boot. */
-export function aliveOnly(list: LiveClaude[], table: ReadonlyMap<number, string>, bootMs: number): LiveClaude[] {
+/**
+ * Keep the ones whose pid is a live Claude started since this boot. One whose program couldn't be told (`UNTOLD`) is
+ * taken for the Claude its process file names: counted as gone, a second one could be started on its conversation.
+ */
+export function aliveOnly(list: LiveClaude[], table: PidTable, bootMs: number): LiveClaude[] {
   return list.filter((c) => {
     const name = table.get(c.pid);
-    if (!name || !CLAUDE_EXE.test(name)) return false;
+    if (!name || (name !== UNTOLD && !CLAUDE_EXE.test(name))) return false;
     return c.startedAt === null || c.startedAt >= bootMs - 60_000;
   });
 }
@@ -81,8 +85,8 @@ export function claudeSessionsDirs(): string[] {
   return [...new Set(accounts.map((a) => path.join(a.dir, 'sessions')))];
 }
 
-/** One folder's process files that are live Claudes. */
-function readDir(dir: string, table: () => ReadonlyMap<number, string>): LiveClaude[] {
+/** One folder's process files: Claudes that run, or did when they last wrote one. */
+function readDir(dir: string): LiveClaude[] {
   let names: string[];
   try {
     names = fs.readdirSync(dir).filter((n) => /^\d+\.json$/.test(n));
@@ -98,24 +102,23 @@ function readDir(dir: string, table: () => ReadonlyMap<number, string>): LiveCla
       /* half-written or not ours: skip */
     }
   }
-  return parsed.length ? aliveOnly(parsed, table(), bootTime()) : [];
+  return parsed;
 }
 
 /**
- * The running Claudes (cached for a few seconds: this lists every process), of every account — or of one `dir` when
- * given. With `table`, a process table the caller already has (the session list's background one): read against it,
- * and neither read nor written to the cache — the guard against a second Claude keeps its own, synchronous view.
+ * The running Claudes (cached for a few seconds: outside Windows this lists every process), of every account — or of one
+ * `dir` when given. With `table`, a process table the caller already has (the session list's background one): read
+ * against it, and neither read nor written to the cache — the guard against a second Claude keeps its own, synchronous view.
  */
-export function readLiveClaudes(dir?: string, now = Date.now(), table?: ReadonlyMap<number, string>): LiveClaude[] {
+export function readLiveClaudes(dir?: string, now = Date.now(), table?: PidTable): LiveClaude[] {
   const dirs = dir ? [dir] : claudeSessionsDirs();
   const key = dirs.join('|');
   // Only the whole list is cached; one folder asked for by name is read as it is.
   const cached = !table && !dir;
   if (cached && cache && now - cache.at < TTL_MS && cache.key === key) return cache.list;
-  // The process table is read once, and only when a folder has a process file to check.
-  let procs: ReadonlyMap<number, string> | undefined = table;
-  const procTable = () => (procs ??= processTable());
-  const list = dirs.flatMap((d) => readDir(d, procTable));
+  // Asked once, for them all, and only when a folder has a process file to check.
+  const found = dirs.flatMap(readDir);
+  const list = found.length ? aliveOnly(found, table ?? pidNames.now(found.map((c) => c.pid)), bootTime()) : [];
   if (cached) cache = { at: now, key, list };
   return list;
 }

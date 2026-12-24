@@ -3,6 +3,7 @@ import type { CodeFileWire, CodeFilesWire } from '../../../../core/api-types.js'
 import { fetchCodeFile, fetchCodeFiles, type SessionSummary } from '../../api/client.js';
 import { openInEditor } from '../../api/panes.js';
 import { useSse } from '../../api/events.js';
+import { formOf, itsPlace } from '../../hooks/use-runs-in.js';
 import { codeEntries, codeKey, codeSidebar, entryOf, foldersOf, indexFolders, openFolders, type CodeEntry } from '../../state/code-tree.js';
 import type { CodePlace } from '../../state/code-search-view.js';
 import { highlightBlock, resolveHighlightLang } from '../../utils/highlight.js';
@@ -56,7 +57,8 @@ export function CodeView({
   onShowBeside?: (repo: string, path: string) => Promise<void>;
 }) {
   const memory = memoryOf(session.id);
-  /** Why "Beside the terminal" didn't go (cleared by the next try). */
+  const place = itsPlace(formOf(session));
+  /** Why "Beside the terminal" (or the Chat) didn't go (cleared by the next try). */
   const [besideError, setBesideError] = useState<string | null>(null);
   const [listing, setListing] = useState<CodeFilesWire | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -320,9 +322,9 @@ export function CodeView({
                     setBesideError(null);
                     onShowBeside(openEntry.repo, openEntry.path).catch((err: Error) => setBesideError(err.message));
                   }}
-                  title="Show this file next to the session's terminal, and go there"
+                  title={`Show this file beside ${place}, and go there`}
                 >
-                  Beside the terminal
+                  Beside {place}
                 </button>
               )}
               {besideError && (

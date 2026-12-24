@@ -13,7 +13,8 @@ export const stopCommand: CommandModule = {
   handler: async (argv) => {
     const s = sessionFromArgs(argv);
     if (!s) return;
-    const r = await callWorkWeb<AgentControlWire>('POST', `/api/sessions/${sessionIdFor(s)}/agent/stop`, {});
+    // As long as a start gets: a PTY host that doesn't answer is given up on after more than a call's usual 15 s.
+    const r = await callWorkWeb<AgentControlWire>('POST', `/api/sessions/${sessionIdFor(s)}/agent/stop`, {}, 60_000);
     if (!r.ok) {
       console.error(chalk.red(r.error));
       process.exitCode = 1;

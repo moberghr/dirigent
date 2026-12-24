@@ -1,4 +1,5 @@
 import { closeSessionShown, openSessionPane, type SessionSummary } from '../../api/client.js';
+import { formOf, itsPlace } from '../../hooks/use-runs-in.js';
 import type { PaneViewWire, ShownFileWire } from '../../hooks/use-shown-file.js';
 import { Button, Segmented, type SegmentedOption } from '../../ui/index.js';
 import type { ResizeSpec } from '../Layout/ResizeDivider.js';
@@ -18,7 +19,7 @@ export const SIDE_PANE_SPEC: ResizeSpec = {
   max: 1600,
   axis: 'x',
   invert: true,
-  label: 'Resize the pane beside the terminal',
+  label: 'Resize the side pane',
 };
 
 /** The pane's tabs: the shown file's only while one is shown. Pure. */
@@ -59,6 +60,7 @@ interface Props {
  */
 export function SidePane({ session, pane, shown, onWire, onOpenCode, api = { open: openSessionPane, close: closeSessionShown } }: Props) {
   const id = session.id;
+  const label = `Beside ${itsPlace(formOf(session))}`;
   const tab: PaneTab = pane.tab === 'file' && !shown ? 'diff' : pane.tab;
   const go = (t: PaneTab) => {
     if (t === tab) return;
@@ -72,16 +74,9 @@ export function SidePane({ session, pane, shown, onWire, onOpenCode, api = { ope
     api.close(id).catch(() => undefined);
   };
   return (
-    <section className="wd-side-pane" aria-label="Beside the terminal">
+    <section className="wd-side-pane" aria-label={label}>
       <header className="wd-side-pane-head">
-        <Segmented
-          kind="tabs"
-          label="Beside the terminal"
-          className="wd-side-pane-tabs"
-          value={tab}
-          onChange={go}
-          options={paneTabs(shown)}
-        />
+        <Segmented kind="tabs" label={label} className="wd-side-pane-tabs" value={tab} onChange={go} options={paneTabs(shown)} />
         <Button variant="quiet" icon className="wd-side-pane-close" aria-label="Close the pane" title="Close the pane" onClick={close}>
           ×
         </Button>

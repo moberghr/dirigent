@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { batchArgProblem, launchFor, nodeShimOf, programFor, pythonShimOf } from '../../../src/core/platform/batch-launch.js';
+import { batchArgProblem, exeShimOf, launchFor, nodeShimOf, programFor, pythonShimOf } from '../../../src/core/platform/batch-launch.js';
 import { notOnPath } from '../../../src/core/platform/program-path.js';
 import { defaultRunner } from '../../../src/core/platform/command-runner.js';
 
@@ -145,6 +145,20 @@ const NPM_SHIM = [
   'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*',
 ].join('\r\n');
 
+/** The same for a bin that is no script (cmd-shim finds no `#!` in it): `claude.cmd` since Claude Code's is `bin/claude.exe`. */
+const NPM_EXE_SHIM = [
+  '@ECHO off',
+  'GOTO start',
+  ':find_dp0',
+  'SET dp0=%~dp0',
+  'EXIT /b',
+  ':start',
+  'SETLOCAL',
+  'CALL :find_dp0',
+  '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*',
+  '',
+].join('\r\n');
+
 describe('a Node script behind a batch file (npm shims) is started without it', () => {
   it("reads npm's shim: the script and the node.exe it would prefer", () => {
     expect(nodeShimOf(NPM_SHIM, 'C:\\npm\\claude.cmd')).toEqual({
@@ -191,6 +205,30 @@ describe('a Node script behind a batch file (npm shims) is started without it', 
       file: 'C:\\npm\\claude.cmd',
       pre: [],
       batch: true,
+    });
+  });
+
+  describe('of a package that brings its own program, as Claude Code is', () => {
+    const found = { claude: 'C:\\npm\\claude.cmd' };
+    const exe = 'C:\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe';
+    const args = ['--continue', 'line1\nline2 "&echo X&" %PATH%'];
+
+    it('is that program, every argument as argv, and its process the one started', () => {
+      expect(programFor('claude', io(found, NPM_EXE_SHIM, [exe]))).toEqual({ file: exe, pre: [], batch: false });
+      expect(launchFor('claude', args, io(found, NPM_EXE_SHIM, [exe]))).toEqual({ cmd: exe, args });
+    });
+
+    it('stays a batch file where that program is gone', () => {
+      expect(programFor('claude', io(found, NPM_EXE_SHIM, []))).toEqual({ file: found.claude, pre: [], batch: true });
+    });
+
+    it('and a batch file you wrote around a program stays one: what it sets, or adds, would be lost', () => {
+      for (const own of [
+        '@echo off\r\nset HTTPS_PROXY=http://proxy\r\n"%~dp0claude.exe" %*\r\n',
+        NPM_EXE_SHIM.replace('claude.exe" ', 'claude.exe" --verbose '),
+      ]) {
+        expect(exeShimOf(own, found.claude)).toBeNull();
+      }
     });
   });
 

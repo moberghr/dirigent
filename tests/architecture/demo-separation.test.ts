@@ -46,6 +46,7 @@ describe('demo mode is separated from the real machinery', () => {
       'src/core/diff/diff-looks.ts', // pure: your looks at a diff (the mark moving forward)
       'src/core/sessions/saved-prompts.ts', // pure: the default one-click prompts
       'src/core/sessions/process-stop.ts', // pure: may one of a session's processes be stopped
+      'src/core/sessions/image-kind.ts', // pure: what kind of picture its first bytes say
       'src/core/conversations/digest.ts', // pure: the Today digest from given inputs
       'src/core/platform/build-stamp.ts', // one stat of the entry file
       'src/core/cleanup/cleanup-verdict.ts', // pure: what to do with a worktree, given its git facts

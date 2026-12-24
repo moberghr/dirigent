@@ -1,7 +1,28 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import type { PrReviewWire, SessionReviewWire } from '../../src/core/api-types.js';
-import { localReviewLine, sendRestLabel, unsentNotes, withoutNotes } from '../../src/web/src/components/Dashboard/tabs/SessionReviewTab.js';
+import { demoReview } from '../../src/server/demo/demo-reviews.js';
+import type { SessionSummary } from '../../src/web/src/api/client.js';
+
+const kept = vi.hoisted(() => ({ review: null as unknown }));
+vi.mock('../../src/web/src/api/client.js', async (orig) => ({
+  ...(await orig<typeof import('../../src/web/src/api/client.js')>()),
+  fetchSessionReview: async () => kept.review,
+  fetchSessionReviewDiff: async () => ({ files: [] }),
+  fetchSessionReviewCurrent: async () => true,
+  markSessionReviewSeen: async () => undefined,
+  sendSessionReviewNotes: async (_id: string, ids: string[]) => ids.length,
+}));
+vi.mock('../../src/web/src/api/events.js', () => ({ useSse: () => undefined }));
+import {
+  localReviewLine,
+  sendRestLabel,
+  SessionReviewTab,
+  unsentNotes,
+  withoutNotes,
+} from '../../src/web/src/components/Dashboard/tabs/SessionReviewTab.js';
 import { parseHash } from '../../src/web/src/state/dashboard-route.js';
 import { commandById, resolveKeymap, DEFAULT_KEYS_CONFIG } from '../../src/core/settings/keymap.js';
 import { attentionOrder, flowPages, isLocalReview, pointsLabel, reviewStep, type ReviewPage } from '../../src/web/src/state/review-view.js';
@@ -107,6 +128,30 @@ describe('sending notes one at a time (asked for: you may not agree with some)',
     expect(sendRestLabel(16, 1)).toBe('Send the 1 remaining note');
     expect(sendRestLabel(16, 0)).toBe('All 16 notes are sent');
     expect(sendRestLabel(1, 0)).toBe('The note is sent');
+  });
+
+  it('once sent, the link to its agent names what it opens: its terminal, or its Chat', async () => {
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    kept.review = { status: 'ready', repo: null, repos: ['api'], at: new Date(NOW).toISOString(), review: demoReview(new Date(NOW)) };
+    for (const [runsIn, link] of [
+      [undefined, 'Open its terminal →'],
+      ['chat', 'Open its Chat →'],
+    ] as const) {
+      const container = document.createElement('div');
+      const root = createRoot(container);
+      const session = { id: 's1', target: 'api', branch: 'feat/x', paths: ['/wt/x'], runsIn } as unknown as SessionSummary;
+      const onShowTerminal = vi.fn();
+      const button = (text: string) => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes(text));
+      try {
+        await act(async () => root.render(createElement(SessionReviewTab, { session, onShowTerminal })));
+        await act(async () => button('to Claude')!.click());
+        expect(button('Open its')?.textContent).toBe(link);
+        await act(async () => button('Open its')!.click());
+        expect(onShowTerminal).toHaveBeenCalledOnce();
+      } finally {
+        await act(async () => root.unmount());
+      }
+    }
   });
 });
 

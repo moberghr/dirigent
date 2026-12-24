@@ -586,6 +586,316 @@ test('a session opens on its terminal, and going back to one is instant (same co
   expect(terminals).toHaveLength(2); // one per session, none reopened
 });
 
+/**
+ * Opens the demo's session in Chat. `terminals`: every terminal the page asked for since, by the request each starts with. Its
+ * connection comes only after the answer, and one that is refused has none.
+ */
+async function openChat(page: Page) {
+  const terminals: string[] = [];
+  page.on('request', (r) => {
+    if (/\/api\/terminals\/[^/]+\/ticket$/.test(r.url())) terminals.push(r.url());
+  });
+  await page.goto(url);
+  await page.locator('.wd-dash-rail-item', { hasText: 'fix/webhook-retries' }).click();
+  await expect(page.getByRole('tab', { name: 'Chat', exact: true })).toHaveAttribute('aria-selected', 'true');
+  const log = page.getByRole('log');
+  await expect(log).toContainText('Opened PR #221: a webhook recovers only on a 2xx probe.');
+  const box = page.getByRole('textbox', { name: /^Message to / });
+  await expect(box).toBeFocused();
+  return {
+    terminals,
+    log,
+    box,
+    yours: (text: string) => log.locator('.wd-chat-you', { hasText: text }),
+    say: async (text: string) => {
+      await box.fill(text);
+      await box.press('Enter');
+      await expect(box).toHaveValue('');
+    },
+    idle: () => expect(page.locator('.wd-chat-bar-now')).toHaveText('Idle'),
+  };
+}
+
+test('a session in Chat (SC15): it opens at the end of its conversation, older messages come as you scroll up, and no terminal is opened', async ({
+  page,
+}) => {
+  const { log, terminals } = await openChat(page);
+  const first = log.getByText('its webhooks are lost for good');
+  await expect(first).toHaveCount(0);
+  await expect.poll(() => log.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+
+  // The older page is held back, to see that what you read stays where it is when it comes in above.
+  let letGo = () => {};
+  const held = new Promise<void>((done) => (letGo = done));
+  await page.route(/\/chat\?before=/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await log.hover();
+  await page.mouse.wheel(0, -20_000);
+  await expect(log.getByRole('button', { name: 'Loading older messages…' })).toBeInViewport();
+  const reading = await log.locator('.wd-chat-item').first().elementHandle();
+  const before = (await reading!.boundingBox())!.y;
+  const items = await log.locator('.wd-chat-item').count();
+  letGo();
+  await expect.poll(() => log.locator('.wd-chat-item').count()).toBeGreaterThan(items);
+  expect(Math.abs((await reading!.boundingBox())!.y - before)).toBeLessThan(3);
+
+  await expect
+    .poll(async () => {
+      await page.mouse.wheel(0, -20_000);
+      return first.count();
+    })
+    .toBe(1);
+  await expect(first).toBeInViewport();
+  // All of it is there: nothing more to ask for.
+  await expect(log.getByRole('button', { name: /older messages/ })).toHaveCount(0);
+
+  // Another session's terminal is the only one there is, also once you are back.
+  await page.locator('.wd-dash-rail-item', { hasText: 'fix/login-redirect' }).click();
+  await expect(page.locator('.wd-term-deck .xterm').first()).toBeVisible();
+  await page.locator('.wd-dash-rail-item', { hasText: 'fix/webhook-retries' }).click();
+  await expect(log).toContainText('Opened PR #221');
+  await expect(page.locator('.wd-term-deck-item[aria-hidden="false"]')).toHaveCount(0);
+  expect(terminals).toHaveLength(1);
+  expect(terminals[0]).toContain('fix-login-redirect');
+});
+
+test('a message in Chat is shown at once and once, and answered as it is written; Stop ends a turn; `/` commands go by keyboard', async ({
+  page,
+}) => {
+  const { log, box, yours, say, idle } = await openChat(page);
+  await say('Is a 301 a success?\nI would say no.');
+  await expect(yours('Is a 301 a success?')).toHaveCount(1);
+  const live = log.locator('.wd-chat-live');
+  await expect(live).toContainText('You wrote');
+  await expect(yours('Is a 301 a success?')).toHaveCount(1);
+  // The furthest the list went back up from here on, looked at in each frame.
+  const back = await log.evaluateHandle((el) => {
+    const seen = { px: 0, top: el.scrollTop };
+    const look = () => {
+      seen.px = Math.max(seen.px, seen.top - el.scrollTop);
+      seen.top = el.scrollTop;
+      requestAnimationFrame(look);
+    };
+    look();
+    return seen;
+  });
+  // The text being written gives way to its message: one of the two, never both.
+  await expect(live).toHaveCount(0);
+  await expect(log.locator('.wd-chat-text', { hasText: 'You wrote “Is a 301 a success?”' })).toHaveCount(1);
+  await idle();
+  // Nothing jumped as it did, and its end is in view.
+  expect(await back.evaluate((seen) => seen.px)).toBeLessThan(3);
+  expect(await log.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+  await expect(yours('Is a 301 a success?')).toHaveCount(1);
+  await expect(log).not.toContainText('Sending…');
+
+  // One sent while it works waits for the turn's end; Stop ends that turn, and it goes next.
+  await say('Then look at the redirects');
+  const stop = page.getByRole('button', { name: 'Stop', exact: true });
+  await expect(stop).toBeVisible();
+  await say('And write it down');
+  await expect(log).toContainText('Waits until this turn is over');
+  // Under what is being written, where it stays once that is a message.
+  await expect(live).toBeVisible();
+  await expect(log.locator('.wd-chat-live ~ .wd-chat-pending')).toContainText('And write it down');
+  await stop.click();
+  // The button is off, then gone: the keyboard is in the box again.
+  await expect(box).toBeFocused();
+  await expect(log).toContainText('Interrupted');
+  await expect(log).toContainText('You wrote “And write it down”.');
+  await idle();
+  await expect(stop).toHaveCount(0);
+  await expect(yours('And write it down')).toHaveCount(1);
+  await expect(log).not.toContainText('You wrote “Then look at the redirects”.');
+
+  await box.pressSequentially('/co');
+  const commands = page.getByRole('listbox', { name: 'Commands' });
+  // The names that start with it, then the one that has it in it.
+  await expect(commands.getByRole('option')).toHaveText([/^\/code-review/, /^\/compact/, /^\/context/, /^\/cost/, /^\/pr-comments/]);
+  await expect(commands.getByRole('option', { selected: true })).toContainText('/code-review');
+  await box.press('ArrowDown');
+  await expect(commands.getByRole('option', { selected: true })).toContainText('/compact');
+  await box.press('Enter');
+  await expect(box).toHaveValue('/compact ');
+  await expect(commands).toHaveCount(0);
+  await box.pressSequentially('keep the redirects');
+  await box.press('Enter');
+  await expect(log.locator('.wd-chat-command', { hasText: '/compact keep the redirects' })).toHaveCount(1);
+  await idle();
+
+  // One that needs a terminal isn't sent: the switch is offered.
+  await box.fill('/permissions');
+  await box.press('Enter');
+  await expect(page.locator('.wd-chat-foot')).toContainText("/permissions isn't one of the commands that work without a terminal");
+  await expect(box).toHaveValue('/permissions');
+  await expect(page.getByRole('button', { name: 'Switch to Terminal' })).toBeVisible();
+});
+
+test('a message in Chat that is refused stays where it was sent, with the reason, also after a reload; Edit takes it to the box', async ({
+  page,
+}) => {
+  const { log, box, yours, say, idle } = await openChat(page);
+  await say('refuse this');
+  const note = log.getByRole('alert');
+  await expect(note).toHaveText(/^Not sent: \S/);
+  await expect(yours('refuse this')).toHaveCount(1);
+  await expect(box).toBeFocused();
+  await page.reload();
+  await expect(note).toHaveText(/^Not sent: \S/);
+  await expect(log.getByRole('button', { name: 'Send again' })).toBeVisible();
+
+  await box.fill('and this');
+  await log.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(box).toHaveValue('refuse this\n\nand this');
+  await expect(box).toBeFocused();
+  await expect(yours('refuse this')).toHaveCount(0);
+  await say('Take this');
+  await expect(log).toContainText('You wrote “Take this”');
+  await idle();
+  await expect(note).toHaveCount(0);
+
+  await say('refuse this too');
+  await log.getByRole('button', { name: 'Remove' }).press('Enter');
+  await expect(yours('refuse this too')).toHaveCount(0);
+  await expect(box).toBeFocused();
+});
+
+test('the message box grows with its text, and the conversation stays at its end, also in a browser that doesn’t do it by itself', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const supports = CSS.supports.bind(CSS) as (...asked: string[]) => boolean;
+    CSS.supports = (...asked: string[]) => asked[0] !== 'field-sizing' && supports(...asked);
+  });
+  const { log, box } = await openChat(page);
+  await page.addStyleTag({ content: '.wd-chat-composer-text { field-sizing: fixed !important; }' });
+  const heightOf = async () => (await box.boundingBox())!.height;
+  const before = await heightOf();
+  // A card in the window's corner (an update, a restart) is never over it, nor over the line above it, however tall it gets.
+  await page.evaluate(() => document.body.appendChild(document.createElement('div')).classList.add('wd-update-strip'));
+  const clear = async () => {
+    const [card, foot] = [page.locator('.wd-update-strip').last(), page.locator('.wd-chat-foot')];
+    const { y, height } = (await card.boundingBox())!;
+    return (await foot.boundingBox())!.y - (y + height);
+  };
+  expect(await clear()).toBeGreaterThan(0);
+  for (let line = 1; line <= 6; line++) {
+    await box.pressSequentially(`line ${line}`);
+    await box.press('Shift+Enter');
+  }
+  expect(await heightOf()).toBeGreaterThan(before + 40);
+  await expect.poll(() => log.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+  await expect(page.getByRole('button', { name: /newest/ })).toHaveCount(0);
+  await box.fill('line\n'.repeat(60));
+  expect(await clear()).toBeGreaterThan(0);
+  // Nor with a picture to send, which stands between the two.
+  await box.evaluate((el) => {
+    const data = new DataTransfer();
+    data.items.add(new File(['x'], 'shot.png', { type: 'image/png' }));
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await expect(page.getByRole('img', { name: 'Picture 1' })).toBeVisible();
+  expect(await clear()).toBeGreaterThan(0);
+});
+
+test('the caret of a text being written stands where the text ends: it never adds a line, whatever that ends with', async ({ page }) => {
+  const { log } = await openChat(page);
+  /** As marked makes them, and which element has the caret, by its words. Code and a table have no place for one at their end. */
+  const texts: Array<[html: string, caret: string[]]> = [
+    ['<p>one</p>\n<p>two</p>\n', ['two']],
+    ['<p>one</p>\n<h2>two</h2>\n', ['two']],
+    ['<ul>\n<li>one</li>\n<li>two <code>x</code></li>\n</ul>\n', ['two x']],
+    ['<ol>\n<li><p>one</p>\n</li>\n<li><p>two</p>\n</li>\n</ol>\n', ['two']],
+    ['<ol>\n<li>one<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n</li>\n</ol>\n', ['b']],
+    ['<ol>\n<li><p>one</p>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n</li>\n</ol>\n', ['b']],
+    ['<blockquote>\n<p>one</p>\n<p>two</p>\n</blockquote>\n', ['two']],
+    ['<blockquote>\n<p>one</p>\n<ul>\n<li>a</li>\n</ul>\n</blockquote>\n', ['a']],
+    ['<p>one</p>\n<pre><code class="language-sh">npm test\n</code></pre>\n', []],
+    ['<ol>\n<li><p>one</p>\n<pre><code>npm test\n</code></pre>\n</li>\n</ol>\n', []],
+    ['<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>1</td>\n</tr>\n</tbody></table>\n', []],
+  ];
+  const drawn = await log.locator('.wd-chat-messages').evaluate((list, all) => {
+    const heightOf = (el: Element) => Math.round(el.getBoundingClientRect().height);
+    return all.map(([html]) => {
+      const text = document.createElement('div');
+      text.className = 'wd-chat-item wd-chat-text wd-chat-live';
+      text.innerHTML = `<div>${html}</div>`;
+      list.append(text);
+      const caret = [...text.querySelectorAll('*')].filter((el) => getComputedStyle(el, '::after').content !== 'none');
+      const withCaret = heightOf(text);
+      text.classList.remove('wd-chat-live');
+      const adds = withCaret - heightOf(text);
+      text.remove();
+      return { html, caret: caret.map((el) => el.textContent), adds };
+    });
+  }, texts);
+  expect(drawn).toEqual(texts.map(([html, caret]) => ({ html, caret, adds: 0 })));
+});
+
+test('what a Chat asks is answered in it: a permission prompt allowed, a question with two of its options', async ({ page }) => {
+  const { log, box, say, idle } = await openChat(page);
+  await say('Check it, you have my permission');
+  const prompt = page.getByRole('group', { name: 'A permission prompt' });
+  await expect(prompt).toContainText('Allow Bash?');
+  await expect(prompt).toContainText('npm test');
+  await expect(log.locator('.wd-chat-tool-waiting')).toHaveText(/waits for you/);
+  await prompt.getByRole('button', { name: 'Allow', exact: true }).click();
+  await expect(prompt).toHaveCount(0);
+  await expect(log).toContainText('All 84 tests pass.');
+  await idle();
+
+  await say('One question before you push');
+  const question = page.getByRole('group', { name: 'A question for you' });
+  await expect(question).toContainText('Which checks should run before I push?');
+  const answer = question.getByRole('button', { name: 'Answer' });
+  await expect(answer).toBeDisabled();
+  await question.getByRole('checkbox', { name: /Unit tests/ }).check();
+  // A look at the diff, to answer it: what you had picked is still there, and you can write at once.
+  await page.getByRole('tab', { name: /^Diff/ }).click();
+  await expect(question).toBeHidden();
+  await page.getByRole('tab', { name: 'Chat', exact: true }).click();
+  await expect(box).toBeFocused();
+  await expect(question.getByRole('checkbox', { name: /Unit tests/ })).toBeChecked();
+  await question.getByRole('checkbox', { name: /Browser tests/ }).check();
+  await answer.click();
+  await expect(question).toHaveCount(0);
+  await expect(log).toContainText('Then before each push: Unit tests, Browser tests.');
+  await idle();
+});
+
+test('Terminal | Chat: a session switches to its terminal and back on one conversation, and asks first while its agent works', async ({
+  page,
+}) => {
+  const { log, box, terminals, say, yours } = await openChat(page);
+  await say('Remember the number 42');
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+
+  const runsIn = page.getByRole('group', { name: 'Its agent runs in' });
+  await runsIn.getByRole('button', { name: 'Terminal' }).click();
+  const ask = page.getByRole('alertdialog');
+  await expect(ask).toContainText('cuts that turn off');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('tab', { name: 'Chat', exact: true })).toBeVisible();
+  expect(terminals).toHaveLength(0);
+
+  await runsIn.getByRole('button', { name: 'Terminal' }).click();
+  await ask.getByRole('button', { name: 'Switch anyway' }).click();
+  await expect(page.getByRole('tab', { name: 'Terminal', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('.wd-term-deck-item[aria-hidden="false"] .xterm')).toBeVisible();
+  await expect(log).toHaveCount(0);
+  expect(terminals).toHaveLength(1);
+
+  // Idle: nothing to ask. Its terminal is let go.
+  await runsIn.getByRole('button', { name: 'Chat' }).click();
+  await expect(box).toBeFocused();
+  await expect(yours('Remember the number 42')).toHaveCount(1);
+  await expect(log).toContainText('Interrupted');
+  await expect(page.locator('.wd-term-deck-item')).toHaveCount(0);
+  expect(terminals).toHaveLength(1);
+});
+
 test('the terminal follows the window both ways: it grows, and shrinks back', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 700 });
   await page.goto(url);

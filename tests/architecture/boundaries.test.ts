@@ -52,6 +52,9 @@ function violations(pred: (f: SourceFile, spec: string) => boolean): string[] {
 const SPA_SHARED = new Set([
   'src/core/sessions/account-names.js', // pure: an account name's rules (the Add account form)
   'src/core/sessions/account-identity.js', // pure: who an account is logged in as — the login word, the same-login rule
+  'src/core/chat/chat-view.js', // pure, import-free: a conversation's records, a page of them, a tool call with its result
+  'src/core/chat/chat-live.js', // pure: an agent in Chat as it is now, what it asks and the answers
+  'src/core/chat/chat-wire.js', // types only: what the Chat routes take and give
   'src/core/comments/comment-types.js',
   'src/core/status/attention.js',
   'src/core/api-types.js',

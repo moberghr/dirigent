@@ -9,6 +9,7 @@ import {
   type RefObject,
 } from 'react';
 import type { SessionSummary } from '../../api/client.js';
+import { asWritten } from '../../state/chat.js';
 import { modalOpen } from '../../state/modal-open.js';
 import { placeRailCard, type CardSide, type RailCard } from '../../state/rail-row.js';
 import { AllowDenyButtons } from './PermissionAnswer.js';
@@ -267,7 +268,7 @@ export function RailHoverCard({
         <div className="wd-rail-card-state">{card.state}</div>
         {card.request && (
           <code className="wd-rail-card-request">
-            <span className="wd-rail-card-request-tool">{card.request.tool}</span> {card.request.detail}
+            <span className="wd-rail-card-request-tool">{card.request.tool}</span> {asWritten(card.request.detail)}
           </code>
         )}
       </div>

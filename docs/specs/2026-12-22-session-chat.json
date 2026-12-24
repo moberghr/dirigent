@@ -1,0 +1,1955 @@
+{
+  "slug": "session-chat",
+  "date": "2026-12-22",
+  "scope": "new-feature",
+  "security_impact": "touches-auth-path",
+  "baseline_area": "sessions",
+  "delta": {
+    "adds": [
+      "Terminal | Chat per session",
+      "agents without a terminal in the PTY host",
+      "chat.newSessions setting",
+      "chat routes",
+      "dirigent attach --terminal"
+    ],
+    "modifies": [
+      "which conversation a start resumes",
+      "read-only agent runs save no conversation"
+    ],
+    "removes": []
+  },
+  "change_manifest": [
+    {
+      "path": "src/core/chat/chat-view.ts",
+      "action": "create",
+      "purpose": "Pure, import-free: ChatRecord, ChatItem, chatItems (a tool call paired with its result)"
+    },
+    {
+      "path": "src/core/chat/chat-page.ts",
+      "action": "create",
+      "purpose": "A page of a conversation file by byte range: newest, before, after; cursors; reset"
+    },
+    {
+      "path": "src/core/agents/claude/chat.ts",
+      "action": "create",
+      "purpose": "Claude's transcript lines as ChatRecords"
+    },
+    {
+      "path": "src/core/agents/claude/conversation.ts",
+      "action": "create",
+      "purpose": "conversationToResume and the conversation shown: the recorded one, else the newest made in a terminal; id checked as a UUID"
+    },
+    {
+      "path": "src/core/agents/claude/hooks.ts",
+      "action": "modify",
+      "purpose": "The conversation id of a hook payload"
+    },
+    {
+      "path": "src/commands/hook.ts",
+      "action": "modify",
+      "purpose": "session-start and turn-start record it"
+    },
+    {
+      "path": "src/core/agents/claude/entries.ts",
+      "action": "modify",
+      "purpose": "Export NOT_TYPED for the Chat reader"
+    },
+    {
+      "path": "src/core/agents/claude/activity.ts",
+      "action": "modify",
+      "purpose": "resolveResumeLaunch says which conversation"
+    },
+    {
+      "path": "src/core/agents/claude/internal.ts",
+      "action": "modify",
+      "purpose": "--no-session-persistence on the read-only run"
+    },
+    {
+      "path": "src/core/agents/types.ts",
+      "action": "modify",
+      "purpose": "AgentChat; AgentLaunch: the conversation to resume"
+    },
+    {
+      "path": "src/core/agents/claude/adapter.ts",
+      "action": "modify",
+      "purpose": "chat, conversationToResume"
+    },
+    {
+      "path": "src/core/agents/index.ts",
+      "action": "modify",
+      "purpose": "agentWire can.chat; the plain agent resumes as before"
+    },
+    {
+      "path": "src/core/api-types.ts",
+      "action": "modify",
+      "purpose": "can.chat; RunsIn, ChatQuestionAnswer, runsIn on a session (batch 3)"
+    },
+    {
+      "path": "src/core/platform/ai-launcher.ts",
+      "action": "modify",
+      "purpose": "resumeId: --resume <id> instead of the resume flag"
+    },
+    {
+      "path": "src/core/platform/launch.ts",
+      "action": "modify",
+      "purpose": "Pass resumeId on"
+    },
+    {
+      "path": "src/core/sessions/session-types.ts",
+      "action": "modify",
+      "purpose": "runsIn, conversation"
+    },
+    {
+      "path": "src/core/sessions/history.ts",
+      "action": "modify",
+      "purpose": "setRunsIn, setConversation, each in one tx"
+    },
+    {
+      "path": "src/core/pty/pty-host-protocol.ts",
+      "action": "modify",
+      "purpose": "SpawnSpec.conversation (batch 2: form, PtyInfo.form, feature chat, chat frames)"
+    },
+    {
+      "path": "src/core/pty/pty-registry.ts",
+      "action": "modify",
+      "purpose": "Resumes the conversation the agent names"
+    },
+    {
+      "path": "src/core/pty/pty-session.ts",
+      "action": "modify",
+      "purpose": "Starts with resumeId"
+    },
+    {
+      "path": "src/core/pty/pty-pool.ts",
+      "action": "modify",
+      "purpose": "spawnSpecFor carries the conversation (batch 2: the form, the refusals of ensurePty, form in the pool)"
+    },
+    {
+      "path": "src/commands/resume.ts",
+      "action": "modify",
+      "purpose": "Resumes by id when needed"
+    },
+    {
+      "path": "src/commands/recent.ts",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": "src/commands/tree.ts",
+      "action": "modify",
+      "purpose": "The same, for a start outside the host"
+    },
+    {
+      "path": "tests/core/chat/chat-view.test.ts",
+      "action": "create",
+      "purpose": "Pairing, unknown records"
+    },
+    {
+      "path": "tests/core/chat/chat-page.test.ts",
+      "action": "create",
+      "purpose": "Ranges, half lines, reset, a cursor is no path"
+    },
+    {
+      "path": "tests/core/agents/claude/chat.test.ts",
+      "action": "create",
+      "purpose": "Every line shape"
+    },
+    {
+      "path": "tests/core/agents/claude/conversation.test.ts",
+      "action": "create",
+      "purpose": "Which conversation, per case; a bad id"
+    },
+    {
+      "path": "tests/core/agents/claude/internal.test.ts",
+      "action": "modify",
+      "purpose": "The read-only run saves no conversation"
+    },
+    {
+      "path": "tests/core/agents/agents.test.ts",
+      "action": "modify",
+      "purpose": "can.chat in the exact list (batch 2); the resume call"
+    },
+    {
+      "path": "tests/core/agents/agent-events.test.ts",
+      "action": "modify",
+      "purpose": "The exact arguments of the read-only run"
+    },
+    {
+      "path": "tests/commands/hook.test.ts",
+      "action": "modify",
+      "purpose": "The conversation recorded, and not by an internal run"
+    },
+    {
+      "path": "tests/core/agents/echo-agent.test.ts",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": "tests/core/agents/claude/accounts-launch.test.ts",
+      "action": "modify",
+      "purpose": "The conversation is looked for in the session's own account"
+    },
+    {
+      "path": "tests/core/platform/launch.test.ts",
+      "action": "modify",
+      "purpose": "--resume <id>"
+    },
+    {
+      "path": "tests/core/pty/pty-registry.test.ts",
+      "action": "modify",
+      "purpose": "Resumes by id"
+    },
+    {
+      "path": "tests/core/sessions/history.test.ts",
+      "action": "modify",
+      "purpose": "The two fields"
+    },
+    {
+      "path": "tests/commands/resume.test.ts",
+      "action": "modify",
+      "purpose": "A conversation made in Chat"
+    },
+    {
+      "path": "tests/architecture/boundaries.test.ts",
+      "action": "modify",
+      "purpose": "SPA_SHARED: core/chat/chat-view.js"
+    },
+    {
+      "path": "src/core/agents/claude/chat-protocol.ts",
+      "action": "create",
+      "purpose": "Pure: arguments, messages with pictures, answers, stop, model, mode; output read into events; CHAT_MIN_VERSION"
+    },
+    {
+      "path": "src/core/chat/chat-live.ts",
+      "action": "create",
+      "purpose": "Types: what a follower sees of a running Chat, a message, an answer, the running Chat itself"
+    },
+    {
+      "path": "src/core/pty/chat-process.ts",
+      "action": "create",
+      "purpose": "PtyLike without a PTY: starts it, reports activity, holds its asks and live text, sends, answers, stops"
+    },
+    {
+      "path": "src/core/agents/claude/version.ts",
+      "action": "modify",
+      "purpose": "claudeChatAvailable"
+    },
+    {
+      "path": "src/core/pty/answer-keys.ts",
+      "action": "modify",
+      "purpose": "AnswerSpec carries the decision itself, beside the keys"
+    },
+    {
+      "path": "src/core/pty/pty-host.ts",
+      "action": "modify",
+      "purpose": "POST message, interrupt, chat-settings; the /chat WebSocket by ticket; attach refused for a Chat"
+    },
+    {
+      "path": "src/core/pty/pty-host-client.ts",
+      "action": "modify",
+      "purpose": "Calls for them; the ticket URL of a Chat"
+    },
+    {
+      "path": "tests/fixtures/fake-claude-stream.cjs",
+      "action": "create",
+      "purpose": "A stand-in for claude without a terminal"
+    },
+    {
+      "path": "src/core/agents/claude/folder-trust.ts",
+      "action": "modify",
+      "purpose": "folderTrusted: read back"
+    },
+    {
+      "path": "tests/core/agents/claude/folder-trust.test.ts",
+      "action": "modify",
+      "purpose": "Read back; a failed write"
+    },
+    {
+      "path": "tests/core/pty/idle-sleep.test.ts",
+      "action": "modify",
+      "purpose": "A Chat after a long turn, and after the quiet time"
+    },
+    {
+      "path": "tests/core/agents/claude/chat-protocol.test.ts",
+      "action": "create",
+      "purpose": "Both directions, unknown and broken input"
+    },
+    {
+      "path": "tests/core/pty/chat-process.test.ts",
+      "action": "create",
+      "purpose": "On the stand-in; processes swept"
+    },
+    {
+      "path": "tests/core/agents/claude/version.test.ts",
+      "action": "modify",
+      "purpose": "Too old, unknown"
+    },
+    {
+      "path": "tests/core/pty/answer-keys.test.ts",
+      "action": "modify",
+      "purpose": "The decision off the wire"
+    },
+    {
+      "path": "tests/core/pty/pty-host.test.ts",
+      "action": "modify",
+      "purpose": "The new routes, the ticket, an attach"
+    },
+    {
+      "path": "tests/core/pty/pty-host-client.test.ts",
+      "action": "modify",
+      "purpose": "An older host"
+    },
+    {
+      "path": "tests/core/pty/pty-pool.test.ts",
+      "action": "modify",
+      "purpose": "The form from the session; an older host; stop and delete"
+    },
+    {
+      "path": "src/core/chat/chat-send.ts",
+      "action": "create",
+      "purpose": "Policy, I/O passed in: send, or start then send, or refuse and why"
+    },
+    {
+      "path": "src/core/chat/chat-order.ts",
+      "action": "create",
+      "purpose": "A session's messages go on one after the other, as their requests came; those behind a refused one are refused with it"
+    },
+    {
+      "path": "src/core/chat/run-in.ts",
+      "action": "create",
+      "purpose": "Switch a session: checks, record, stop, start, back on failure; one at a time"
+    },
+    {
+      "path": "src/core/chat/chat-wire.ts",
+      "action": "create",
+      "purpose": "Types: what dirigent web and the page say to each other about a Chat (types only: no import cycle with api-types)"
+    },
+    {
+      "path": "src/core/agents/claude/account-move.ts",
+      "action": "modify",
+      "purpose": "A repo's own checkout: the conversation the session is in moves, not just the newest"
+    },
+    {
+      "path": "tests/core/agents/claude/account-move.test.ts",
+      "action": "modify",
+      "purpose": "The recorded conversation moves"
+    },
+    {
+      "path": "src/core/sessions/session-control.ts",
+      "action": "modify",
+      "purpose": "Several choices, and answers by decision, for a Chat"
+    },
+    {
+      "path": "src/core/sessions/session-wire.ts",
+      "action": "modify",
+      "purpose": "runsIn on a session"
+    },
+    {
+      "path": "src/core/sessions/account-switch.ts",
+      "action": "modify",
+      "purpose": "Refused in Chat, with how"
+    },
+    {
+      "path": "src/server/routes/chat-routes.ts",
+      "action": "create",
+      "purpose": "GET chat and its live ticket, POST messages, answer, stop, settings, runs-in"
+    },
+    {
+      "path": "src/server/routes/status-routes.ts",
+      "action": "modify",
+      "purpose": "Answer a Chat by decision"
+    },
+    {
+      "path": "src/server/routes/session-control-routes.ts",
+      "action": "modify",
+      "purpose": "send, stop of a Chat; screen refused with the reason"
+    },
+    {
+      "path": "src/server/terminal-ws.ts",
+      "action": "modify",
+      "purpose": "A terminal asked for a Chat: said, nothing started"
+    },
+    {
+      "path": "src/server/web-server.ts",
+      "action": "modify",
+      "purpose": "Mount the routes; the ticket route asks for a terminal"
+    },
+    {
+      "path": "src/core/sessions/account-switch-rules.ts",
+      "action": "modify",
+      "purpose": "The words of the refusal, shared with the demo"
+    },
+    {
+      "path": "src/core/sessions/background-work.ts",
+      "action": "modify",
+      "purpose": "Words that fit a Chat too"
+    },
+    {
+      "path": "src/core/platform/web-discovery.ts",
+      "action": "modify",
+      "purpose": "A refusal may say working"
+    },
+    {
+      "path": "src/server/routes/worktree-routes.ts",
+      "action": "modify",
+      "purpose": "Open in terminal refused for a Chat (batch 5: a session made in the dashboard takes the setting)"
+    },
+    {
+      "path": "src/commands/send.ts",
+      "action": "modify",
+      "purpose": "Sent to a Chat, not typed"
+    },
+    {
+      "path": "src/commands/child.ts",
+      "action": "modify",
+      "purpose": "The same; several options in --choose"
+    },
+    {
+      "path": "src/commands/report.ts",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": "src/commands/answer.ts",
+      "action": "modify",
+      "purpose": "Several options in --choose"
+    },
+    {
+      "path": "tests/server/terminal-ws.test.ts",
+      "action": "modify",
+      "purpose": "The relay asks for a terminal"
+    },
+    {
+      "path": "tests/server/routes/worktree-routes.test.ts",
+      "action": "modify",
+      "purpose": "Open in terminal for a Chat; both values of the setting (batch 5)"
+    },
+    {
+      "path": ".claude/references/work/cli-commands.md",
+      "action": "modify",
+      "purpose": "attach --terminal; the commands on a Chat"
+    },
+    {
+      "path": ".claude/references/work/driving-a-session-from-outside-its-terminal.md",
+      "action": "modify",
+      "purpose": "A Chat: message, answer, start reason"
+    },
+    {
+      "path": ".claude/references/work/demo-mode.md",
+      "action": "modify",
+      "purpose": "The demo's Chat"
+    },
+    {
+      "path": "src/server/demo/demo-chat.ts",
+      "action": "create",
+      "purpose": "The routes on the demo's conversations"
+    },
+    {
+      "path": "src/server/demo/demo-server.ts",
+      "action": "modify",
+      "purpose": "Mount demo-chat"
+    },
+    {
+      "path": "src/server/demo/scenario.ts",
+      "action": "modify",
+      "purpose": "The demo agent can chat; a conversation per session; one in Chat"
+    },
+    {
+      "path": "src/commands/attach.ts",
+      "action": "modify",
+      "purpose": "--terminal"
+    },
+    {
+      "path": "src/commands/shared/runs-in-chat.ts",
+      "action": "create",
+      "purpose": "What every command that opens a terminal says of a session in Chat"
+    },
+    {
+      "path": "src/commands/shared/attach-session.ts",
+      "action": "modify",
+      "purpose": "Says a session runs in Chat, or moves it first"
+    },
+    {
+      "path": "src/commands/shared/answer-session.ts",
+      "action": "modify",
+      "purpose": "Several choices for a Chat"
+    },
+    {
+      "path": "tests/core/chat/chat-send.test.ts",
+      "action": "create",
+      "purpose": "Every outcome and refusal"
+    },
+    {
+      "path": "tests/core/chat/chat-order.test.ts",
+      "action": "create",
+      "purpose": "The order, a refusal taking along what came behind it, a failure holding up nobody"
+    },
+    {
+      "path": "tests/core/chat/run-in.test.ts",
+      "action": "create",
+      "purpose": "Both ways, working, failing, twice at once"
+    },
+    {
+      "path": "tests/core/sessions/session-control.test.ts",
+      "action": "modify",
+      "purpose": "Several choices"
+    },
+    {
+      "path": "tests/core/sessions/session-wire.test.ts",
+      "action": "modify",
+      "purpose": "runsIn"
+    },
+    {
+      "path": "tests/core/sessions/account-switch.test.ts",
+      "action": "modify",
+      "purpose": "The refusal"
+    },
+    {
+      "path": "tests/server/routes/chat-routes.test.ts",
+      "action": "create",
+      "purpose": "Statuses; GET starts nothing; no skipping mode"
+    },
+    {
+      "path": "tests/server/routes/status-routes.test.ts",
+      "action": "modify",
+      "purpose": "Answers for a Chat"
+    },
+    {
+      "path": "tests/server/routes/session-control-routes.test.ts",
+      "action": "modify",
+      "purpose": "send, stop, screen for a Chat"
+    },
+    {
+      "path": "tests/server/routes/terminal-routes.test.ts",
+      "action": "modify",
+      "purpose": "No terminal for a Chat"
+    },
+    {
+      "path": "tests/server/demo/demo-chat.test.ts",
+      "action": "create",
+      "purpose": "The demo's routes"
+    },
+    {
+      "path": "tests/commands/chat-sessions.test.ts",
+      "action": "create",
+      "purpose": "attach, tree, resume and recent on a Chat; attach --terminal"
+    },
+    {
+      "path": "src/web/src/state/chat.ts",
+      "action": "create",
+      "purpose": "Pure: pages and live text merged, sent messages, drafts per session, suggestions"
+    },
+    {
+      "path": "src/web/src/api/chat-api.ts",
+      "action": "create",
+      "purpose": "Client calls and the live connection, in a module of their own"
+    },
+    {
+      "path": "src/web/src/hooks/use-chat.ts",
+      "action": "create",
+      "purpose": "Load, follow, send, answer, stop, settings"
+    },
+    {
+      "path": "src/web/src/components/Chat/ChatView.tsx",
+      "action": "create",
+      "purpose": "The list, sticky scroll, what is wrong"
+    },
+    {
+      "path": "src/web/src/components/Chat/ChatMessages.tsx",
+      "action": "create",
+      "purpose": "Messages, pictures, tool cards, live text"
+    },
+    {
+      "path": "src/web/src/components/Chat/ChatComposer.tsx",
+      "action": "create",
+      "purpose": "Text, pictures, / suggestions, Send"
+    },
+    {
+      "path": "src/web/src/components/Chat/ChatAsk.tsx",
+      "action": "create",
+      "purpose": "Permission prompts and questions"
+    },
+    {
+      "path": "src/web/src/components/Chat/ChatBar.tsx",
+      "action": "create",
+      "purpose": "Model, mode, Stop"
+    },
+    {
+      "path": "src/web/src/components/Chat/RunsInSwitch.tsx",
+      "action": "create",
+      "purpose": "Terminal | Chat"
+    },
+    {
+      "path": "src/web/src/hooks/use-runs-in.ts",
+      "action": "create",
+      "purpose": "The switch itself: asks while it works, what it shows meanwhile"
+    },
+    {
+      "path": "src/web/src/state/session-header-menu.ts",
+      "action": "modify",
+      "purpose": "The Terminal's own entries left out for a Chat"
+    },
+    {
+      "path": "src/web/src/components/Dashboard/PermissionAnswer.tsx",
+      "action": "modify",
+      "purpose": "Its tooltip fits a Chat"
+    },
+    {
+      "path": "src/web/src/styles/pages/chat-composer.css",
+      "action": "create",
+      "purpose": "The composer's, the bar's and the switch's styles"
+    },
+    {
+      "path": "src/web/src/components/Markdown.tsx",
+      "action": "modify",
+      "purpose": "plain option: no remote image, style or form control"
+    },
+    {
+      "path": "src/web/src/components/Dashboard/SessionDetail.tsx",
+      "action": "modify",
+      "purpose": "The agent's tab in either form, the switch in it"
+    },
+    {
+      "path": "src/web/src/components/Terminal/TerminalDeck.tsx",
+      "action": "modify",
+      "purpose": "Leaves out a session in Chat"
+    },
+    {
+      "path": "src/web/src/styles/pages/chat.css",
+      "action": "create",
+      "purpose": "The Chat's styles"
+    },
+    {
+      "path": "src/web/src/main.tsx",
+      "action": "modify",
+      "purpose": "Import the two stylesheets"
+    },
+    {
+      "path": "src/web/src/api/client.ts",
+      "action": "modify",
+      "purpose": "runsIn on a session"
+    },
+    {
+      "path": "src/web/src/state/keyboard.ts",
+      "action": "modify",
+      "purpose": "The Chat's message box keeps its keys as the terminal does; Option with a character types on a Mac"
+    },
+    {
+      "path": "src/web/src/components/Dashboard/SidePane.tsx",
+      "action": "modify",
+      "purpose": "Says \"Beside the Chat\""
+    },
+    {
+      "path": "src/web/src/components/Code/CodeView.tsx",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": "tests/web/side-pane.test.ts",
+      "action": "modify",
+      "purpose": "The words for a Chat"
+    },
+    {
+      "path": "tests/web/code-view.test.ts",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": "tests/web/use-chat.test.ts",
+      "action": "create",
+      "purpose": "Load, follow, reconnect, send"
+    },
+    {
+      "path": "tests/web/chat-composer.test.ts",
+      "action": "create",
+      "purpose": "Typing asks for nothing; Enter; / suggestions; pictures; model, mode, Stop"
+    },
+    {
+      "path": "tests/web/session-header-menu.test.ts",
+      "action": "modify",
+      "purpose": "The menu of a Chat"
+    },
+    {
+      "path": "tests/web/chat-state.test.ts",
+      "action": "create",
+      "purpose": "Merging, no double, drafts, suggestions"
+    },
+    {
+      "path": "tests/web/chat-view.test.ts",
+      "action": "create",
+      "purpose": "Rendering, sanitizing, prompts and questions, scrolling, what is wrong"
+    },
+    {
+      "path": "tests/web/markdown-links.test.ts",
+      "action": "modify",
+      "purpose": "The option, and nothing changed without it"
+    },
+    {
+      "path": "tests/web/session-header.test.ts",
+      "action": "modify",
+      "purpose": "The switch and the label"
+    },
+    {
+      "path": "tests/web/terminal-deck.test.ts",
+      "action": "modify",
+      "purpose": "No terminal for a Chat"
+    },
+    {
+      "path": "e2e/demo.spec.ts",
+      "action": "modify",
+      "purpose": "Chat in the demo"
+    },
+    {
+      "path": "src/core/settings/settings-schema.ts",
+      "action": "modify",
+      "purpose": "chat.newSessions"
+    },
+    {
+      "path": "src/core/platform/config.ts",
+      "action": "modify",
+      "purpose": "chat in the config, checked"
+    },
+    {
+      "path": "src/core/chat/new-session.ts",
+      "action": "create",
+      "purpose": "A session made in the dashboard put in Chat, or why not"
+    },
+    {
+      "path": "src/core/sessions/image-kind.ts",
+      "action": "create",
+      "purpose": "What a picture is by its bytes, pure: the demo may load it"
+    },
+    {
+      "path": "src/core/sessions/pasted-images.ts",
+      "action": "modify",
+      "purpose": "That part taken out of it"
+    },
+    {
+      "path": "tests/architecture/demo-separation.test.ts",
+      "action": "modify",
+      "purpose": "image-kind.ts among the pure modules the demo loads"
+    },
+    {
+      "path": ".claude/references/work/source-layout.md",
+      "action": "modify",
+      "purpose": "core/chat and chat-process"
+    },
+    {
+      "path": "tests/core/settings/settings.test.ts",
+      "action": "modify",
+      "purpose": "The setting and its reader agree"
+    },
+    {
+      "path": ".claude/references/work/chat.md",
+      "action": "create",
+      "purpose": "The area's reference: rules, what was measured"
+    },
+    {
+      "path": "CLAUDE.md",
+      "action": "modify",
+      "purpose": "List chat.md in the area table"
+    },
+    {
+      "path": ".claude/rules/security.md",
+      "action": "modify",
+      "purpose": "§1.9: the Chat's rules"
+    },
+    {
+      "path": ".claude/references/work/pty-host.md",
+      "action": "modify",
+      "purpose": "Two forms, the feature, the routes"
+    },
+    {
+      "path": ".claude/references/work/agents.md",
+      "action": "modify",
+      "purpose": "AgentChat, which conversation is resumed"
+    },
+    {
+      "path": ".claude/references/work/session-navigation.md",
+      "action": "modify",
+      "purpose": "The agent's tab and the switch"
+    },
+    {
+      "path": ".claude/references/work/settings.md",
+      "action": "modify",
+      "purpose": "The setting"
+    },
+    {
+      "path": ".claude/references/work/state-storage.md",
+      "action": "modify",
+      "purpose": "The new fields"
+    },
+    {
+      "path": "docs/adr/0004-agent-adapters.md",
+      "action": "modify",
+      "purpose": "The note on the removed chat: what came back and how"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "action": "modify",
+      "purpose": "Unreleased"
+    },
+    {
+      "path": "src/core/platform/pid-names.ts",
+      "action": "create",
+      "purpose": "Found on a real run: which program runs under a few pids, without a list of every process on Windows"
+    },
+    {
+      "path": "src/core/platform/process.ts",
+      "action": "modify",
+      "purpose": "pidGone; a process list that was cut off is none"
+    },
+    {
+      "path": "src/core/agents/claude/live.ts",
+      "action": "modify",
+      "purpose": "Its pids looked up by pid-names"
+    },
+    {
+      "path": "tests/core/platform/pid-names.test.ts",
+      "action": "create",
+      "purpose": "Asked once, refreshed behind it, never waited for by a view"
+    },
+    {
+      "path": "tests/core/platform/process-running.test.ts",
+      "action": "modify",
+      "purpose": "pidGone"
+    },
+    {
+      "path": "tests/core/agents/claude/live.test.ts",
+      "action": "modify",
+      "purpose": "Looked up by pid-names"
+    },
+    {
+      "path": "tests/core/agents/claude/accounts-readers.test.ts",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": ".claude/references/work/startup-and-load-costs.md",
+      "action": "modify",
+      "purpose": "No list of every process where someone waits"
+    },
+    {
+      "path": "tests/core/platform/running-from.test.ts",
+      "action": "modify",
+      "purpose": "A process list that was cut off is none"
+    },
+    {
+      "path": "src/core/pty/agent-restart.ts",
+      "action": "modify",
+      "purpose": "A restart waits for what the agent runs in the background too"
+    },
+    {
+      "path": "src/server/routes/agent-restart-routes.ts",
+      "action": "modify",
+      "purpose": "A session you name yourself does not wait for background work"
+    },
+    {
+      "path": "src/core/pty/idle-sleep.ts",
+      "action": "modify",
+      "purpose": "Passes the process's start on"
+    },
+    {
+      "path": "src/core/pty/sleep-checks.ts",
+      "action": "modify",
+      "purpose": "The host's own agent read by its pid, no program looked up"
+    },
+    {
+      "path": "tests/core/pty/agent-restart.test.ts",
+      "action": "modify",
+      "purpose": "Waits for a background command; a named one does not"
+    },
+    {
+      "path": "tests/server/routes/agent-restart-routes.test.ts",
+      "action": "modify",
+      "purpose": "The same, over HTTP"
+    },
+    {
+      "path": "tests/core/pty/sleep-checks.test.ts",
+      "action": "create",
+      "purpose": "A Claude at work is not put to sleep though no program could be named"
+    },
+    {
+      "path": "src/core/sessions/session-start.ts",
+      "action": "modify",
+      "purpose": "A start with a first prompt in Chat fails, with why, when its agent ended as soon as it was started"
+    },
+    {
+      "path": "tests/core/sessions/session-start.test.ts",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": "src/server/routes/ci-routes.ts",
+      "action": "modify",
+      "purpose": "The same for the PR watch's wake"
+    },
+    {
+      "path": "src/core/pty/restart-view.ts",
+      "action": "modify",
+      "purpose": "A waiting restart is worded for one that waits for its background work too"
+    },
+    {
+      "path": "src/web/src/state/agent-restart-view.ts",
+      "action": "modify",
+      "purpose": "The same wording"
+    },
+    {
+      "path": "src/commands/restart.ts",
+      "action": "modify",
+      "purpose": "The same wording"
+    },
+    {
+      "path": "src/web/src/components/Dashboard/AgentsRestartCard.tsx",
+      "action": "modify",
+      "purpose": "The same wording"
+    },
+    {
+      "path": "src/web/src/components/Dashboard/tabs/AccountsTab.tsx",
+      "action": "modify",
+      "purpose": "The same wording"
+    },
+    {
+      "path": "tests/commands/control-commands.test.ts",
+      "action": "modify",
+      "purpose": "The same wording"
+    },
+    {
+      "path": "tests/web/agent-restart-view.test.ts",
+      "action": "modify",
+      "purpose": "The same wording"
+    },
+    {
+      "path": "tests/web/accounts-page.test.ts",
+      "action": "modify",
+      "purpose": "The same wording"
+    },
+    {
+      "path": "src/web/src/components/Dashboard/tabs/InboxTab.tsx",
+      "action": "modify",
+      "purpose": "Direction characters in what an agent asks to run are shown as what they are"
+    },
+    {
+      "path": "src/web/src/components/Dashboard/RailHoverCard.tsx",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": "src/web/src/components/Dashboard/SessionRail.tsx",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": "tests/web/inbox.test.ts",
+      "action": "modify",
+      "purpose": "Tests for it"
+    },
+    {
+      "path": "tests/web/session-rail-views.test.ts",
+      "action": "modify",
+      "purpose": "Tests for it"
+    },
+    {
+      "path": "docs/features.md",
+      "action": "modify",
+      "purpose": "When a session is restarted onto a new version"
+    },
+    {
+      "path": "src/core/status/session-status.ts",
+      "action": "modify",
+      "purpose": "A turn stopped in Chat, which fires no hook, is over in the session's record"
+    },
+    {
+      "path": "tests/core/status/session-status.test.ts",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": ".claude/references/work/usage.md",
+      "action": "modify",
+      "purpose": "Tokens: what Dirigent's own reviews and plan critics use isn't counted any more"
+    },
+    {
+      "path": "src/commands/stop.ts",
+      "action": "modify",
+      "purpose": "Waits as long as a start does, so that a PTY host that doesn't answer is said in words"
+    },
+    {
+      "path": "src/core/diff/checkpoint-summary.ts",
+      "action": "modify",
+      "purpose": "The pids of Dirigent's own runs, which are no agent open in another terminal"
+    },
+    {
+      "path": "tests/core/diff/checkpoint-summary.test.ts",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": "src/web/src/components/Sidebar/NewWorktreeModal.tsx",
+      "action": "modify",
+      "purpose": "How to start an agent that didn't start, for a session in Chat too"
+    },
+    {
+      "path": "tests/web/new-worktree-modal.test.ts",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": "src/web/src/components/Dashboard/tabs/SessionReviewTab.tsx",
+      "action": "modify",
+      "purpose": "The link to its agent names its Chat where it has one"
+    },
+    {
+      "path": "tests/web/session-review-tab.test.ts",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": "src/core/platform/batch-launch.ts",
+      "action": "modify",
+      "purpose": "npm's claude.cmd of a Claude Code that brings its own claude.exe is started as that, so the pid is Claude's own"
+    },
+    {
+      "path": "tests/core/platform/batch-launch.test.ts",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": "src/web/src/components/Terminal/FolderGone.tsx",
+      "action": "modify",
+      "purpose": "Says that the Chat returns with the folder, where the session is in Chat"
+    },
+    {
+      "path": "tests/web/folder-gone.test.ts",
+      "action": "modify",
+      "purpose": "The same"
+    },
+    {
+      "path": "src/core/pty/restart-carry-on.ts",
+      "action": "modify",
+      "purpose": "What became of a turn a PTY host restart cut off, in words that fit a Chat too"
+    },
+    {
+      "path": "tests/core/pty/restart-carry-on.test.ts",
+      "action": "modify",
+      "purpose": "The same"
+    }
+  ],
+  "public_contracts": [
+    {
+      "kind": "endpoint",
+      "signature": "GET /api/sessions/:id/chat?before=|after= -> ChatPageWire",
+      "change": "new",
+      "surface": "external"
+    },
+    {
+      "kind": "endpoint",
+      "signature": "POST /api/sessions/:id/chat/ticket -> {url} (one-time) | {none, ended?} | {fallback}",
+      "change": "new",
+      "surface": "external"
+    },
+    {
+      "kind": "endpoint",
+      "signature": "POST /api/sessions/:id/chat/message {text, id?, images?} -> {how}",
+      "change": "new",
+      "surface": "external"
+    },
+    {
+      "kind": "endpoint",
+      "signature": "POST /api/sessions/:id/chat/answer {askId, answer | answers}",
+      "change": "new",
+      "surface": "external"
+    },
+    {
+      "kind": "endpoint",
+      "signature": "POST /api/sessions/:id/chat/stop",
+      "change": "new",
+      "surface": "external"
+    },
+    {
+      "kind": "endpoint",
+      "signature": "POST /api/sessions/:id/chat/settings {model} | {mode}",
+      "change": "new",
+      "surface": "external"
+    },
+    {
+      "kind": "endpoint",
+      "signature": "POST /api/sessions/:id/runs-in {in, force?} -> {in, how}",
+      "change": "new",
+      "surface": "external"
+    },
+    {
+      "kind": "endpoint",
+      "signature": "PTY host: POST /ptys/:id/message | interrupt | chat-settings, WS /ptys/:id/chat (HOST_FEATURES chat)",
+      "change": "new",
+      "surface": "internal-tooling"
+    },
+    {
+      "kind": "method",
+      "signature": "config.json chat.newSessions",
+      "change": "new",
+      "surface": "external"
+    },
+    {
+      "kind": "method",
+      "signature": "dirigent attach --terminal",
+      "change": "new",
+      "surface": "external"
+    }
+  ],
+  "success_criteria": [
+    {
+      "id": "SC1",
+      "description": "Transcript lines become records (your message and pictures, a `/` or `!` command, text, thinking, tool call, tool result with its text and error flag, notice, unknown shown raw); a result is paired with its call across pages.",
+      "verification": "npx vitest run tests/core/agents/claude/chat.test.ts tests/core/chat/chat-view.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC2",
+      "description": "A page is read by byte range: newest first, `before`, `after` without a half-written line; a cursor of another conversation answers `reset`; a cursor never names a path.",
+      "verification": "npx vitest run tests/core/chat/chat-page.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC3",
+      "description": "The conversation shown and resumed is the one the session's own hooks last named; without such a record, the newest one made in a terminal. A review or plan-critic run's is never taken, and such a run saves none. Resuming names an id only after it is checked to be a UUID.",
+      "verification": "npx vitest run tests/core/agents/claude/conversation.test.ts tests/core/agents/claude/internal.test.ts tests/core/platform/launch.test.ts tests/commands/hook.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC4",
+      "description": "The protocol, on a stand-in for `claude`: start, message, message during a turn, live text, permission allow / deny / don't ask again, question with one and several choices, stop, model, mode, `/clear` (a new conversation), an unknown request answered so nothing hangs, a broken line skipped, the process dying, a process that ignores the end of its input killed in time, a host shutdown that leaves none behind.",
+      "verification": "npx vitest run tests/core/agents/claude/chat-protocol.test.ts tests/core/pty/chat-process.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC5",
+      "description": "In the host a Chat agent is one entry like any other: one per session, listed with its pid, `type` sends a message, `answer` answers, restart and restore start it as Chat on the same conversation, kill ends it and what it started; each message and event counts as activity, so it sleeps only after the quiet time, never right after a long turn; a terminal client attaching is told it runs in Chat.",
+      "verification": "npx vitest run tests/core/pty/pty-registry.test.ts tests/core/pty/pty-host.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC6",
+      "description": "A page follows a Chat agent only with a one-time ticket for that session and its own origin, and gets state, never the token.",
+      "verification": "npx vitest run tests/core/pty/pty-host.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC7",
+      "description": "Switching: idle at once, working only after a yes, both directions on the same conversation, the first form kept when the second fails, two switches at once are one.",
+      "verification": "npx vitest run tests/core/chat/run-in.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC8",
+      "description": "A message starts a sleeping agent and is sent; refusals with a reason for empty, too long, too big a picture, archived, folder gone, folder not trusted, setup running, outside, old host, old Claude Code. A prompt is answered by its own id (allow, always, deny, answers), refused once it is gone. GET starts nothing.",
+      "verification": "npx vitest run tests/core/chat/chat-send.test.ts tests/server/routes/chat-routes.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC9",
+      "description": "What works for a session in the Terminal works in Chat: status and Inbox, answering from the Inbox and `dirigent answer`, `dirigent send` / `stop` / `start` / `read`, a note, delete and archive, idle sleep. `dirigent screen`, a terminal connecting or reconnecting, and an account switch are refused with the reason and what to do; none starts anything.",
+      "verification": "npx vitest run tests/server/routes/status-routes.test.ts tests/server/routes/session-control-routes.test.ts tests/server/routes/terminal-routes.test.ts tests/core/pty/pty-pool.test.ts tests/core/pty/idle-sleep.test.ts tests/core/sessions/account-switch.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC10",
+      "description": "While a session is in Chat, `dirigent attach`, `tree`, `resume` and `recent` say so and start nothing; `attach --terminal` moves it first. Back in Terminal, each opens the conversation it had in Chat.",
+      "verification": "npx vitest run tests/commands/chat-sessions.test.ts tests/commands/resume.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC11",
+      "description": "In the page: typing makes no request, Enter one; the draft survives switching sessions; live text becomes the message without a jump or a double; prompts, questions, Stop, model, mode, pictures and `/` suggestions work by mouse and keyboard.",
+      "verification": "npx vitest run tests/web/chat-view.test.ts tests/web/chat-state.test.ts tests/web/use-chat.test.ts tests/web/chat-composer.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC12",
+      "description": "Agent text with a script, an event handler, a `javascript:` link, a remote image, a `style` or a form control renders without them; Markdown elsewhere is unchanged.",
+      "verification": "npx vitest run tests/web/chat-view.test.ts tests/web/markdown-links.test.ts tests/web/plan-components.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC13",
+      "description": "The switch shows only for an agent that can; a session in Chat mounts no terminal, nor keeps a hidden one; links and keys 1-7 are unchanged.",
+      "verification": "npx vitest run tests/web/session-header.test.ts tests/web/session-header-menu.test.ts tests/web/terminal-deck.test.ts tests/web/dashboard-route.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC14",
+      "description": "With `chat.newSessions` unset a new session is as today; with `chat` one made in the dashboard starts in Chat, first message and pictures included; `dirigent tree` stays in your terminal.",
+      "verification": "npx vitest run tests/server/routes/worktree-routes.test.ts tests/core/settings/settings.test.ts",
+      "evidence_channel": "test-run",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC15",
+      "description": "The demo's Chat shows a conversation, takes a message and answers it.",
+      "verification": "npx playwright test e2e/demo.spec.ts",
+      "evidence_channel": "browser",
+      "observable": "exit 0, all tests passed"
+    },
+    {
+      "id": "SC16",
+      "description": "`npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, `npm run build` pass, apart from failures already in the baseline.",
+      "verification": "npm run typecheck; npm run lint; npm run format:check; npm test; npm run build",
+      "evidence_channel": "build-output",
+      "observable": "each exits 0, or only with failures named in the baseline"
+    },
+    {
+      "id": "SC17",
+      "description": "On a real session: Terminal to Chat and back twice on one conversation; `dirigent web` restarted in the middle of a reply, which goes on; a permission prompt answered after 10 minutes; asleep and woken by a message. Recorded in `.claude/references/work/chat.md` with the Claude Code version.",
+      "verification": "By hand on a scratch session with the installed Claude Code",
+      "evidence_channel": "browser",
+      "observable": "each step seen; result and version in .claude/references/work/chat.md"
+    }
+  ],
+  "test_manifest": [
+    {
+      "path": "tests/core/chat/chat-view.test.ts",
+      "covers": [
+        "SC1"
+      ]
+    },
+    {
+      "path": "tests/core/chat/chat-page.test.ts",
+      "covers": [
+        "SC2"
+      ]
+    },
+    {
+      "path": "tests/core/agents/claude/chat.test.ts",
+      "covers": [
+        "SC1"
+      ]
+    },
+    {
+      "path": "tests/core/agents/claude/conversation.test.ts",
+      "covers": [
+        "SC3"
+      ]
+    },
+    {
+      "path": "tests/core/agents/claude/internal.test.ts",
+      "covers": [
+        "SC3"
+      ]
+    },
+    {
+      "path": "tests/core/agents/agents.test.ts",
+      "covers": [
+        "SC3"
+      ]
+    },
+    {
+      "path": "tests/core/agents/agent-events.test.ts",
+      "covers": [
+        "SC3"
+      ]
+    },
+    {
+      "path": "tests/commands/hook.test.ts",
+      "covers": [
+        "SC3"
+      ]
+    },
+    {
+      "path": "tests/core/agents/echo-agent.test.ts",
+      "covers": [
+        "SC3"
+      ]
+    },
+    {
+      "path": "tests/core/agents/claude/accounts-launch.test.ts",
+      "covers": [
+        "SC3"
+      ]
+    },
+    {
+      "path": "tests/core/platform/launch.test.ts",
+      "covers": [
+        "SC3"
+      ]
+    },
+    {
+      "path": "tests/core/pty/pty-registry.test.ts",
+      "covers": [
+        "SC3",
+        "SC5"
+      ]
+    },
+    {
+      "path": "tests/core/sessions/history.test.ts",
+      "covers": [
+        "SC3"
+      ]
+    },
+    {
+      "path": "tests/commands/resume.test.ts",
+      "covers": [
+        "SC10"
+      ]
+    },
+    {
+      "path": "tests/architecture/boundaries.test.ts",
+      "covers": [
+        "SC16"
+      ]
+    },
+    {
+      "path": "tests/core/agents/claude/folder-trust.test.ts",
+      "covers": [
+        "SC8"
+      ]
+    },
+    {
+      "path": "tests/core/pty/idle-sleep.test.ts",
+      "covers": [
+        "SC9"
+      ]
+    },
+    {
+      "path": "tests/core/agents/claude/chat-protocol.test.ts",
+      "covers": [
+        "SC4"
+      ]
+    },
+    {
+      "path": "tests/core/pty/chat-process.test.ts",
+      "covers": [
+        "SC4"
+      ]
+    },
+    {
+      "path": "tests/core/agents/claude/version.test.ts",
+      "covers": [
+        "SC4"
+      ]
+    },
+    {
+      "path": "tests/core/pty/answer-keys.test.ts",
+      "covers": [
+        "SC5"
+      ]
+    },
+    {
+      "path": "tests/core/pty/pty-host.test.ts",
+      "covers": [
+        "SC5",
+        "SC6"
+      ]
+    },
+    {
+      "path": "tests/core/pty/pty-host-client.test.ts",
+      "covers": [
+        "SC5"
+      ]
+    },
+    {
+      "path": "tests/core/pty/pty-pool.test.ts",
+      "covers": [
+        "SC5",
+        "SC9"
+      ]
+    },
+    {
+      "path": "tests/core/agents/claude/account-move.test.ts",
+      "covers": [
+        "SC9"
+      ]
+    },
+    {
+      "path": "tests/server/terminal-ws.test.ts",
+      "covers": [
+        "SC9"
+      ]
+    },
+    {
+      "path": "tests/server/routes/worktree-routes.test.ts",
+      "covers": [
+        "SC14"
+      ]
+    },
+    {
+      "path": "tests/core/chat/chat-order.test.ts",
+      "covers": [
+        "SC8"
+      ]
+    },
+    {
+      "path": "tests/core/chat/chat-send.test.ts",
+      "covers": [
+        "SC8"
+      ]
+    },
+    {
+      "path": "tests/core/chat/run-in.test.ts",
+      "covers": [
+        "SC7"
+      ]
+    },
+    {
+      "path": "tests/core/sessions/session-control.test.ts",
+      "covers": [
+        "SC9"
+      ]
+    },
+    {
+      "path": "tests/core/sessions/session-wire.test.ts",
+      "covers": [
+        "SC9"
+      ]
+    },
+    {
+      "path": "tests/core/sessions/account-switch.test.ts",
+      "covers": [
+        "SC9"
+      ]
+    },
+    {
+      "path": "tests/server/routes/chat-routes.test.ts",
+      "covers": [
+        "SC8"
+      ]
+    },
+    {
+      "path": "tests/server/routes/status-routes.test.ts",
+      "covers": [
+        "SC9"
+      ]
+    },
+    {
+      "path": "tests/server/routes/session-control-routes.test.ts",
+      "covers": [
+        "SC9"
+      ]
+    },
+    {
+      "path": "tests/server/routes/terminal-routes.test.ts",
+      "covers": [
+        "SC9"
+      ]
+    },
+    {
+      "path": "tests/server/demo/demo-chat.test.ts",
+      "covers": [
+        "SC15"
+      ]
+    },
+    {
+      "path": "tests/commands/chat-sessions.test.ts",
+      "covers": [
+        "SC10"
+      ]
+    },
+    {
+      "path": "tests/web/side-pane.test.ts",
+      "covers": [
+        "SC13"
+      ]
+    },
+    {
+      "path": "tests/web/code-view.test.ts",
+      "covers": [
+        "SC13"
+      ]
+    },
+    {
+      "path": "tests/web/use-chat.test.ts",
+      "covers": [
+        "SC11"
+      ]
+    },
+    {
+      "path": "tests/web/chat-composer.test.ts",
+      "covers": [
+        "SC11"
+      ]
+    },
+    {
+      "path": "tests/web/session-header-menu.test.ts",
+      "covers": [
+        "SC13"
+      ]
+    },
+    {
+      "path": "tests/web/chat-state.test.ts",
+      "covers": [
+        "SC11"
+      ]
+    },
+    {
+      "path": "tests/web/chat-view.test.ts",
+      "covers": [
+        "SC11",
+        "SC12"
+      ]
+    },
+    {
+      "path": "tests/web/markdown-links.test.ts",
+      "covers": [
+        "SC12"
+      ]
+    },
+    {
+      "path": "tests/web/session-header.test.ts",
+      "covers": [
+        "SC13"
+      ]
+    },
+    {
+      "path": "tests/web/terminal-deck.test.ts",
+      "covers": [
+        "SC13"
+      ]
+    },
+    {
+      "path": "e2e/demo.spec.ts",
+      "covers": [
+        "SC15"
+      ]
+    },
+    {
+      "path": "tests/architecture/demo-separation.test.ts",
+      "covers": [
+        "SC16"
+      ]
+    },
+    {
+      "path": "tests/core/settings/settings.test.ts",
+      "covers": [
+        "SC14"
+      ]
+    },
+    {
+      "path": "tests/core/platform/pid-names.test.ts",
+      "covers": [
+        "SC16"
+      ]
+    },
+    {
+      "path": "tests/core/platform/process-running.test.ts",
+      "covers": [
+        "SC16"
+      ]
+    },
+    {
+      "path": "tests/core/agents/claude/live.test.ts",
+      "covers": [
+        "SC16"
+      ]
+    },
+    {
+      "path": "tests/core/agents/claude/accounts-readers.test.ts",
+      "covers": [
+        "SC16"
+      ]
+    },
+    {
+      "path": "tests/core/platform/running-from.test.ts",
+      "covers": [
+        "SC16"
+      ]
+    },
+    {
+      "path": "tests/core/pty/agent-restart.test.ts",
+      "covers": [
+        "SC16"
+      ]
+    },
+    {
+      "path": "tests/server/routes/agent-restart-routes.test.ts",
+      "covers": [
+        "SC16"
+      ]
+    },
+    {
+      "path": "tests/core/pty/sleep-checks.test.ts",
+      "covers": [
+        "SC16"
+      ]
+    }
+  ],
+  "out_of_scope": [
+    "Switching a session's Claude account while it is in Chat: switch to Terminal, change it, switch back",
+    "Commands that are only a menu (`/permissions`, `/login`, `/resume`, `/theme`): Chat offers the switch",
+    "Completion of `@files`; editing, rewinding or branching from an earlier message; a subagent's own conversation inside its card",
+    "Dirigent's dictation box in Chat (the system's own dictation works in a text box)",
+    "Agents other than Claude Code",
+    "libghostty (#93), agent priority (#80), a grid of terminals (#78), the page redesign (#74, #75, #77)"
+  ],
+  "coverage_claims": [
+    {
+      "claim": "Every start of a session's agent resumes through conversationToResume",
+      "write_sites": [
+        "src/core/pty/pty-registry.ts:414",
+        "src/core/pty/pty-registry.ts:1076",
+        "src/commands/tree.ts:182",
+        "src/commands/resume.ts:77",
+        "src/commands/recent.ts:96"
+      ],
+      "verified": true
+    }
+  ],
+  "conditional_descopes": [
+    {
+      "condition": "First step of batch 2: a conversation begun in the terminal does not resume with -p --resume <id> under the same id",
+      "action": "Stop and bring the design back to the user",
+      "fired": false,
+      "evidence": "Measured 2026-12-22 on 2.1.355: same id and file, both ways"
+    }
+  ],
+  "assumptions": [
+    "[VERIFIED: measured, see above] Everything in the table.",
+    "[VERIFIED:src/core/pty/pty-registry.ts:378] The registry starts nothing for a session that runs.",
+    "[CITED:https://code.claude.com/docs/en/sessions] `--continue` skips a conversation made with `-p`; `--resume <id>` opens it.",
+    "[CITED:https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan] Signed in with a plan, `claude -p` draws from the normal subscription limits (read 2026-12-22).",
+    "[VERIFIED: measured, see above] A conversation begun in the terminal resumes with `-p --resume <id>` under the same id, and in the terminal again after it.",
+    "[VERIFIED: measured, SC17] A permission prompt may wait for many minutes: answered after 10, it went on. No limit is documented."
+  ],
+  "risks": [
+    "**The messages are not a documented interface.** A Claude Code update may change them. They are in one file, read strictly, and the Terminal is one click away on the same conversation.",
+    "**Billing.** Anthropic announced in June 2026 that `claude -p` would stop using plan limits, then paused it. If it returns, Chat costs extra and the Terminal does not.",
+    "**It was built and removed once** (`ca6ca09b`). That one ran beside the terminal and kept its own history. This one replaces the terminal for that session and reads Claude's own file.",
+    "**A fast answer can overtake the hook** that reports the prompt, leaving \"needs you\" standing. Claude's process file corrects it, as today; tested. The page itself does not depend on the hook: it shows what the host holds.",
+    "**A PTY host restart is needed once** after the update, as after others that change it. A reply in progress is cut by that, by a reboot, and by nothing else of Dirigent's.",
+    "**#76 is Domagoj Medo's issue** and says the terminal stays the place where you type. Worth a comment there before the pull request."
+  ],
+  "open_decisions": [],
+  "plan": {
+    "batches": [
+      {
+        "id": 1,
+        "title": "The conversation: read it, and resume the right one",
+        "depends": [],
+        "depends_rationale": "First: nothing before it",
+        "files": [
+          "src/core/chat/chat-view.ts",
+          "src/core/chat/chat-page.ts",
+          "src/core/agents/claude/chat.ts",
+          "src/core/agents/claude/conversation.ts",
+          "src/core/agents/claude/hooks.ts",
+          "src/commands/hook.ts",
+          "src/core/agents/claude/entries.ts",
+          "src/core/agents/claude/activity.ts",
+          "src/core/agents/claude/internal.ts",
+          "src/core/agents/types.ts",
+          "src/core/agents/claude/adapter.ts",
+          "src/core/agents/index.ts",
+          "src/core/api-types.ts",
+          "src/core/platform/ai-launcher.ts",
+          "src/core/platform/launch.ts",
+          "src/core/sessions/session-types.ts",
+          "src/core/sessions/history.ts",
+          "src/core/pty/pty-host-protocol.ts",
+          "src/core/pty/pty-registry.ts",
+          "src/core/pty/pty-session.ts",
+          "src/core/pty/pty-pool.ts",
+          "src/commands/resume.ts",
+          "src/commands/recent.ts",
+          "src/commands/tree.ts",
+          "tests/core/chat/chat-view.test.ts",
+          "tests/core/chat/chat-page.test.ts",
+          "tests/core/agents/claude/chat.test.ts",
+          "tests/core/agents/claude/conversation.test.ts",
+          "tests/core/agents/claude/internal.test.ts",
+          "tests/core/agents/agents.test.ts",
+          "tests/core/agents/agent-events.test.ts",
+          "tests/commands/hook.test.ts",
+          "tests/core/agents/echo-agent.test.ts",
+          "tests/core/agents/claude/accounts-launch.test.ts",
+          "tests/core/platform/launch.test.ts",
+          "tests/core/pty/pty-registry.test.ts",
+          "tests/core/sessions/history.test.ts",
+          "tests/commands/resume.test.ts",
+          "tests/architecture/boundaries.test.ts"
+        ],
+        "acceptance": [
+          "SC1",
+          "SC2",
+          "SC3"
+        ],
+        "verification": "npx vitest run tests/core/chat tests/core/agents tests/core/review tests/core/platform/launch.test.ts tests/core/pty/pty-registry.test.ts tests/core/sessions/history.test.ts tests/commands/resume.test.ts tests/commands/hook.test.ts tests/architecture && npm run typecheck",
+        "boundary": "Core and three commands. No route, no page, nothing runs without a terminal yet",
+        "governing_constraints": [
+          "§0.1",
+          "§0.2",
+          "§1.7",
+          "§2.7",
+          "§2.8"
+        ]
+      },
+      {
+        "id": 2,
+        "title": "Claude without a terminal, in the host",
+        "depends": [
+          1
+        ],
+        "depends_rationale": "It resumes what batch 1 finds",
+        "files": [
+          "src/core/agents/claude/chat-protocol.ts",
+          "src/core/chat/chat-live.ts",
+          "src/core/agents/index.ts",
+          "tests/architecture/boundaries.test.ts",
+          "src/core/pty/chat-process.ts",
+          "src/core/agents/claude/version.ts",
+          "src/core/agents/types.ts",
+          "src/core/agents/claude/adapter.ts",
+          "src/core/api-types.ts",
+          "src/core/pty/answer-keys.ts",
+          "src/core/pty/pty-host-protocol.ts",
+          "src/core/pty/pty-registry.ts",
+          "src/core/pty/pty-pool.ts",
+          "src/core/pty/pty-host.ts",
+          "src/core/pty/pty-host-client.ts",
+          "tests/fixtures/fake-claude-stream.cjs",
+          "src/core/agents/claude/folder-trust.ts",
+          "tests/core/agents/claude/folder-trust.test.ts",
+          "tests/core/agents/agents.test.ts",
+          "tests/core/agents/echo-agent.test.ts",
+          "tests/core/pty/idle-sleep.test.ts",
+          "tests/core/agents/claude/chat-protocol.test.ts",
+          "tests/core/pty/chat-process.test.ts",
+          "tests/core/agents/claude/version.test.ts",
+          "tests/core/pty/answer-keys.test.ts",
+          "tests/core/pty/pty-registry.test.ts",
+          "tests/core/pty/pty-host.test.ts",
+          "tests/core/pty/pty-host-client.test.ts",
+          "tests/core/pty/pty-pool.test.ts"
+        ],
+        "acceptance": [
+          "SC4",
+          "SC5",
+          "SC6"
+        ],
+        "verification": "npx vitest run tests/core/pty tests/core/agents tests/core/sessions tests/architecture && npm run typecheck",
+        "boundary": "Nothing sets runsIn yet, so no session changes.",
+        "governing_constraints": [
+          "§0.4",
+          "§1.5a",
+          "§1.7",
+          "§2.4",
+          "§4.6"
+        ]
+      },
+      {
+        "id": 3,
+        "title": "Send, answer, stop, switch: routes, commands, demo",
+        "depends": [
+          2
+        ],
+        "depends_rationale": "Thin over the host calls of batch 2",
+        "files": [
+          "src/core/chat/chat-send.ts",
+          "src/core/chat/run-in.ts",
+          "src/core/chat/chat-wire.ts",
+          "src/core/api-types.ts",
+          "src/core/pty/pty-pool.ts",
+          "src/core/pty/answer-keys.ts",
+          "src/core/agents/claude/account-move.ts",
+          "tests/core/agents/claude/account-move.test.ts",
+          "tests/core/pty/pty-pool.test.ts",
+          "tests/core/pty/answer-keys.test.ts",
+          "tests/core/agents/claude/conversation.test.ts",
+          "src/core/sessions/session-control.ts",
+          "src/core/sessions/session-wire.ts",
+          "src/core/sessions/account-switch.ts",
+          "src/server/routes/chat-routes.ts",
+          "src/server/routes/status-routes.ts",
+          "src/server/routes/session-control-routes.ts",
+          "src/server/terminal-ws.ts",
+          "src/server/web-server.ts",
+          "src/commands/tree.ts",
+          "src/commands/resume.ts",
+          "src/commands/recent.ts",
+          "src/core/sessions/account-switch-rules.ts",
+          "src/core/sessions/background-work.ts",
+          "src/core/platform/web-discovery.ts",
+          "src/server/routes/worktree-routes.ts",
+          "src/commands/send.ts",
+          "src/commands/child.ts",
+          "src/commands/report.ts",
+          "src/commands/answer.ts",
+          "tests/server/terminal-ws.test.ts",
+          "tests/server/routes/worktree-routes.test.ts",
+          ".claude/references/work/cli-commands.md",
+          ".claude/references/work/driving-a-session-from-outside-its-terminal.md",
+          ".claude/references/work/demo-mode.md",
+          "src/server/demo/demo-chat.ts",
+          "src/server/demo/demo-server.ts",
+          "src/server/demo/scenario.ts",
+          "src/commands/attach.ts",
+          "src/commands/shared/runs-in-chat.ts",
+          "src/commands/shared/attach-session.ts",
+          "src/commands/shared/answer-session.ts",
+          "tests/core/chat/chat-send.test.ts",
+          "tests/core/chat/run-in.test.ts",
+          "tests/core/sessions/session-control.test.ts",
+          "tests/core/sessions/session-wire.test.ts",
+          "tests/core/sessions/account-switch.test.ts",
+          "tests/server/routes/chat-routes.test.ts",
+          "tests/server/routes/status-routes.test.ts",
+          "tests/server/routes/session-control-routes.test.ts",
+          "tests/server/routes/terminal-routes.test.ts",
+          "tests/server/demo/demo-chat.test.ts",
+          "tests/commands/resume.test.ts",
+          "tests/commands/chat-sessions.test.ts"
+        ],
+        "acceptance": [
+          "SC7",
+          "SC8",
+          "SC9",
+          "SC10"
+        ],
+        "verification": "npx vitest run tests/core/chat tests/core/sessions tests/server tests/commands tests/architecture && npm run typecheck",
+        "boundary": "No page. A session can be switched only through the route",
+        "governing_constraints": [
+          "§1.5",
+          "§1.7",
+          "§2.1"
+        ]
+      },
+      {
+        "id": 4,
+        "title": "The Chat page and the switch",
+        "depends": [
+          3
+        ],
+        "depends_rationale": "It calls batch 3's routes; e2e runs on its demo",
+        "files": [
+          "src/web/src/state/chat.ts",
+          "src/web/src/api/chat-api.ts",
+          "src/web/src/hooks/use-chat.ts",
+          "src/web/src/components/Chat/ChatView.tsx",
+          "src/web/src/components/Chat/ChatMessages.tsx",
+          "src/web/src/components/Chat/ChatComposer.tsx",
+          "src/web/src/components/Chat/ChatAsk.tsx",
+          "src/web/src/components/Chat/ChatBar.tsx",
+          "src/web/src/components/Chat/RunsInSwitch.tsx",
+          "src/web/src/hooks/use-runs-in.ts",
+          "src/core/chat/chat-live.ts",
+          "src/core/agents/claude/chat-protocol.ts",
+          "tests/core/agents/claude/chat-protocol.test.ts",
+          "src/server/demo/demo-chat.ts",
+          "src/server/demo/scenario.ts",
+          "src/server/demo/demo-server.ts",
+          "src/web/src/state/session-header-menu.ts",
+          "src/web/src/components/Dashboard/PermissionAnswer.tsx",
+          "src/web/src/styles/pages/chat-composer.css",
+          "src/web/src/components/Markdown.tsx",
+          "src/web/src/components/Dashboard/SessionDetail.tsx",
+          "src/web/src/components/Terminal/TerminalDeck.tsx",
+          "src/web/src/styles/pages/chat.css",
+          "src/web/src/main.tsx",
+          "src/web/src/api/client.ts",
+          "src/web/src/state/keyboard.ts",
+          "src/web/src/components/Dashboard/SidePane.tsx",
+          "src/web/src/components/Code/CodeView.tsx",
+          "tests/web/side-pane.test.ts",
+          "tests/web/code-view.test.ts",
+          "tests/web/use-chat.test.ts",
+          "tests/web/chat-composer.test.ts",
+          "tests/web/session-header-menu.test.ts",
+          "tests/web/chat-state.test.ts",
+          "tests/web/chat-view.test.ts",
+          "tests/web/markdown-links.test.ts",
+          "tests/web/session-header.test.ts",
+          "tests/web/terminal-deck.test.ts",
+          "e2e/demo.spec.ts"
+        ],
+        "acceptance": [
+          "SC11",
+          "SC12",
+          "SC13",
+          "SC15"
+        ],
+        "verification": "npx vitest run tests/web && npm run typecheck && npm run build && npx playwright test e2e/demo.spec.ts",
+        "boundary": "New sessions still start in Terminal",
+        "governing_constraints": [
+          "§0.3",
+          "§1.8 (untrusted text)"
+        ]
+      },
+      {
+        "id": 5,
+        "title": "The setting, the docs, a real session",
+        "depends": [
+          4
+        ],
+        "depends_rationale": "It puts new sessions on the page of batch 4",
+        "files": [
+          "src/core/settings/settings-schema.ts",
+          "src/core/platform/config.ts",
+          "src/core/chat/new-session.ts",
+          "src/core/sessions/image-kind.ts",
+          "src/core/sessions/pasted-images.ts",
+          "src/server/demo/demo-chat.ts",
+          "src/server/demo/demo-server.ts",
+          "tests/server/demo/demo-chat.test.ts",
+          "tests/architecture/boundaries.test.ts",
+          "tests/architecture/demo-separation.test.ts",
+          ".claude/references/work/source-layout.md",
+          "src/server/routes/worktree-routes.ts",
+          "tests/core/settings/settings.test.ts",
+          "tests/server/routes/worktree-routes.test.ts",
+          ".claude/references/work/chat.md",
+          "CLAUDE.md",
+          ".claude/rules/security.md",
+          ".claude/references/work/pty-host.md",
+          ".claude/references/work/agents.md",
+          ".claude/references/work/session-navigation.md",
+          ".claude/references/work/settings.md",
+          ".claude/references/work/demo-mode.md",
+          ".claude/references/work/state-storage.md",
+          "docs/adr/0004-agent-adapters.md",
+          "CHANGELOG.md",
+          "src/core/platform/pid-names.ts",
+          "src/core/platform/process.ts",
+          "src/core/agents/claude/live.ts",
+          "src/server/web-server.ts",
+          "tests/core/platform/pid-names.test.ts",
+          "tests/core/platform/process-running.test.ts",
+          "tests/core/agents/claude/live.test.ts",
+          "tests/core/agents/claude/accounts-readers.test.ts",
+          ".claude/references/work/startup-and-load-costs.md",
+          "tests/core/platform/running-from.test.ts",
+          "src/core/pty/agent-restart.ts",
+          "src/server/routes/agent-restart-routes.ts",
+          "src/core/agents/index.ts",
+          "src/core/pty/pty-pool.ts",
+          "src/core/pty/idle-sleep.ts",
+          "src/core/pty/sleep-checks.ts",
+          "tests/core/pty/agent-restart.test.ts",
+          "tests/server/routes/agent-restart-routes.test.ts",
+          "tests/core/pty/sleep-checks.test.ts",
+          "tests/core/agents/agent-events.test.ts",
+          "tests/core/pty/idle-sleep.test.ts"
+        ],
+        "acceptance": [
+          "SC14",
+          "SC16",
+          "SC17"
+        ],
+        "verification": "npm run typecheck && npm run lint && npm run format:check && npm test && npm run build",
+        "boundary": "End of the work: review, then a pull request if asked",
+        "governing_constraints": [
+          "§5.3"
+        ]
+      }
+    ]
+  }
+}

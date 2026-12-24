@@ -12,19 +12,30 @@ import { Hono } from 'hono';
 import { NO_CWD_LOOKUP } from '../../../src/core/platform/shell-env.js';
 
 // The PTY pool pulls in node-pty; the route only needs its dispose hook.
-const { disposePty, ensurePty, peekPty, spawnSpecFor, getWorkBin } = vi.hoisted(() => ({
+const { chatStartRefusal, disposePty, ensurePty, peekPty, spawnSpecFor, getWorkBin } = vi.hoisted(() => ({
+  chatStartRefusal: vi.fn(async (): Promise<string | null> => null),
   disposePty: vi.fn(),
   ensurePty: vi.fn(async () => 'ws://host/attach'),
   peekPty: vi.fn(() => false),
   spawnSpecFor: vi.fn((s: { paths: string[] }) => ({ cwd: s.paths[0] })),
   getWorkBin: vi.fn(() => 'work.js'),
 }));
-vi.mock('../../../src/core/pty/pty-pool.js', () => ({ disposePty, ensurePty, peekPty, spawnSpecFor, getWorkBin }));
+vi.mock('../../../src/core/pty/pty-pool.js', () => ({
+  chatIsUp: async () => {},
+  chatStartRefusal,
+  disposePty,
+  ensurePty,
+  peekPty,
+  spawnSpecFor,
+  getWorkBin,
+  IN_CHAT: 'this session runs in Chat, without a terminal',
+  inChat: (s: { runsIn?: string } | null) => s?.runsIn === 'chat',
+}));
 
 import { mountWorktreeRoutes } from '../../../src/server/routes/worktree-routes.js';
 import { git } from '../../../src/core/git/git.js';
 import { loadConfig, saveConfig, type WorkConfig } from '../../../src/core/platform/config.js';
-import { loadHistory, upsertSession } from '../../../src/core/sessions/history.js';
+import { loadHistory, setSessionArchived, setSessionRunsIn, upsertSession } from '../../../src/core/sessions/history.js';
 import { createSingleWorktree } from '../../../src/core/worktree/worktree.js';
 import { sessionIdFor } from '../../../src/core/sessions/web-state.js';
 import { startAgentsAfterSetup } from '../../../src/core/sessions/session-start.js';
@@ -276,6 +287,95 @@ setTimeout(() => process.exit(9), 30000);`,
     const body = (await res.json()) as { sessionId: string; startError: string; paths: string[] };
     expect(body.startError).toBe('claude not found');
     expect(fs.existsSync(body.paths[0])).toBe(true);
+  });
+});
+
+describe('POST /api/worktrees with chat.newSessions (SC14)', () => {
+  const create = (body: Record<string, unknown>, a = app) =>
+    a.request('/api/worktrees', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const row = (branch: string) => loadHistory().find((s) => s.branch === branch);
+  const startIn = (newSessions: 'terminal' | 'chat') => saveConfig({ ...loadConfig()!, chat: { newSessions } });
+  /** Whether its agent was started, and what the answer warns of about Chat (git warns too here: the repo has no origin). */
+  const aboutChat = async (res: Response) => {
+    const { started, warnings = [] } = (await res.json()) as { started?: string; warnings?: string[] };
+    return { started, warnings: warnings.filter((w) => w.includes('Chat')) };
+  };
+  /** Where the session was to run when its agent was started. */
+  let startedIn: Array<string | undefined>;
+  beforeEach(() => {
+    startedIn = [];
+    ensurePty.mockClear().mockImplementation((async (id: string) => {
+      startedIn.push(loadHistory().find((s) => sessionIdFor(s) === id)?.runsIn);
+      return 'ws://host/attach';
+    }) as unknown as () => Promise<string>);
+    peekPty.mockReset().mockReturnValue(false);
+    chatStartRefusal.mockReset().mockResolvedValue(null);
+  });
+  afterEach(() => {
+    ensurePty.mockReset().mockImplementation(async () => 'ws://host/attach');
+  });
+
+  it('unset, or terminal: a new session is a Terminal, as before, and Chat is not even asked about', async () => {
+    await create({ target: 'repo', branch: 'feat/new', prompt: 'go' });
+    startIn('terminal');
+    await create({ target: 'repo', branch: 'feat/other', prompt: 'go' });
+    expect([row('feat/new'), row('feat/other')].map((s) => s && 'runsIn' in s)).toEqual([false, false]);
+    expect(startedIn).toEqual([undefined, undefined]);
+    expect(chatStartRefusal).not.toHaveBeenCalled();
+  });
+
+  it('chat: a new session is in Chat before its agent starts and before the page is told, its first message and pictures with it', async () => {
+    startIn('chat');
+    const toldOf: Array<string | undefined> = [];
+    broadcast.mockImplementation((event) => void (event === 'sessions-changed' && toldOf.push(row('feat/new')?.runsIn)));
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+    const { id } = (await (await app.request('/api/pasted-images', { method: 'POST', body: png })).json()) as { id: string };
+    const res = await create({ target: 'repo', branch: 'feat/new', prompt: 'look at this', images: [id] });
+    expect(await aboutChat(res)).toEqual({ started: 'started', warnings: [] });
+    expect(startedIn).toEqual(['chat']);
+    expect(toldOf[0]).toBe('chat');
+    expect(ensurePty).toHaveBeenCalledWith(sessionIdFor({ target: 'repo', branch: 'feat/new' }), {
+      initialPrompt: 'look at this',
+      pasteImages: [expect.stringContaining(id)],
+    });
+  });
+
+  it('chat, without a first message, and for the repo’s own checkout: recorded, nothing started', async () => {
+    startIn('chat');
+    await create({ target: 'repo', branch: 'feat/new' });
+    await create({ target: 'repo' });
+    expect([row('feat/new')?.runsIn, row('main')?.runsIn]).toEqual(['chat', 'chat']);
+    expect(ensurePty).not.toHaveBeenCalled();
+  });
+
+  it('a session there is already keeps where it runs, also one that was archived', async () => {
+    startIn('chat');
+    await setSessionArchived('repo', BRANCH, true);
+    expect((await create({ target: 'repo', branch: BRANCH, prompt: 'go on' })).status).toBe(200);
+    expect(row(BRANCH)).toBeDefined();
+    expect(row(BRANCH)?.archivedAt).toBeUndefined();
+    expect(startedIn).toEqual([undefined]);
+  });
+
+  it('one that can’t run in Chat now starts in Terminal, and the answer says why; so does a check that breaks', async () => {
+    startIn('chat');
+    chatStartRefusal.mockResolvedValueOnce('this PTY host is from before Chat');
+    const refused = await create({ target: 'repo', branch: 'feat/new', prompt: 'go' });
+    expect(await aboutChat(refused)).toEqual({
+      started: 'started',
+      warnings: ['it starts in Terminal, not in Chat: this PTY host is from before Chat'],
+    });
+    chatStartRefusal.mockRejectedValueOnce(new Error('boom'));
+    const broken = await create({ target: 'repo', branch: 'feat/other', prompt: 'go' });
+    expect(await aboutChat(broken)).toEqual({ started: 'started', warnings: ['it starts in Terminal, not in Chat: boom'] });
+    expect(startedIn).toEqual([undefined, undefined]);
+  });
+
+  it('a session another one starts (dirigent child spawn) stays in Terminal: you didn’t make it', async () => {
+    startIn('chat');
+    setCoordinator(sessionId(), true);
+    expect((await create({ target: 'repo', branch: 'feat/kid', prompt: 'x', parentId: sessionId() })).status).toBe(200);
+    expect(startedIn).toEqual([undefined]);
   });
 });
 
@@ -708,6 +808,15 @@ fs.writeFileSync(file, String(process.pid)); setInterval(() => {}, 1000); setTim
     } finally {
       process.env.PATH = oldPath;
     }
+  });
+
+  it('Open in terminal is refused for a session in Chat, which has none', async () => {
+    saveConfig({ ...loadConfig()!, terminalApp: 'definitely-not-a-terminal' }); // reached, it would be a 500
+    const session = loadHistory().find((x) => sessionIdFor(x) === sessionId())!;
+    setSessionRunsIn(session.target, session.branch, 'chat');
+    const res = await app.request(`/api/sessions/${sessionId()}/open-terminal`, { method: 'POST' });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/runs in Chat, without a terminal/);
   });
 
   it('Open in terminal names the terminals it knows when config names one it does not', async () => {

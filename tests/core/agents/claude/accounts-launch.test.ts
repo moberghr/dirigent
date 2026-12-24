@@ -36,10 +36,10 @@ const writeConfig = (extra: Record<string, unknown> = {}) => {
 const withAccounts = (extra: Record<string, unknown> = {}) => writeConfig({ claudeAccounts: { work }, ...extra });
 
 /** A transcript for `cwd` under a config folder's projects. */
-function transcript(configDir: string, cwd: string): void {
+function transcript(configDir: string, cwd: string, id = 'a'): void {
   const dir = path.join(configDir, 'projects', encodeProjectDir(cwd));
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'a.jsonl'), '{}\n');
+  fs.writeFileSync(path.join(dir, `${id}.jsonl`), '{}\n');
 }
 const session = (paths: string[], account?: string): WorktreeSession =>
   ({
@@ -122,5 +122,16 @@ describe("the resume gate looks in the account's folder", () => {
     expect(claudeAgent.launch.resumeLaunch(session([repo], 'work')).hasConversation).toBe(true);
     transcript(path.join(home, '.claude'), repo);
     expect(resolveResumeLaunch(session([repo])).hasConversation).toBe(true);
+  });
+
+  it("a Chat conversation is resumed by its id only from the session's own account; another account's copy isn't there for it", () => {
+    withAccounts();
+    const repo = path.join(home, 'wt', 'api');
+    fs.mkdirSync(repo, { recursive: true });
+    const id = '0a1b2c3d-1111-4222-8333-444455556666';
+    transcript(work, repo, id);
+    const inChat = (account?: string) => ({ ...session([repo], account), conversation: { id, chat: true as const } });
+    expect(claudeAgent.launch.resumeLaunch(inChat('work'))).toEqual({ launchPath: repo, hasConversation: true, resumeId: id });
+    expect(claudeAgent.launch.resumeLaunch(inChat())).toEqual({ launchPath: repo, hasConversation: false });
   });
 });

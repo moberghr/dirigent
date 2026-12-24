@@ -1,11 +1,13 @@
+import { WebSocket } from 'ws';
 import type { AgentAdapter } from '../agents/types.js';
 import { checkAnswerScreen, type AnswerOutcome, type AnswerSpec } from './answer-keys.js';
 import { agentFor, agentOf, agentSettings, assistantAgent, sessionToolFor, trustAgentFolder } from '../agents/index.js';
 import type { TypeRefusal } from './prompt-gate.js';
 import { statusFromOutput, type PtyOutput } from './output-status.js';
 import type { SessionAttention } from '../api-types.js';
+import type { ChatAnswer, ChatFrame, ChatOutcome, ChatSend, ChatSetting, ChatSettingOutcome, ChatState } from '../chat/chat-live.js';
 import type { HostBeat } from './host-health.js';
-import { PtyHostBusyError } from './pty-host-client.js';
+import { PtyHostBusyError, type ChatUnsupported } from './pty-host-client.js';
 import { noClaudeBecause, SETTING_UP } from '../archive/archiving.js';
 import { folderGoneReason, StartRefusedError } from './start-refused.js';
 import { sessionFolder, sessionFolderGone } from '../sessions/session-folder.js';
@@ -13,9 +15,11 @@ import { findSession, sessionIdFor } from '../sessions/web-state.js';
 import { parentOf } from '../sessions/session-children.js';
 import { bestEffort } from '../platform/best-effort.js';
 import type { WorktreeSession } from '../sessions/history.js';
-import { hostStartLockPath, type SpawnSpec, type HostInfo, type PtyInfo } from './pty-host-protocol.js';
+import { hostStartLockPath, STOPPED_FIRST, type SpawnSpec, type HostInfo, type PtyInfo } from './pty-host-protocol.js';
 import { dbPtySessions } from './pty-sessions-file.js';
 import { ensureFile, withFileLock } from '../platform/fs-safe.js';
+import { pidNames } from '../platform/pid-names.js';
+import { pidGone } from '../platform/process.js';
 import { forgetPersistedSession } from './pty-sessions-file.js';
 import { loadConfig } from '../platform/config.js';
 import { applyEnvDelta, hasEnvDelta, type EnvDelta } from '../platform/env-delta.js';
@@ -43,7 +47,11 @@ let workBin = process.argv[1] ?? '';
 /** Whether this server may start the PTY host when none runs (not the dev server: see configurePtyPool). */
 let mayStartHost = true;
 let client: PtyHostClient | null = null;
-let live = new Set<string>();
+/** How a session's agent runs in the host: in a terminal, or without one (a session in Chat). */
+export type PtyForm = 'chat' | 'terminal';
+const formOf = (p: Pick<PtyInfo, 'form'>): PtyForm => (p.form === 'chat' ? 'chat' : 'terminal');
+/** The live PTYs, and how each one's agent runs. */
+let live = new Map<string, PtyForm>();
 /** The pids of those PTYs' processes (the Claudes the app runs). */
 let livePids = new Set<number>();
 /** Each live PTY's tool, last output and what it says about itself (for output-status.ts). */
@@ -90,6 +98,23 @@ async function getClient(spawnIfMissing: boolean): Promise<PtyHostClient | null>
   return client;
 }
 
+/** Keep what the host lists as running, for what is read without asking it (`peekPty`, `ptyPids`, `outputStatus`, …). */
+function keep(ptys: readonly PtyInfo[]): void {
+  for (const p of ptys) keepEnd(p);
+  const running = ptys.filter((p) => !p.exited);
+  live = new Map(running.map((p) => [p.id, formOf(p)]));
+  livePids = new Set(running.map((p) => p.pid));
+  // Whether each is the Claude its process file names is asked at its first turn's end, and there someone waits.
+  pidNames.ahead(livePids);
+  // The signal is the host's data (another build's, maybe): shape-checked, what doesn't fit dropped (stream-status.ts).
+  outputs = new Map(
+    running.map((p) => {
+      const signal = streamSignalFrom(p.signal);
+      return [p.id, { tool: p.tool, lastOutputAt: p.lastOutputAt, startedAt: p.startedAt, pid: p.pid, ...(signal ? { signal } : {}) }];
+    }),
+  );
+}
+
 async function refresh(): Promise<void> {
   const t0 = Date.now();
   try {
@@ -97,9 +122,7 @@ async function refresh(): Promise<void> {
     if (!c) {
       beat.known = false;
       beat.hostVersion = null; // gone: the next host says its own
-      live = new Set();
-      livePids = new Set();
-      outputs = new Map();
+      keep([]);
       return;
     }
     beat.known = true;
@@ -109,17 +132,7 @@ async function refresh(): Promise<void> {
     beat.lastError = null;
     // Asked once per host (the client keeps it): the release it runs, to say when it's older than this work.
     beat.hostVersion = await c.workVersion();
-    live = new Set(ptys.filter((p) => !p.exited).map((p) => p.id));
-    livePids = new Set(ptys.filter((p) => !p.exited).map((p) => p.pid));
-    // The signal is the host's data (another build's, maybe): shape-checked, what doesn't fit dropped (stream-status.ts).
-    outputs = new Map(
-      ptys
-        .filter((p) => !p.exited)
-        .map((p) => {
-          const signal = streamSignalFrom(p.signal);
-          return [p.id, { tool: p.tool, lastOutputAt: p.lastOutputAt, startedAt: p.startedAt, pid: p.pid, ...(signal ? { signal } : {}) }];
-        }),
-    );
+    keep(ptys);
   } catch (err) {
     // Host went away (or was restarted on a new port) — rediscover next tick.
     // A busy host is still a host (it is there, just not answering).
@@ -127,9 +140,7 @@ async function refresh(): Promise<void> {
     beat.lastError = (err as Error).message;
     client = null;
     beat.hostVersion = null;
-    live = new Set();
-    livePids = new Set();
-    outputs = new Map();
+    keep([]);
   }
 }
 
@@ -209,11 +220,16 @@ export function coordinatorFolders(session: WorktreeSession): string[] {
 }
 
 export function spawnSpecFor(session: WorktreeSession): SpawnSpec | null {
-  const cwd = sessionFolder(session);
-  if (!cwd) return null;
+  const folder = sessionFolder(session);
+  if (!folder) return null;
   const config = loadConfig();
   const agent = agentFor(config, session);
   const launch = agent.launch;
+  const chat = session.runsIn === 'chat' ? agent.chat : undefined;
+  // In Chat, where the conversation its page shows is kept (a group's may be one of its repos): only from there is it
+  // resumed. In the Terminal so for the one it had in Chat, which `--continue` passes over (`claudeResumeLaunch`).
+  const shown = chat || session.conversation?.chat ? agent.chat?.conversation(session) : null;
+  const cwd = (shown && (chat || shown.id === session.conversation?.id) && shown.cwd) || folder;
   // Its folder trusted on its account before it starts there (a worktree work made, a repo you added): no "do you trust
   // this folder?" stop for a folder of work's own (claude/folder-trust.ts).
   trustAgentFolder(agent, session, cwd);
@@ -233,17 +249,46 @@ export function spawnSpecFor(session: WorktreeSession): SpawnSpec | null {
   // (`env`: this process's with the session's account applied — the host decides again with the one it really starts.)
   const base = sessionToolFor(launch.tool(config), { write: mayStartHost, env: applyEnvDelta(process.env, agentEnv) });
   const tool = shared.length && launch.withFolders ? launch.withFolders(base, shared) : base;
-  return { cwd, tool, port: session.port, ...(hasEnvDelta(agentEnv) ? { agentEnv } : {}) };
+  return {
+    cwd,
+    tool,
+    port: session.port,
+    ...(hasEnvDelta(agentEnv) ? { agentEnv } : {}),
+    ...(session.conversation ? { conversation: session.conversation } : {}),
+    ...(chat ? { form: 'chat' as const } : {}),
+  };
 }
 
+/** The session is in Chat: its agent runs without a terminal (one that can: any other stays in its terminal). */
+export const inChat = (session: WorktreeSession | null): boolean => session?.runsIn === 'chat' && !!agentFor(loadConfig(), session).chat;
+
+/** A terminal asked for a session in Chat: none is started, nor attached to. */
+export const IN_CHAT =
+  'this session runs in Chat, without a terminal: switch it to Terminal (in its first tab, or with `dirigent attach --terminal`)';
+
+/** Why a session in Chat can't start in this PTY host (it is from before Chat, and would start a terminal). */
+export const OLD_HOST_CHAT =
+  'this PTY host is from before Chat: restart it (`dirigent pty-host --restart`; sessions carry on), or use this session in Terminal';
+
+/** Its agent runs the other way than its session says (a switch that didn't stop it, a host from before Chat). */
+export const OTHER_FORM: Record<PtyForm, string> = {
+  chat: 'its agent still runs in Chat, without a terminal: stop it (`dirigent stop`), then open the session again',
+  terminal: 'its agent still runs in its terminal: stop it (`dirigent stop`), and it starts in Chat with your next message',
+};
+
 /**
- * Ensure a live PTY exists for the session (spawning Claude in the host if
- * needed) and return the host WebSocket URL to attach to. Null for an
+ * Ensure the session's agent runs in the host (spawning it if needed) and return where it is reached there: the
+ * WebSocket URL to attach a terminal to, or for a session in Chat the one it is followed at (`chatUrl`). Null for an
  * unknown session.
+ *
+ * `terminal`: a terminal is what is wanted (a Terminal tab, the relay), so a session in Chat is refused. Without it, a
+ * caller that only wants the agent to run (a message, a note, Start) gets it in the form the session has.
+ *
+ * `initialPrompt`: in Chat it throws where the agent was there already and wasn't told it (`NOT_ITS_FIRST`).
  */
 export async function ensurePty(
   sessionId: string,
-  extra: { initialPrompt?: string; pasteImages?: string[]; grid?: Grid; attachOnly?: boolean } = {},
+  extra: { initialPrompt?: string; pasteImages?: string[]; grid?: Grid; attachOnly?: boolean; terminal?: boolean } = {},
 ): Promise<string | null> {
   // An account's login terminal (the Accounts page) is no session: the agent's own CLI on that account (account-login.ts).
   const loginFor = accountOfLoginId(sessionId);
@@ -257,6 +302,10 @@ export async function ensurePty(
       throw (err as Error).message === NOT_RUNNING ? new StartRefusedError(LOGIN_ENDED) : err;
     }
   }
+  const stopsBefore = stops.get(sessionId);
+  // One being stopped now is waited for: the host forgets it at once, while its process takes seconds to end, and would
+  // start a second agent on the same conversation. Before the session is read: it may be archived by then, or switched.
+  while (ending.has(sessionId)) await ending.get(sessionId);
   // The dashboard assistant (Ctrl+K) is not a worktree: it runs in its own
   // folder, which is (re)written first (assistant.ts).
   const notASession = sessionId === ASSISTANT_ID || loginFor !== null;
@@ -264,13 +313,17 @@ export async function ensurePty(
   // Not for a session being archived, or archived: its Claude was stopped on
   // purpose (a Terminal tab still open on it reconnects and would start it).
   const refused = notASession ? null : noClaudeBecause(session, sessionId);
+  if (refused && refused !== SETTING_UP) throw new Error(refused);
+  const form = inChat(session) ? 'chat' : undefined;
+  // Final, so the tab stops trying: it stays so until the session is switched.
+  if (form && extra.terminal) throw new StartRefusedError(IN_CHAT);
   // While its setup script runs, an agent that already runs (a repo added to it, a setup run again) is still
   // attached to, as a terminal reconnecting is; none is ever started (refused when none runs).
-  if (refused === SETTING_UP) {
-    const url = await attachToRunning(sessionId).catch(() => null);
+  if (refused) {
+    const url = await attachToRunning(sessionId, form).catch(() => null);
     if (url) return url;
+    throw new Error(refused);
   }
-  if (refused) throw new Error(refused);
   const base =
     loginFor !== null
       ? accountLoginSpec(loginFor, agentFor(loadConfig()).accounts)
@@ -283,10 +336,12 @@ export async function ensurePty(
   // A terminal reconnecting with its screen kept (`attachOnly`, resume.ts) attaches to what runs and starts nothing,
   // neither a host nor an agent: one stopped on purpose (`dirigent pty-host --stop`, a session that ended) stays stopped,
   // and the tab says the connection closed, as before.
-  if (extra.attachOnly) return attachToRunning(sessionId);
+  if (extra.attachOnly) return attachToRunning(sessionId, form);
   // Its folder removed outside work (by hand, `git worktree remove`) or on a drive that isn't there: the host would
   // refuse it ("cwd does not exist", reported), and so would every try after — said plainly, and final (start-refused.ts).
   if (session && sessionFolderGone(session)) throw new StartRefusedError(folderGoneReason(base.cwd));
+  // Before a host is even started for it. One that runs already is only reached: nothing starts.
+  if (session && form && live.get(sessionId) !== 'chat') await checkChatStart(session, base.cwd);
   // The first prompt only applies to a fresh spawn (the host ignores the
   // spec when the session's PTY is already running), and so does the grid: the Terminal tab's that starts it
   // (terminal-size.ts), so its agent doesn't start at another size and paint again a moment later. None (a start
@@ -302,21 +357,110 @@ export async function ensurePty(
   if (!c) return null;
   // A host from before accounts would start it on its own environment — another account than the session's.
   if (setsEnv(spec.agentEnv) && !(await hostTakesAgentEnv(c)) && !(await runsIn(c, sessionId))) throw new Error(OLD_HOST_ACCOUNTS);
+  // Archived, removed, switched or moved to another account while all this was asked, which stops nothing where nothing runs
+  // yet (a host takes seconds to start, and waits for the agent before this one to be gone).
+  const outdated = (): boolean => {
+    if (!session) return false;
+    const now = findSession(sessionId);
+    const why = noClaudeBecause(now, sessionId);
+    return !now || (why !== null && why !== SETTING_UP) || inChat(now) !== !!form || now.account !== session.account;
+  };
+  /** When the host was asked first: a call whose answer was lost may have started it. */
+  let asked = 0;
+  const start = async (host: PtyHostClient): Promise<PtyInfo | 'overtaken' | 'stopped'> => {
+    if (form) await checkHostChats(host);
+    if (outdated()) return 'overtaken';
+    // Stopped since it was asked for. The host knows only a start that waits there, and this one waited here.
+    if (stops.get(sessionId) !== stopsBefore) return 'stopped';
+    if (ending.has(sessionId)) return 'overtaken';
+    asked ||= Date.now();
+    return host.spawn(sessionId, spec).catch((err: Error) => {
+      if (err.message === STOPPED_FIRST) return 'stopped';
+      throw err;
+    });
+  };
+  let info: PtyInfo | 'overtaken' | 'stopped';
   try {
-    await c.spawn(sessionId, spec);
+    info = await start(c);
   } catch (err) {
-    // Stale client (host restarted on a new port) — retry once, fresh.
+    // Stale client (host restarted on a new port) — retry once, fresh, and ask the new host what it knows.
     client = null;
     c = await getClient(true);
     if (!c) throw err;
-    await c.spawn(sessionId, spec);
+    info = await start(c);
   }
-  live.add(sessionId);
-  return c.attachUrl(sessionId);
+  // Stopped, and that was all: it stays so.
+  if (info === 'stopped' && !outdated()) throw new StartRefusedError(STOPPED_FIRST);
+  // From the start again, as what the session is once that is done.
+  if (typeof info === 'string') return ensurePty(sessionId, extra);
+  if (outdated()) {
+    await disposePty(sessionId, { again: true });
+    return ensurePty(sessionId, extra);
+  }
+  // Another start's, from before a switch, which that one is stopping now.
+  if (formOf(info) !== (form ?? 'terminal') && ending.has(sessionId)) return ensurePty(sessionId, extra);
+  const url = reach(c, info, sessionId, form);
+  // The host had one already, which the pool didn't count as running (it is being restarted in place, or was just now), and
+  // dropped the prompt. Without a terminal nobody sees that, so it is said, and who asked still has it.
+  const foundOne = info.restored || Date.parse(info.startedAt) < asked;
+  if (form && extra.initialPrompt && foundOne) throw new Error(NOT_ITS_FIRST);
+  return url;
 }
 
-/** The host's attach address of a terminal that runs now; throws NOT_RUNNING when none does. Never starts anything. */
-async function attachToRunning(sessionId: string): Promise<string> {
+/** Why a session in Chat wasn't started with a first prompt: its agent was there already, and wasn't told it. */
+export const NOT_ITS_FIRST = 'its agent was just being started or restarted, and was not told this';
+
+/** Where a running agent is reached: it runs in the form asked for, or it is refused, never taken for what it isn't. */
+function reach(c: PtyHostClient, info: PtyInfo, sessionId: string, form: 'chat' | undefined): string {
+  const runs = formOf(info);
+  live.set(sessionId, runs);
+  if (runs !== (form ?? 'terminal')) throw new StartRefusedError(OTHER_FORM[runs]);
+  return form ? c.chatUrl(sessionId) : c.attachUrl(sessionId);
+}
+
+/** Refuses to start a session in Chat where its agent can't be run that way, with what to do about it. */
+async function checkChatStart(session: WorktreeSession, cwd: string): Promise<void> {
+  const { name, chat } = agentFor(loadConfig(), session);
+  const can = await chat!.available();
+  if (!can.ok) throw new StartRefusedError(`${can.why ?? `${name} can't run in Chat`}. Update ${name}, or use this session in Terminal`);
+  // `spawnSpecFor` wrote the trust, and a write that fails is only logged there: in a terminal the agent asks you then,
+  // without one it asks nobody.
+  if (!chat!.trusted(session, cwd))
+    throw new StartRefusedError(
+      `${name} doesn't trust this session's folder yet (${cwd}), and in Chat it can't ask you: open this session in Terminal, answer its question there, then switch it to Chat`,
+    );
+}
+
+/**
+ * Why a session couldn't run in Chat if it were switched to it now (its agent, that agent's version, its folder's trust,
+ * the PTY host that runs), or null. Asked before a switch stops anything. It writes the folder's trust, as a start does;
+ * it starts neither a host nor an agent.
+ */
+export async function chatStartRefusal(session: WorktreeSession): Promise<string | null> {
+  const switched: WorktreeSession = { ...session, runsIn: 'chat' };
+  const { name, chat } = agentFor(loadConfig(), session);
+  if (!chat) return `${name} can't run without a terminal`;
+  const spec = spawnSpecFor(switched);
+  if (!spec) return 'the session has no folder';
+  try {
+    await checkChatStart(switched, spec.cwd);
+    const c = await getClient(false);
+    if (c) await checkHostChats(c);
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+}
+
+/** Refuses a host that would start a terminal for a session in Chat (one from before it). One that can't be asked isn't assumed to know. */
+async function checkHostChats(c: PtyHostClient): Promise<void> {
+  const features = await c.features();
+  if (!features) throw new PtyHostBusyError();
+  if (!features.includes('chat')) throw new StartRefusedError(OLD_HOST_CHAT);
+}
+
+/** Where an agent that runs now is reached (`reach`); throws NOT_RUNNING when none does. Never starts anything. */
+async function attachToRunning(sessionId: string, form?: 'chat'): Promise<string> {
   const look = async (): Promise<{ c: PtyHostClient; info: PtyInfo | null } | null> => {
     const c = await getClient(false);
     return c ? { c, info: await c.get(sessionId) } : null;
@@ -328,8 +472,7 @@ async function attachToRunning(sessionId: string): Promise<string> {
     found = await look();
   }
   if (!found?.info || found.info.exited) throw new Error(NOT_RUNNING);
-  live.add(sessionId);
-  return found.c.attachUrl(sessionId);
+  return reach(found.c, found.info, sessionId, form);
 }
 
 /** What a reconnect is told when its terminal no longer runs (nothing is started for it). */
@@ -373,6 +516,8 @@ export async function startConnectionLogin(connection: string): Promise<string> 
   try {
     await c.spawn(id, spec);
   } catch (err) {
+    // Its panel was closed before it ran.
+    if ((err as Error).message === STOPPED_FIRST) throw err;
     // Stale client (host restarted on a new port) — retry once, fresh, and ask the new host what it knows.
     client = null;
     c = await getClient(true);
@@ -380,7 +525,7 @@ export async function startConnectionLogin(connection: string): Promise<string> 
     if (!(await hostKnowsLogins(c))) throw new Error(OLD_HOST_LOGINS, { cause: err });
     await c.spawn(id, spec);
   }
-  live.add(id);
+  live.set(id, 'terminal');
   return id;
 }
 
@@ -411,9 +556,9 @@ export async function listHostPtys(): Promise<PtyInfo[]> {
   return c ? c.list() : [];
 }
 
-/** Pids of the Claudes running in the PTY host (from the refresh cache). */
+/** Pids of the Claudes running in the PTY host (from the refresh cache), those it is stopping included until they are gone. */
 export function ptyPids(): ReadonlySet<number> {
-  return livePids;
+  return endingPids.size ? new Set([...livePids, ...endingPids]) : livePids;
 }
 
 /** The live terminals with when each started and last printed (from the refresh cache), for startup-question.ts. */
@@ -439,13 +584,159 @@ export function ptyPid(sessionId: string): number | null {
   return outputs.get(sessionId)?.pid ?? null;
 }
 
+/** When that process started (ms, from the refresh cache; 0: none runs, or an unreadable time). */
+export function ptyStartedMs(sessionId: string): number {
+  return Date.parse(outputs.get(sessionId)?.startedAt ?? '') || 0;
+}
+
 export function peekPty(sessionId: string): boolean {
   return live.has(sessionId);
 }
 
-/** A session's live PTY screen as text; null when there is none (never spawns). */
+/** How the session's agent runs in the host now (from the refresh cache, as `peekPty`), whatever its session says; null: none does. */
+export function ptyForm(sessionId: string): PtyForm | null {
+  return live.get(sessionId) ?? null;
+}
+
+/** What a session in Chat said of what it was told (chat-live.ts), or `old-host`: a PTY host from before Chat, which did nothing. */
+export type ChatTold<T extends ChatOutcome | ChatSettingOutcome = ChatOutcome> = T | { ok: false; why: 'old-host' };
+
+/** Ask the host something of a session in Chat. Never starts anything (`gone`); a call that fails throws, since it may have arrived. */
+async function askChat<T extends ChatOutcome | ChatSettingOutcome>(
+  ask: (c: PtyHostClient) => Promise<T | ChatUnsupported>,
+): Promise<ChatTold<T | ChatOutcome>> {
+  const c = await getClient(false);
+  if (!c) return { ok: false, why: 'gone' };
+  const r = await ask(c);
+  return 'why' in r && r.why === 'unsupported' ? { ok: false, why: 'old-host' } : (r as T);
+}
+
+/**
+ * Send a message to a session in Chat. `gone`: its agent doesn't run (`ensurePty` starts it). `busy`: it is being restarted,
+ * is halted or is just ending, and `ensurePty` would start nothing and drop the message: send it again in a moment.
+ */
+export const sendToChat = (sessionId: string, message: ChatSend): Promise<ChatTold> => askChat((c) => c.message(sessionId, message));
+
+/** Answer something it asks, by the ask's own id. */
+export const answerChat = (sessionId: string, answer: ChatAnswer): Promise<ChatTold> => askChat((c) => c.answerChat(sessionId, answer));
+
+/** End its turn. Ok too when none runs any more. */
+export const interruptChat = (sessionId: string): Promise<ChatTold> => askChat((c) => c.interrupt(sessionId));
+
+/** Change its model or its permission mode while it runs. */
+export const setChat = (sessionId: string, setting: ChatSetting): Promise<ChatTold<ChatSettingOutcome>> =>
+  askChat<ChatSettingOutcome>((c) => c.setChat(sessionId, setting));
+
+/** Where work itself follows a session in Chat (`ChatFrame`s), with the host's token: never handed to a page. Null: no host runs. */
+export async function chatUrl(sessionId: string): Promise<string | null> {
+  const c = await getClient(false);
+  return c ? c.chatUrl(sessionId) : null;
+}
+
+/** How long the host is given to say what a session in Chat does: it is on this machine, and says it at once. */
+const CHAT_STATE_MS = 2000;
+/** How long an agent just started in Chat is given to take messages, or to end. Measured: 0.5 s. A slower one counts as started. */
+const CHAT_UP_MS = 5000;
+/** How long an interrupted turn is given to end. Claude Code takes 20 ms; a tool it has to stop first takes longer. */
+const CHAT_REST_MS = 10_000;
+
+/**
+ * Follow a session in Chat until it is in a state `wanted` takes: that state. Null: not within `ms`, or it can't be
+ * followed. Undefined: the host ended the connection first, so no agent of it is in Chat, or comes. Never starts anything.
+ */
+async function chatState(sessionId: string, wanted: (state: ChatState) => boolean, ms: number): Promise<ChatState | null | undefined> {
+  const url = await chatUrl(sessionId);
+  if (!url) return null;
+  return new Promise((resolve) => {
+    const ws = new WebSocket(url);
+    const done = (state: ChatState | null | undefined) => {
+      clearTimeout(timer);
+      ws.terminate();
+      resolve(state);
+    };
+    const timer = setTimeout(() => done(null), ms);
+    ws.on('message', (data) => {
+      let frame: ChatFrame;
+      try {
+        frame = JSON.parse(String(data)) as ChatFrame;
+      } catch {
+        return done(null); // no host of ours says that
+      }
+      if (frame.type === 'state' && wanted(frame.state)) done(frame.state);
+    });
+    ws.on('error', () => done(null));
+    ws.on('close', () => done(undefined));
+  });
+}
+
+/**
+ * The agent of a session in Chat is in a turn, or about to be: a message it was just sent counts, also while it still
+ * starts; or it waits for your answer, which a background agent of it does with its turn over. The host knows at once
+ * what its hooks tell only a moment later. False too when that can't be known.
+ */
+export async function chatAtWork(sessionId: string): Promise<boolean> {
+  if (live.get(sessionId) !== 'chat') return false;
+  const state = await chatState(sessionId, () => true, CHAT_STATE_MS);
+  return !!state && (state.work === 'starting' || state.work === 'working' || state.asks.length > 0);
+}
+
+/**
+ * Wait until a session in Chat whose turn was just stopped is at rest: no turn, no message about to start one, nothing it
+ * asks. False: not within a few seconds (a message that waited goes on), it ended, or that can't be known.
+ */
+export const chatAtRest = async (sessionId: string): Promise<boolean> =>
+  !!(await chatState(sessionId, (s) => s.work === 'idle' && !s.asks.length, CHAT_REST_MS));
+
+/**
+ * Wait until the agent just started for a session in Chat takes messages. Throws, with why, when it ended instead: without
+ * a terminal nobody saw it say so. Nothing to wait for in a terminal.
+ *
+ * One that was stopped gives no reason, and may be the old one of a restart in place, whose next one is told of here too:
+ * it is the outcome only once the host ends the connection, as it does when none comes.
+ */
+export async function chatIsUp(sessionId: string): Promise<void> {
+  if (live.get(sessionId) !== 'chat') return;
+  let stopped = false;
+  const outcome = (s: ChatState): boolean => {
+    stopped = s.work === 'ended' && !s.reason;
+    return s.work !== 'starting' && !stopped;
+  };
+  const state = await chatState(sessionId, outcome, CHAT_UP_MS);
+  const { name } = agentOf(findSession(sessionId));
+  if (state?.work === 'ended') throw new Error(`${name} ended as soon as it was started: ${state.reason}`);
+  if (state === undefined && stopped) throw new Error(`${name} was stopped as it started`);
+}
+
+/** Why the last agent in Chat of each session ended, by its process; gone once another runs. */
+const chatEnds = new Map<string, { pid: number; why: Promise<string | null> }>();
+
+/** Ask why an agent in Chat ended, once, while the host still knows: it forgets one that ended after a few seconds. */
+function keepEnd(p: PtyInfo): void {
+  if (!p.exited) chatEnds.delete(p.id);
+  else if (formOf(p) === 'chat' && chatEnds.get(p.id)?.pid !== p.pid) {
+    const ended = chatState(p.id, (s) => s.work === 'ended', CHAT_STATE_MS);
+    chatEnds.set(p.id, {
+      pid: p.pid,
+      why: ended.then(
+        (s) => s?.reason ?? null,
+        () => null,
+      ),
+    });
+  }
+}
+
+/** Why the agent of a session in Chat ended by itself, until one runs again; null: it didn't, or nobody knows any more. */
+export const chatEndReason = async (sessionId: string): Promise<string | null> => (await chatEnds.get(sessionId)?.why) ?? null;
+
+/** Where a dashboard page follows it: straight at the host, with a one-time ticket for its origin. Null when the host can't give one. */
+export async function chatTicketUrl(sessionId: string, origin: string): Promise<string | null> {
+  const c = await getClient(false);
+  return c ? c.chatTicketUrl(sessionId, origin).catch(() => null) : null;
+}
+
+/** A session's live PTY screen as text; null when there is none — in Chat there never is (never spawns). */
 export async function readPtyScreen(sessionId: string): Promise<string | null> {
-  if (!live.has(sessionId)) return null;
+  if (live.get(sessionId) !== 'terminal') return null;
   const c = await getClient(false);
   return c ? c.screen(sessionId) : null;
 }
@@ -488,8 +779,9 @@ export async function typeInPty(sessionId: string, text: string): Promise<TypeIn
 
 /**
  * Answer a session's permission prompt or question menu (answer-keys.ts): in the PTY host, the screen checked and the
- * keys typed as one step behind its prompt gate. A host from before that: only with no terminal attached to it (nobody
- * can be typing there), checked on its screen then typed; else `old-host`.
+ * keys typed as one step behind its prompt gate; for one in Chat the spec's `decision` goes to the ask it holds. A host
+ * from before that: only with no terminal attached to it (nobody can be typing there), checked on its screen then typed;
+ * else `old-host`.
  */
 export async function answerInPty(sessionId: string, spec: AnswerSpec): Promise<AnswerOutcome> {
   if (!live.has(sessionId)) return { answered: false, why: 'gone' };
@@ -519,10 +811,12 @@ export async function answerInPty(sessionId: string, spec: AnswerSpec): Promise<
 export async function restartPty(sessionId: string): Promise<string | void> {
   let c = await getClient(false);
   if (!c) throw new Error('the PTY host is not running');
+  const pid = ptyPid(sessionId);
   let how: Awaited<ReturnType<PtyHostClient['restart']>>;
   try {
     how = await c.restart(sessionId);
   } catch (err) {
+    ownUntilGone(pid);
     // A stale client (the host restarted on a new port before the refresh noticed): once more, fresh.
     client = null;
     c = await getClient(false);
@@ -531,7 +825,7 @@ export async function restartPty(sessionId: string): Promise<string | void> {
   }
   if (how === 'not-running') throw new Error('its agent is not running in the PTY host');
   if (how === 'unsupported') {
-    await disposePty(sessionId);
+    await disposePty(sessionId, { again: true });
     if (!(await ensurePty(sessionId))) throw new Error('its agent could not be started again');
     return OLD_HOST_RESTART;
   }
@@ -545,10 +839,12 @@ export async function restartPty(sessionId: string): Promise<string | void> {
 export async function haltPty(sessionId: string): Promise<'halted' | 'stopped' | 'gone'> {
   let c = await getClient(false);
   if (!c) throw new Error('the PTY host is not running');
+  const pid = ptyPid(sessionId);
   let how: Awaited<ReturnType<PtyHostClient['halt']>>;
   try {
     how = await c.halt(sessionId);
   } catch (err) {
+    ownUntilGone(pid);
     // A stale client (the host restarted on a new port before the refresh noticed): once more, fresh.
     client = null;
     c = await getClient(false);
@@ -557,7 +853,7 @@ export async function haltPty(sessionId: string): Promise<'halted' | 'stopped' |
   }
   if (how === 'not-running') return 'gone';
   if (how === 'unsupported') {
-    await disposePty(sessionId);
+    await disposePty(sessionId, { again: true });
     return 'stopped';
   }
   return 'halted';
@@ -609,10 +905,14 @@ export async function resumePtyOnAccount(sessionId: string, how: 'halted' | 'sto
   // restart's restore): restarted in place on the account the session records now, so it doesn't stay on the old one.
   const c = await getClient(false);
   if (!c) throw new Error('the PTY host is not running');
-  const restarted = await c.restart(sessionId, agentEnv ? { agentEnv } : {});
+  const pid = ptyPid(sessionId);
+  const restarted = await c.restart(sessionId, agentEnv ? { agentEnv } : {}).catch((err) => {
+    ownUntilGone(pid);
+    throw err;
+  });
   if (restarted === 'restarted') return RESTARTED_AFTER_AUTO_RESUME;
   // Not running now (it ended), or a host that couldn't take the environment in place: started fresh from the new spec.
-  if (restarted === 'unsupported') await disposePty(sessionId);
+  if (restarted === 'unsupported') await disposePty(sessionId, { again: true });
   if (!(await ensurePty(sessionId))) throw new Error('its agent could not be started again');
   return RESTARTED_AFTER_AUTO_RESUME;
 }
@@ -648,10 +948,43 @@ async function runsIn(c: PtyHostClient, sessionId: string): Promise<boolean> {
 export const OLD_HOST_RESTART =
   'stopped and started again (an older PTY host: open terminals show it ended, and it runs with only the variables `hostEnv` keeps; `dirigent pty-host --restart` gets restarts in place)';
 
+/** How long a stopped agent's process may take to end: the host waits 3 s, which a busy Windows machine easily passes. */
+export const AGENT_END_MS = 15_000;
+
+/** The sessions whose agent is being stopped (`disposePty`), until every stop of theirs is done and its process gone; never rejects. */
+const ending = new Map<string, Promise<void>>();
+/** How often each was stopped to stay so: a start asked for before the last of them is dropped (`ensurePty`). */
+const stops = new Map<string, number>();
+/** The processes of those agents: the host lists them no more, and they aren't open in a terminal of yours either. */
+const endingPids = new Set<number>();
+
+/** The same for one whose restart or halt failed: when it didn't stop in time, the host has let go of it and it may still be going. */
+function ownUntilGone(pid: number | null): void {
+  if (pid === null) return;
+  endingPids.add(pid);
+  void pidGone(pid, AGENT_END_MS).then(() => endingPids.delete(pid));
+}
+
 /** Kill one session's PTY (if any). Called before removing a worktree so
  *  the Claude process doesn't hold its cwd open (Windows refuses to delete
- *  a directory that is some process's working directory). */
-export async function disposePty(sessionId: string): Promise<void> {
+ *  a directory that is some process's working directory).
+ *  A start of it asked for before this is dropped, unless it may start `again` right after (a restart, a switch, a sleep). */
+export function disposePty(sessionId: string, { again = false } = {}): Promise<void> {
+  if (!again) stops.set(sessionId, (stops.get(sessionId) ?? 0) + 1);
+  const pid = ptyPid(sessionId);
+  if (pid !== null) endingPids.add(pid);
+  const stop = stopInHost(sessionId);
+  // With the ones before it: to a second one the host answers at once, though the first still waits for the process.
+  const all: Promise<void> = Promise.allSettled([ending.get(sessionId), stop]).then(async ([, stopped]) => {
+    if (pid !== null && stopped.status === 'fulfilled') await pidGone(pid, AGENT_END_MS);
+    if (pid !== null) endingPids.delete(pid);
+    if (ending.get(sessionId) === all) ending.delete(sessionId);
+  });
+  ending.set(sessionId, all);
+  return stop;
+}
+
+async function stopInHost(sessionId: string): Promise<void> {
   live.delete(sessionId);
   let c = client;
   if (!c) {
@@ -670,6 +1003,26 @@ export async function disposePty(sessionId: string): Promise<void> {
   }
   await c.kill(sessionId).catch(swallow(`stop session ${sessionId} in the PTY host`));
 }
+
+/**
+ * How the session's agent runs in the host (`ptyForm`), asked of the host itself: what the pool remembers can be behind,
+ * and after a host that didn't answer it says that nothing runs. Throws when a host that runs can't be asked: nobody may
+ * take that for "none runs", and start another.
+ */
+export async function askPtyForm(sessionId: string): Promise<PtyForm | null> {
+  const list = async (): Promise<PtyInfo[]> => (await (await getClient(false))?.list()) ?? [];
+  try {
+    keep(await list());
+  } catch {
+    // A stale client (the host restarted on a new port before the refresh noticed): once more, fresh.
+    client = null;
+    keep(await list());
+  }
+  return ptyForm(sessionId);
+}
+
+/** Whether nothing runs for the session in the host any more, asked of the host itself (`askPtyForm`): `disposePty` only logs a kill that failed. */
+export const ptyStopped = async (sessionId: string): Promise<boolean> => (await askPtyForm(sessionId)) === null;
 
 /**
  * Stop a session's Claude in the PTY host before its worktree is deleted —
@@ -709,6 +1062,6 @@ export function detachPtyPool(): void {
   if (refreshTimer) clearInterval(refreshTimer);
   refreshTimer = null;
   client = null;
-  live = new Set();
+  live = new Map();
   livePids = new Set();
 }

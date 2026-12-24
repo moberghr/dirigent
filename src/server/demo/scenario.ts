@@ -41,6 +41,8 @@ import type { AgentState } from '../../core/status/attention.js';
 import type { PullRequestInfo } from '../../core/pr/pr.js';
 import type { JiraIssue } from '../../core/jira/jira.js';
 import type { Task } from '../../core/tasks.js';
+import type { ChatMessage, ChatRecord } from '../../core/chat/chat-view.js';
+import { CHAT_KEEPS_ITS_ACCOUNT } from '../../core/sessions/account-switch-rules.js';
 import { DemoAccounts, demoSwitch, type DemoAccountUser } from './demo-accounts.js';
 import { accountOfLoginId } from '../../core/pty/account-login-id.js';
 
@@ -108,10 +110,43 @@ interface DemoSession {
   archivedBy?: ArchivedBy;
   /** The Claude account it runs on (demo-accounts.ts); absent = the default. */
   account?: string;
+  /** In Chat, without a terminal (demo-chat.ts); absent: in its terminal. */
+  runsIn?: 'chat';
+  /** What was said in it, as its Chat shows it: the same story as its screen's. */
+  conversation: DemoConversation;
+}
+
+/** A UUID, the same for the same `of`. */
+export function demoUuid(of: string): string {
+  const h = demoSha(of);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(12, 15)}-8${h.slice(15, 18)}-${h.slice(18, 30)}`;
+}
+
+/** A conversation as its Chat reads it. Each message has its place, as a line of a real conversation's file has its own in bytes. */
+export class DemoConversation {
+  /** A UUID, as a real one's: made from the session's id, so it is the same at every start. */
+  readonly id: string;
+  readonly messages: ChatMessage[] = [];
+  /** The next message's place. */
+  end = 0;
+
+  constructor(sessionId: string) {
+    this.id = demoUuid(`${sessionId}:conversation`);
+  }
+
+  /** `id`: the one a message of yours was sent with. */
+  add(records: ChatRecord[], id?: string): void {
+    this.messages.push({ at: this.end, ...(id ? { id } : {}), records });
+    this.end += JSON.stringify(records).length + 1;
+  }
 }
 
 /** The demo's sessions run Claude Code, with everything work can do with it. */
-const DEMO_AGENT = { id: 'claude', name: 'Claude Code', can: { read: true, hooks: true, live: true, answer: true, accounts: true } };
+const DEMO_AGENT = {
+  id: 'claude',
+  name: 'Claude Code',
+  can: { read: true, hooks: true, live: true, answer: true, accounts: true, chat: true },
+};
 
 export type DemoEvent = { event: string; data: unknown };
 
@@ -279,10 +314,11 @@ const FINISH_MESSAGES: Record<string, string> = {
 
 // ---- scenario -------------------------------------------------------------
 
-/** A scripted change at `at` ms after start. */
+/** A scripted change of session `id` at `at` ms after start: in its terminal, so not once you switched it to Chat. */
 interface ScriptStep {
   at: number;
-  run: (s: DemoScenario) => void;
+  id: string;
+  run: (s: DemoScenario, id: string) => void;
 }
 
 export interface ScenarioOptions {
@@ -338,7 +374,8 @@ export class DemoScenario {
     for (const cb of this.listeners) cb({ event, data });
   }
 
-  private changed(): void {
+  /** Something the dashboard shows of a session changed: every page looks again. */
+  changed(): void {
     this.emit('sessions-changed');
   }
 
@@ -347,13 +384,14 @@ export class DemoScenario {
     const t = this.now();
     const due = this.script.filter((s) => this.started + s.at * this.speed <= t);
     this.script = this.script.filter((s) => !due.includes(s));
-    for (const s of due) s.run(this);
+    for (const s of due) if (this.sessions.get(s.id)?.runsIn !== 'chat') s.run(this, s.id);
     const ready = this.pending.filter((p) => p.at <= t);
     this.pending = this.pending.filter((p) => !ready.includes(p));
     for (const p of ready) p.run();
   }
 
-  private after(ms: number, run: () => void): void {
+  /** Do something `ms` from now, in the scenario's own time: at the first `tick` past it. */
+  after(ms: number, run: () => void): void {
     this.pending.push({ at: this.now() + ms * this.speed, run });
   }
 
@@ -379,8 +417,9 @@ export class DemoScenario {
     transcript: string[],
     lastAccessedMinutesAgo = 30,
   ): DemoSession {
+    const id = `demo-${target}-${branch.replace(/[^a-z0-9]+/gi, '-')}`;
     const s: DemoSession = {
-      id: `demo-${target}-${branch.replace(/[^a-z0-9]+/gi, '-')}`,
+      id,
       target,
       branch,
       isGroup: repos.length > 1,
@@ -402,6 +441,7 @@ export class DemoScenario {
       archivedAt: null,
       comments: createCommentStore(),
       transcript,
+      conversation: conversationOf(id, transcript, repos),
       port: 3000 + this.sessions.size * 7,
       dev: 'stopped',
     };
@@ -600,7 +640,8 @@ export class DemoScenario {
     this.add('web', 'spike/dark-mode', [{ name: 'web' }], null, claudeScreen('', []), 60 * 24 * 40);
     // Its PR merged, and Claude moved on in the same worktree: a new branch with a new PR (open, in review), and
     // another one made from main with a commit not pushed yet. The header lists all three (session-branches.ts).
-    this.add(
+    // The one in Chat, with a conversation long enough to scroll back in (demo-chat.ts).
+    const webhooks = this.add(
       'api',
       'fix/webhook-retries',
       [
@@ -658,6 +699,8 @@ export class DemoScenario {
       ]),
       40,
     );
+    webhooks.runsIn = 'chat';
+    webhooks.conversation = conversationOf(webhooks.id, webhooks.transcript, webhooks.repos, WEBHOOKS_SO_FAR);
     // A fork of the invoice export, stacked on it (and two commits behind it).
     this.add(
       'api',
@@ -770,19 +813,16 @@ export class DemoScenario {
     this.script = [
       {
         at: 20_000,
-        run: (s) =>
-          s.setState('demo-web-feat-search-filters', 'needs_input', PERMISSION_EDIT, {
-            tool: 'Edit',
-            detail: 'src/search/BrandFilter.tsx',
-          }),
+        id: 'demo-web-feat-search-filters',
+        run: (s, id) => s.setState(id, 'needs_input', PERMISSION_EDIT, { tool: 'Edit', detail: 'src/search/BrandFilter.tsx' }),
       },
-      { at: 45_000, run: (s) => s.finishTurn('demo-shop-feat-checkout-v2') },
+      { at: 45_000, id: 'demo-shop-feat-checkout-v2', run: (s, id) => s.finishTurn(id) },
     ];
   }
 
   // -- state changes --------------------------------------------------------
 
-  private setState(id: string, state: AgentState, summary?: string, request?: PermissionRequest): void {
+  setState(id: string, state: AgentState, summary?: string, request?: PermissionRequest): void {
     const s = this.sessions.get(id);
     if (!s || s.archivedAt) return;
     const ts = new Date(this.now()).toISOString();
@@ -797,7 +837,7 @@ export class DemoScenario {
       stale: false,
       ...(state === 'needs_input' && request ? { request } : {}),
     };
-    if (state === 'needs_input' && summary) {
+    if (state === 'needs_input' && summary && s.runsIn !== 'chat') {
       s.transcript.push(
         '',
         `  ${summary.replace('Claude needs your permission to use ', '')} — do you want to proceed?`,
@@ -819,11 +859,25 @@ export class DemoScenario {
     this.changed();
   }
 
-  private finishTurn(id: string): void {
+  /**
+   * Something said in a session's Chat: in its conversation, and on the screen its terminal would show, so a switch between
+   * the two goes on with one story.
+   */
+  say(id: string, records: ChatRecord[], messageId?: string): void {
     const s = this.sessions.get(id);
     if (!s) return;
+    s.conversation.add(records, messageId);
+    s.transcript.push(...records.flatMap(screenLines));
+    this.changed();
+  }
+
+  /** The end of a turn in its terminal; one cut by a switch to Chat ends there. */
+  private finishTurn(id: string): void {
+    const s = this.sessions.get(id);
+    if (!s || s.runsIn === 'chat') return;
     const msg = FINISH_MESSAGES[s.branch] ?? 'Done.';
     s.transcript.push('', `● ${msg}`);
+    s.conversation.add([{ kind: 'text', text: msg }]);
     this.emitTerminal(id, `\r\n\r\n● ${msg}\r\n`);
     this.setState(id, 'idle', msg);
   }
@@ -836,7 +890,10 @@ export class DemoScenario {
     if (!s || !req) return 'Nothing to answer — it has moved on.';
     if (request?.tool !== req.tool || request?.detail !== req.detail)
       return 'The request changed since you saw it. Look again before answering.';
-    if (answer === 'deny') {
+    const denied = answer === 'deny';
+    for (const records of toolCall(`toolu_demo_${s.conversation.end}`, req.tool, req.detail, denied ? 'The user said no.' : '', [], denied))
+      s.conversation.add(records);
+    if (denied) {
       s.transcript.push('  ⎿  User rejected the request');
       this.emitTerminal(id, '\r\n  ⎿  User rejected the request\r\n> ');
       this.setState(id, 'idle', `Denied ${req.tool}: ${req.detail} — tell Claude what to do instead`);
@@ -885,6 +942,8 @@ export class DemoScenario {
     );
     const reply = answered ? '● Thanks — continuing.' : '● On it.';
     s.transcript.push(reply);
+    if (text && !answered) s.conversation.add([{ kind: 'you', text }]);
+    s.conversation.add([{ kind: 'text', text: reply.slice(2) }]);
     this.emitTerminal(id, `\r\n${reply}\r\n✻ Working…\r\n`);
     this.after(8_000, () => this.finishTurn(id));
   }
@@ -1019,6 +1078,7 @@ export class DemoScenario {
           }
         : {}),
       port: s.port,
+      ...(s.runsIn ? { runsIn: s.runsIn } : {}),
       ...(s.baseBranch ? { baseBranch: s.baseBranch } : {}),
       context: DEMO_CONTEXT[s.branch]
         ? { used: Math.round(DEMO_CONTEXT[s.branch] * 200_000), window: 200_000, model: 'claude-sonnet-5' }
@@ -1544,6 +1604,8 @@ export class DemoScenario {
     const s = this.sessions.get(id);
     if (!s) return null;
     const r = demoSwitch({ account: s.account, archived: !!s.archivedAt }, to, this.accounts.list());
+    if (r.ok && s.runsIn === 'chat')
+      return { ok: false, status: 409, error: `stays on ${s.account ?? 'default'}: ${CHAT_KEEPS_ITS_ACCOUNT}` };
     if (r.ok) {
       s.account = to === 'default' ? undefined : to;
       this.changed();
@@ -1977,6 +2039,304 @@ function claudeScreen(prompt: string, lines: string[]): string[] {
     ...lines,
   ];
 }
+
+/** One thing said, as the lines a terminal shows it in; none for what a terminal doesn't show. */
+function screenLines(r: ChatRecord): string[] {
+  const block = (first: string, text: string) => text.split('\n').map((l, i) => (i ? '  ' : first) + l);
+  switch (r.kind) {
+    case 'you':
+      return ['', ...block('> ', r.text)];
+    case 'text':
+      return ['', ...block('● ', r.text)];
+    case 'tool':
+      return [`● ${r.name}(${detailOf(r.input)})`];
+    case 'tool-result':
+      return block('  ⎿  ', r.text.split('\n').slice(0, 3).join('\n'));
+    case 'notice':
+      return [`  ⎿  ${r.text}`];
+    default:
+      return [];
+  }
+}
+
+/** A tool call in a word: the command or the file. */
+function detailOf(input: unknown): string {
+  const { command, file_path: file } = input as { command?: string; file_path?: string };
+  return command ?? file ?? '';
+}
+
+type RepoDiffs = Partial<Pick<DemoRepo, 'uncommitted' | 'sinceBranch'>>;
+
+/**
+ * A session's conversation, read off its screen: your prompt, each tool call with its result, and what its agent said, the
+ * last of it with what the session's diff holds. `before`: what was said earlier, message by message.
+ */
+function conversationOf(id: string, screen: string[], repos: RepoDiffs[], before: ChatRecord[][] = []): DemoConversation {
+  const conversation = new DemoConversation(id);
+  for (const records of before) conversation.add(records);
+  const files = repos.flatMap((r) => parseGitDiff(r.uncommitted || r.sinceBranch || ''));
+  screen.forEach((line, i) => {
+    const prompt = /^> (.+)$/.exec(line)?.[1];
+    const [, tool, detail, printed] = /^● (Read|Write|Update|Bash)\((.*)\)(?:\s+⎿\s+(.*))?$/.exec(line) ?? [];
+    const text = /^● (.+)$/.exec(line)?.[1];
+    if (prompt) conversation.add([{ kind: 'you', text: prompt }]);
+    else if (tool) for (const records of toolCall(`toolu_demo_${i}`, tool, detail, printed, files)) conversation.add(records);
+    else if (text) conversation.add([{ kind: 'text', text: i === screen.length - 1 ? text + changesText(files) : text }]);
+  });
+  return conversation;
+}
+
+/** A tool call and its result, a message each, as Claude Code writes them: a file's text is the diff's. */
+function toolCall(id: string, tool: string, detail: string, printed = '', files: ParsedFile[] = [], denied = false): ChatRecord[][] {
+  const lines = files.find((f) => detail.endsWith(f.path))?.hunks.flatMap((h) => h.lines) ?? [];
+  const text = (...kinds: string[]) =>
+    lines
+      .filter((l) => kinds.includes(l.kind))
+      .map((l) => l.content)
+      .join('\n');
+  const called = (name: string, input: object, result: string): ChatRecord[][] => [
+    [{ kind: 'tool', id, name, input }],
+    [{ kind: 'tool-result', toolId: id, text: printed || result, isError: denied, ...(denied && { denied: true }) }],
+  ];
+  switch (tool) {
+    case 'Bash':
+      return called('Bash', { command: detail }, '');
+    case 'Read':
+      return called('Read', { file_path: detail }, text('context', 'delete') || 'Read 84 lines');
+    case 'Write':
+      return called('Write', { file_path: detail, content: text('add') }, `File created successfully at: ${detail}`);
+    default:
+      return called(
+        'Edit',
+        { file_path: detail, old_string: text('delete'), new_string: text('add') },
+        `The file ${detail} has been updated successfully.`,
+      );
+  }
+}
+
+/** What changed, as an agent reports it: the files, and the first one's new lines. */
+function changesText(files: ParsedFile[]): string {
+  if (!files.length) return '';
+  const list = files
+    .slice(0, 6)
+    .map((f) => `- \`${f.path}\`: ${f.status === 'added' ? `new, ${f.added} lines` : `+${f.added} −${f.deleted}`}`);
+  const code = files[0].hunks
+    .flatMap((h) => h.lines)
+    .filter((l) => l.kind === 'add')
+    .slice(0, 8)
+    .map((l) => l.content);
+  return `\n\nWhat changed:\n\n${list.join('\n')}\n\n\`\`\`${files[0].path.split('.').pop()}\n${code.join('\n')}\n\`\`\``;
+}
+
+/** The chart of the support ticket below: deliveries per hour, the failed ones red. */
+const DELIVERIES_CHART =
+  'iVBORw0KGgoAAAANSUhEUgAAAQgAAABoAgMAAABwG4aCAAAADFBMVEX7/P3J0dk/o2vWRUWqJW3oAAAAjklEQVR42u2YQQqAIBAAPXfpdV269L3yjYWBezAWITEr0ZnDIoqjLsKKxgAAQAbTI8gfAFTB6Nz+q2KwdhVFtqeUIng+Ukg9WJw7pDVbu0nwfWHgro6EFdUu0k/j59ShUKFDRWx2RYr0W44CBYq3FZfCEQtJdYR0ouhYEd4uKNQzQQUUzSoK/GvxNQbtcgJpE7j0FYqXtAAAAABJRU5ErkJggg==';
+
+/** What fix/webhook-retries said before the turn on its screen: how its first pull request came to be, and the flaky test after it. */
+const WEBHOOKS_SO_FAR: ChatRecord[][] = [
+  [
+    { kind: 'picture', mediaType: 'image/png', data: DELIVERIES_CHART },
+    {
+      kind: 'you',
+      text: 'When a customer’s endpoint is down for a minute, its webhooks are lost for good. This chart is from the support ticket.',
+    },
+  ],
+  [
+    {
+      kind: 'thinking',
+      text: 'After the first failures nothing gets through at all, also hours later. So it is not only that a try is not repeated.',
+    },
+  ],
+  [
+    {
+      kind: 'text',
+      text: 'After the seventh hour every delivery fails, even once the endpoint is back. I will look at how they are sent.',
+    },
+  ],
+  [{ kind: 'tool', id: 'toolu_hooks_01', name: 'Grep', input: { pattern: 'deliver\\(', path: 'src/webhooks' } }],
+  [
+    {
+      kind: 'tool-result',
+      toolId: 'toolu_hooks_01',
+      text: 'src/webhooks/queue.ts:31:  await deliver(hook, event);\nsrc/webhooks/deliver.ts:8:export async function deliver(hook: Webhook, event: Event) {',
+      isError: false,
+    },
+  ],
+  [{ kind: 'tool', id: 'toolu_hooks_02', name: 'Read', input: { file_path: 'src/webhooks/deliver.ts' } }],
+  [
+    {
+      kind: 'tool-result',
+      toolId: 'toolu_hooks_02',
+      text: [
+        '8\texport async function deliver(hook: Webhook, event: Event) {',
+        "9\t  const res = await fetch(hook.url, { method: 'POST', body: JSON.stringify(event) });",
+        '10\t  if (!res.ok) await disable(hook);',
+        '11\t}',
+      ].join('\n'),
+      isError: false,
+    },
+  ],
+  [
+    {
+      kind: 'text',
+      text: [
+        'Found it. One failed delivery **disables the webhook**, and nothing enables it again:',
+        '',
+        '```ts',
+        'if (!res.ok) await disable(hook);',
+        '```',
+        '',
+        'I would change three things:',
+        '',
+        '1. Try a failed delivery again, waiting longer each time.',
+        '2. Disable a webhook only after a day of failures.',
+        '3. Probe a disabled one every hour, and enable it once it answers.',
+        '',
+        'Shall I go on with all three?',
+      ].join('\n'),
+    },
+  ],
+  [{ kind: 'you', text: 'Yes, all three. Never more than an hour between two tries.' }],
+  [
+    {
+      kind: 'tool',
+      id: 'toolu_hooks_03',
+      name: 'Write',
+      input: {
+        file_path: 'src/webhooks/backoff.ts',
+        content: [
+          'const FIRST_MS = 30_000;',
+          'const MOST_MS = 60 * 60_000;',
+          '',
+          '/** How long to wait before try `n` (from 1): twice as long each time, an hour at most. */',
+          'export const waitBefore = (n: number): number => Math.min(FIRST_MS * 2 ** n, MOST_MS);',
+        ].join('\n'),
+      },
+    },
+  ],
+  [{ kind: 'tool-result', toolId: 'toolu_hooks_03', text: 'File created successfully at: src/webhooks/backoff.ts', isError: false }],
+  [
+    {
+      kind: 'tool',
+      id: 'toolu_hooks_04',
+      name: 'Edit',
+      input: {
+        file_path: 'src/webhooks/deliver.ts',
+        old_string: '  if (!res.ok) await disable(hook);',
+        new_string: '  if (!res.ok) await retryLater(hook, event);',
+      },
+    },
+  ],
+  [
+    {
+      kind: 'tool-result',
+      toolId: 'toolu_hooks_04',
+      text: 'The file src/webhooks/deliver.ts has been updated successfully.',
+      isError: false,
+    },
+  ],
+  [{ kind: 'tool', id: 'toolu_hooks_05', name: 'Bash', input: { command: 'npm test -- webhooks', description: 'Run the webhook tests' } }],
+  [
+    {
+      kind: 'tool-result',
+      toolId: 'toolu_hooks_05',
+      text: [
+        'Exit code 1',
+        ' FAIL  src/webhooks/backoff.test.ts > waits 30 seconds before the first try',
+        'AssertionError: expected 60000 to be 30000',
+        '',
+        ' Tests  1 failed | 11 passed (12)',
+      ].join('\n'),
+      isError: true,
+    },
+  ],
+  [{ kind: 'text', text: 'The first wait is already doubled: the tries count from 1, and I raised 2 to `n`. It must be `n - 1`.' }],
+  [
+    {
+      kind: 'tool',
+      id: 'toolu_hooks_06',
+      name: 'Edit',
+      input: { file_path: 'src/webhooks/backoff.ts', old_string: 'FIRST_MS * 2 ** n', new_string: 'FIRST_MS * 2 ** (n - 1)' },
+    },
+  ],
+  [
+    {
+      kind: 'tool-result',
+      toolId: 'toolu_hooks_06',
+      text: 'The file src/webhooks/backoff.ts has been updated successfully.',
+      isError: false,
+    },
+  ],
+  [{ kind: 'tool', id: 'toolu_hooks_07', name: 'Bash', input: { command: 'npm test -- webhooks', description: 'Run the webhook tests' } }],
+  [{ kind: 'tool-result', toolId: 'toolu_hooks_07', text: ' Tests  12 passed (12)', isError: false }],
+  [
+    {
+      kind: 'text',
+      text: [
+        'All three are in, and the tests pass.',
+        '',
+        '| Try | Waits |',
+        '| --- | --- |',
+        '| 1 | 30 seconds |',
+        '| 2 | 1 minute |',
+        '| 8 and later | 1 hour |',
+        '',
+        '- `src/webhooks/backoff.ts` says how long to wait',
+        '- `src/webhooks/probe.ts` asks a disabled endpoint once an hour',
+      ].join('\n'),
+    },
+  ],
+  [{ kind: 'you', text: 'Open a PR' }],
+  [{ kind: 'tool', id: 'toolu_hooks_08', name: 'Bash', input: { command: 'gh pr create --fill', description: 'Open the pull request' } }],
+  [{ kind: 'tool-result', toolId: 'toolu_hooks_08', text: 'https://github.com/example/api/pull/198', isError: false }],
+  [{ kind: 'text', text: 'Opened [#198](https://github.com/example/api/pull/198): a webhook is tried again instead of lost.' }],
+  [{ kind: 'command', text: '/compact' }],
+  [{ kind: 'notice', text: 'Conversation compacted' }],
+  [{ kind: 'you', text: '#198 is merged. One test fails on my machine only: "totals are formatted". Any idea?' }],
+  [{ kind: 'tool', id: 'toolu_hooks_09', name: 'Bash', input: { command: 'LANG=de_DE npm test -- totals' } }],
+  [
+    {
+      kind: 'tool-result',
+      toolId: 'toolu_hooks_09',
+      text: "Exit code 1\n FAIL  src/invoices/totals.test.ts > totals are formatted\nAssertionError: expected '1.234,50' to be '1,234.50'",
+      isError: true,
+    },
+  ],
+  [
+    {
+      kind: 'text',
+      text: 'It is your computer’s language: the test formats a number the way the system does. I will fix the language for every test.',
+    },
+  ],
+  [{ kind: 'tool', id: 'toolu_hooks_10', name: 'Bash', input: { command: 'git checkout -b fix/flaky-culture origin/main' } }],
+  [{ kind: 'tool-result', toolId: 'toolu_hooks_10', text: "Switched to a new branch 'fix/flaky-culture'", isError: false }],
+  [
+    {
+      kind: 'tool',
+      id: 'toolu_hooks_11',
+      name: 'Write',
+      input: { file_path: 'test/setup.ts', content: "process.env.LANG = 'C';\nprocess.env.TZ = 'UTC';" },
+    },
+  ],
+  [{ kind: 'tool-result', toolId: 'toolu_hooks_11', text: 'File created successfully at: test/setup.ts', isError: false }],
+  [
+    {
+      kind: 'tool',
+      id: 'toolu_hooks_12',
+      name: 'Bash',
+      input: { command: 'git commit -am "Run every test under the invariant culture"' },
+    },
+  ],
+  [
+    {
+      kind: 'tool-result',
+      toolId: 'toolu_hooks_12',
+      text: '[fix/flaky-culture 3f2a9c1] Run every test under the invariant culture',
+      isError: false,
+    },
+  ],
+  [{ kind: 'text', text: 'Committed on `fix/flaky-culture`, not pushed yet. Say so when you want a PR for it.' }],
+];
 
 /** A made-up commit name, stable for its input: 40 hex digits. */
 function demoSha(seed: string): string {

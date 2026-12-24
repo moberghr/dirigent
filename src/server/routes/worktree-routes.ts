@@ -10,9 +10,10 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { loadConfig } from '../../core/platform/config.js';
 import { teardownWorktree, wouldRefuseRemoval } from '../../core/worktree/worktree.js';
-import { removeSession } from '../../core/sessions/history.js';
+import { newSessionInChat } from '../../core/chat/new-session.js';
+import { loadHistory, removeSession } from '../../core/sessions/history.js';
 import { disposeSessionWatcher, findSession, sessionIdFor } from '../../core/sessions/web-state.js';
-import { disposePty, getWorkBin, spawnSpecFor } from '../../core/pty/pty-pool.js';
+import { disposePty, getWorkBin, IN_CHAT, inChat, spawnSpecFor } from '../../core/pty/pty-pool.js';
 import { git } from '../../core/git/git.js';
 import { fetchAndPull, rebaseOnParent } from '../../core/worktree/session-pull.js';
 import { toBaseSpec } from '../../core/git/base-spec.js';
@@ -182,6 +183,9 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
       }
 
       try {
+        // The sessions there are already: one you come back to keeps where it runs. Not asked for a child: its coordinator
+        // made it, not you.
+        const known = !parentId && config.chat?.newSessions === 'chat' ? new Set(loadHistory().map((s) => sessionIdFor(s))) : null;
         // No branch: the repo's own checkout, as `dirigent tree <repo>` opens it.
         // A failure says why (core's reports, or the child run's errors).
         const made = await create(
@@ -191,10 +195,15 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
         if (!made.ok) return c.json({ error: made.error }, 400);
         const branch = made.branch;
         const result = { launchDir: made.launchDir, paths: made.paths };
-        opts.broadcast('sessions-changed', { ts: Date.now() });
+        const warnings = [...(made.warnings ?? [])];
         // Re-derive the new session id so the client can route to it
         // immediately (it's just sha1(target:branch)).
         const id = sessionIdFor({ target, branch });
+        // Before anyone is told of it: a page that opened it as a Terminal would start its agent there.
+        const fresh = known && !known.has(id) ? findSession(id) : null;
+        const notInChat = fresh ? await newSessionInChat(fresh, config) : null;
+        if (notInChat) warnings.push(notInChat);
+        opts.broadcast('sessions-changed', { ts: Date.now() });
         if (parentId && parent) setParent(id, parentId);
         // Before its agent starts, so its first turn may already start sessions.
         if (coordinate) setCoordinator(id, true);
@@ -230,7 +239,7 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
           sessionId: id,
           launchDir: result.launchDir,
           paths: result.paths,
-          ...(made.warnings?.length ? { warnings: made.warnings } : {}),
+          ...(warnings.length ? { warnings } : {}),
           ...(started ? { started } : {}),
           ...(startError ? { startError } : {}),
           ...(settingUp ? { setup: 'running' as const } : {}),
@@ -394,6 +403,8 @@ export function mountWorktreeRoutes(app: Hono, opts: WorktreeMutOptions): void {
     const session = findSession(id);
     const spec = session ? spawnSpecFor(session) : null;
     if (!session || !spec) return c.json({ error: 'unknown session' }, 404);
+    // `dirigent attach` would open a window only to say so.
+    if (inChat(session)) return c.json({ error: IN_CHAT }, 409);
     // `;` stripped: wt splits its own command line on it.
     const title = `${session.target} · ${session.branch || '(base)'}`.replace(/;/g, ' ');
     const failed = await openTerminal({ cwd: spec.cwd, title, argv: [process.execPath, getWorkBin(), 'attach'] });

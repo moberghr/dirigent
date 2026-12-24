@@ -345,6 +345,22 @@ describe('settings over config.json', () => {
     expect(loadConfig()?.plan).toEqual({ mode: 'data-model', critic: false });
   });
 
+  it('where new sessions start: Terminal unless you say Chat, and anything else in config.json is neither', async () => {
+    const f = field('chat.newSessions');
+    expect(f.default).toBe('terminal');
+    expect((f.kind as { options: { value: string }[] }).options.map((o) => o.value)).toEqual(['terminal', 'chat']);
+    expect(loadConfig()?.chat).toBeUndefined();
+    await writeSetting('chat.newSessions', 'chat');
+    expect(loadConfig()?.chat).toEqual({ newSessions: 'chat' });
+    await expect(writeSetting('chat.newSessions', 'both')).rejects.toThrow(/New sessions start in/);
+    await writeSetting('chat.newSessions', null);
+    expect(raw().chat).toBeUndefined();
+    for (const chat of ['chat', { newSessions: 'CHAT' }, { newSessions: true }, null]) {
+      fs.writeFileSync(getConfigPath(), JSON.stringify({ ...raw(), chat }));
+      expect(loadConfig()?.chat).toBeUndefined();
+    }
+  });
+
   it('the Jira watch’s daily limit, once saved, is what the watch reads', async () => {
     await writeSetting('jiraWatch.maxPerDay', 2);
     expect(loadConfig()?.jiraWatch).toEqual({ maxPerDay: 2 });

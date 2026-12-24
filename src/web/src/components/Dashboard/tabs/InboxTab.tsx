@@ -2,6 +2,7 @@ import { sessionColor } from '../../../../../core/rail/rail-layout.js';
 import { useMemo, useState } from 'react';
 import { SnoozeUntilDialog } from '../SnoozeUntilDialog.js';
 import { useNotificationPermission } from '../../../hooks/use-presence.js';
+import { FORM_NAME, formOf } from '../../../hooks/use-runs-in.js';
 import {
   answerPermission,
   markSessionReviewSeen,
@@ -15,6 +16,7 @@ import { AllowDenyButtons, usePermissionAnswer } from '../PermissionAnswer.js';
 import { CueSoundSwitch } from '../CueSoundSwitch.js';
 import { snoozeLabel } from '../../../../../core/rail/snooze.js';
 import { isArchived, lastActiveAt, canAnswerPrompt, displayStatus, waitingOnOthers } from '../../../state/session-display.js';
+import { asWritten } from '../../../state/chat.js';
 import { prNeedsLine } from '../../../state/pr-tab.js';
 import { StatusIcon } from '../StatusIcon.js';
 import { InboxFollowUp } from '../InboxFollowUp.js';
@@ -71,11 +73,12 @@ const SECTIONS: Section[] = [
 
 /** What a row's tooltip calls the tab it opens. */
 const TAB_WORDS: Partial<Record<SessionSubTab, string>> = {
-  term: 'terminal',
   pr: 'PR tab',
   review: 'Review tab',
   plan: 'Plan tab',
 };
+const tabWord = (s: SessionSummary, sub: SessionSubTab): string =>
+  sub === 'term' ? (formOf(s) === 'chat' ? 'Chat' : 'terminal') : (TAB_WORDS[sub] ?? 'diff');
 
 type RestCounts = { working: number; background?: number; inReview: number; quiet: number; snoozed: number; waiting: number };
 
@@ -121,7 +124,7 @@ function NotificationOffer() {
  * The attention inbox: only the sessions that want you, in the order to get
  * to them — blocked first (longest-waiting on top), then finished and not
  * looked at, then review comments. One action a row (Allow / Deny, Review,
- * Open); Snooze, Mark seen and Terminal show on hover. Everything else is
+ * Open); Snooze, Mark seen and Terminal (or Chat) show on hover. Everything else is
  * one line at the end, pointing to the rail. Driven by Claude's own hooks
  * (see core/status/session-status.ts).
  */
@@ -303,7 +306,7 @@ export function InboxTab({
                       type="button"
                       className="wd-inbox-row"
                       onClick={open}
-                      title={`Open ${s.target} · ${s.branch} (${TAB_WORDS[opensOn] ?? 'diff'})`}
+                      title={`Open ${s.target} · ${s.branch} (${tabWord(s, opensOn)})`}
                     >
                       <StatusIcon kind={kind} />
                       <span className="wd-inbox-name">
@@ -319,8 +322,8 @@ export function InboxTab({
                         ) : sec.rank === 2 ? (
                           <span className="wd-inbox-owed">{prNeedsLine(s) ?? s.prStage?.text}</span>
                         ) : request ? (
-                          <code className="wd-inbox-request" title={`${request.tool}: ${request.detail}`}>
-                            <span className="wd-inbox-request-tool">{request.tool}</span> {request.detail}
+                          <code className="wd-inbox-request" title={`${request.tool}: ${asWritten(request.detail)}`}>
+                            <span className="wd-inbox-request-tool">{request.tool}</span> {asWritten(request.detail)}
                           </code>
                         ) : (
                           (s.attention!.summary ?? '')
@@ -376,7 +379,7 @@ export function InboxTab({
                         </button>
                         {opensOn !== 'term' && (
                           <button type="button" className="wd-link-button" onClick={() => onOpenSession(s.id, 'term')}>
-                            Terminal
+                            {FORM_NAME[formOf(s)]}
                           </button>
                         )}
                       </span>

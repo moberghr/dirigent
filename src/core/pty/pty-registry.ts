@@ -1,17 +1,30 @@
 import fs from 'node:fs';
-import { checkAnswerScreen, type AnswerOutcome, type AnswerSpec } from './answer-keys.js';
+import { answerChat, checkAnswerScreen, type AnswerOutcome, type AnswerSpec } from './answer-keys.js';
 import { randomBytes } from 'node:crypto';
-import { agentById, sessionToolFor } from '../agents/index.js';
-import type { AiToolSpec } from '../platform/ai-launcher.js';
+import { agentById, resumeFor, sessionToolFor, type ResumeChoice } from '../agents/index.js';
+import { storedConversation, type AiToolSpec } from '../platform/ai-launcher.js';
+import { findSessionById, setSessionConversation } from '../sessions/history.js';
+import type { SessionConversation } from '../sessions/session-types.js';
 import { ASSISTANT_ID } from '../agents/assistant.js';
+import type { RunsIn } from '../api-types.js';
+import type { ChatFrame, ChatRefusal, LiveChat } from '../chat/chat-live.js';
 import { isLoginId } from './account-login-id.js';
 import { loadConfig } from '../platform/config.js';
-import { PtySession } from './pty-session.js';
+import { ChatProcess } from './chat-process.js';
+import { PtySession, utf8Locale } from './pty-session.js';
 import { atomicWriteFile, ensureFile, withFileLockSync } from '../platform/fs-safe.js';
 import { dbPtySessions, type PtySessionsStore } from './pty-sessions-file.js';
 import { applyEnvDelta, hasEnvDelta, type EnvDelta } from '../platform/env-delta.js';
 import { ownWorkDirOnce, withOwnWorkFirst } from '../platform/own-work-path.js';
-import { isPersistedPty, keepEnv, type PersistedPty, type PersistedPtys, type PtyInfo, type SpawnSpec } from './pty-host-protocol.js';
+import {
+  isPersistedPty,
+  keepEnv,
+  STOPPED_FIRST,
+  type PersistedPty,
+  type PersistedPtys,
+  type PtyInfo,
+  type SpawnSpec,
+} from './pty-host-protocol.js';
 import { logSwallowed, swallow } from '../platform/best-effort.js';
 import { report } from '../platform/report.js';
 import { TerminalColors } from './terminal-colors.js';
@@ -35,6 +48,9 @@ const REPLAY_MAX = 256 * 1024;
  */
 export const HALT_RESUME_MS = 5 * 60_000;
 
+/** How long a start waits for the agent stopped before it to be gone (`ended`): as long as dirigent web does (AGENT_END_MS, pty-pool.ts). */
+const ENDING_MAX_MS = 15_000;
+
 /** How long an exited PTY lingers before it's dropped from the persisted
  *  list. During a Windows shutdown/logoff the child Claudes are often killed
  *  a moment BEFORE the host; dropping them immediately would erase exactly
@@ -56,8 +72,8 @@ export const REDRAW_JIGGLE_MS = 100;
 /** A grid a client set is written to the restore list this long after the last change (a drag resizes many times). */
 const GRID_PERSIST_MS = 1000;
 
-/** Minimal PTY surface the registry needs — `PtySession` in production, a
- *  fake in tests. */
+/** Minimal PTY surface the registry needs — `PtySession` in production
+ *  (`ChatProcess` for a session in Chat), a fake in tests. */
 export interface PtyLike {
   readonly pty: { pid: number };
   readonly exited: boolean;
@@ -72,7 +88,14 @@ export interface PtyLike {
   /** Answer its permission prompt / question menu behind the gate (PtySession.answer). Optional: a fake's is checked, unguarded. */
   answer?(spec: AnswerSpec): Promise<AnswerOutcome>;
   resize(cols: number, rows: number): void;
-  dispose(): void;
+  /** End it. `'now'`: the host itself stops, so one that takes a moment to end (ChatProcess) is killed before this returns. */
+  dispose(when?: 'now'): void;
+  /** One without a terminal (a session in Chat): what it does right now, and what it can be told. Absent: a terminal. */
+  readonly chat?: LiveChat;
+  /** Called when it was told or said something that is no output of a terminal (ChatProcess): it counts as output does. */
+  onActivity?: () => void;
+  /** Called when it says which conversation it is in (ChatProcess): at its first turn, and when that is another one. */
+  onConversation?: (conversation: string) => void;
   /** Serialized screen state (see PtySession.serialize); null when it couldn't be taken. Optional so test
    *  fakes can fall back to the raw replay buffer. */
   serialize?(opts?: SnapshotOptions): string | null;
@@ -146,7 +169,13 @@ export interface ReplaySnapshot {
 const definedEnv = (env: Record<string, string | undefined>): Record<string, string> =>
   Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => typeof e[1] === 'string'));
 
-export type PtySpawner = (spec: SpawnSpec & { resume: boolean }) => PtyLike;
+export type PtySpawner = (spec: SpawnSpec & ResumeChoice) => PtyLike;
+
+/** An agent in Chat gets the encoding a terminal's gets (`utf8Locale`): what it starts reads its locale too, a terminal or not. */
+const withLocale = <T extends SpawnSpec>(spec: T): T => {
+  const env = definedEnv(spec.env ?? process.env);
+  return { ...spec, env: { ...env, ...utf8Locale(env) } };
+};
 
 export const defaultSpawner: PtySpawner = (spec) =>
   spec.plain
@@ -155,14 +184,17 @@ export const defaultSpawner: PtySpawner = (spec) =>
         cmd: spec.tool.cmd,
         args: spec.tool.baseArgs,
       })
-    : new PtySession(spec.cwd, spec.cols ?? DEFAULT_GRID.cols, spec.rows ?? DEFAULT_GRID.rows, undefined, {
-        tool: spec.tool,
-        resume: spec.resume,
-        port: spec.port,
-        initialPrompt: spec.initialPrompt,
-        pasteImages: spec.pasteImages,
-        env: spec.env,
-      });
+    : spec.form === 'chat'
+      ? new ChatProcess(withLocale(spec))
+      : new PtySession(spec.cwd, spec.cols ?? DEFAULT_GRID.cols, spec.rows ?? DEFAULT_GRID.rows, undefined, {
+          tool: spec.tool,
+          resume: spec.resume,
+          resumeId: spec.resumeId,
+          port: spec.port,
+          initialPrompt: spec.initialPrompt,
+          pasteImages: spec.pasteImages,
+          env: spec.env,
+        });
 
 /** The grid most of `grids` are (the first of those tied), or null when none is a grid. */
 function mostCommonGrid(grids: Array<Grid | null>): Grid | null {
@@ -186,6 +218,14 @@ type Client = (data: string) => void;
 const flowOf = (pty: PtyLike): PtyFlow | null =>
   pty.pause && pty.resume ? { pause: () => pty.pause?.(), resume: () => pty.resume?.() } : null;
 
+/** Someone following an agent in Chat (`followChat`). */
+interface Follower {
+  listener: (frame: ChatFrame) => void;
+  onEnd?: () => void;
+  /** Lets go of the process it follows now. */
+  leave?: () => void;
+}
+
 interface Entry {
   id: string;
   spec: Omit<PersistedPty, 'startedAt'>;
@@ -198,6 +238,8 @@ interface Entry {
   /** The attached clients, the first attached first. */
   subscribers: Set<Client>;
   exitSubscribers: Set<(code: number) => void>;
+  /** Who follows its agent in Chat. The entry's, not its process's: they stay through a restart. Never counted as clients. */
+  followers: Set<Follower>;
   /** The client used last — typed in or resized (`lead`); the PTY has its size. Null: none since, or it left. */
   leader: Client | null;
   /** Who answers the queries in the output that arrived last (`designate`): its answers go through, the others' don't. */
@@ -206,7 +248,7 @@ interface Entry {
   pacer: OutputPacer<Client>;
   /** Set once the process exited (the entry lingers FORGET_EXITED_MS). */
   exitCode: number | null;
-  /** When it last printed anything (ms): an idle Claude at its prompt prints nothing. */
+  /** When it last printed anything, or in Chat was told or said something (ms): an idle Claude at its prompt prints nothing. */
   lastOutputAt: number;
   /** Its agent is being restarted (restart): the old process's end isn't the session's, a spawn starts no
    *  second one, and a second restart gets this one's outcome. */
@@ -214,6 +256,8 @@ interface Entry {
   /** Its agent was stopped by `halt` and isn't started again yet: the entry, its record and its clients stay; `timer` starts it
    *  again on its old spec if no `resume` comes. */
   halted?: { timer: ReturnType<typeof setTimeout> };
+  /** It is being stopped for good (`kill`): nothing is told to it any more. */
+  ending?: Promise<void>;
   /** The environment it was started with, in memory only (never in the restore list: it can hold secrets), so a
    *  restart runs as the session did; a restore after the host restarts has only what `hostEnv` kept. */
   env?: Record<string, string>;
@@ -229,8 +273,15 @@ export interface RegistryDeps {
   /** The env variable names to keep for a restore (default: config `hostEnv`). */
   keepEnvNames?: () => string[];
   spawner?: PtySpawner;
-  /** Its agent can resume a conversation in this folder, with the environment it will start with (default: the agent's own check, agents/). */
+  /** Its agent can resume a conversation in this folder, with the environment it will start with: with its resume flag, never
+   *  by id (tests). Default: what the agent itself says a start picks up (agents/ `resumeFor`). */
   hasConversation?: (cwd: string, tool: string, env?: Readonly<Record<string, string | undefined>>) => boolean;
+  /** The conversation the session of this id is in now (default: its record in state.db; an id that is no session's has none). */
+  conversationOf?: (id: string) => SessionConversation | undefined;
+  /** The form the session of this id is recorded in now (default: its record in state.db); null: no session has that id. */
+  formOf?: (id: string) => RunsIn | null;
+  /** Record the conversation its agent in Chat says it is in (default: on the session in state.db; an id that is no session's: nothing). */
+  recordConversation?: (id: string, conversation: string) => void;
   /** Where the restore list lives. Default: state.db. */
   sessions?: PtySessionsStore;
   /** Keep the restore list in this JSON file instead (tests, which must
@@ -302,8 +353,18 @@ export function fileSessionsStore(file: string): PtySessionsStore {
  */
 export class PtyRegistry {
   private readonly entries = new Map<string, Entry>();
+  /** The agents stopped for good, or given up on by a restart, whose process isn't gone yet, by their id: no entry says so any more. */
+  private readonly ends = new Map<string, Promise<void>>();
+  /** The starts that wait for one of those to be gone (`start`). */
+  private readonly waiting = new Set<{ id: string; stopped: boolean }>();
   private readonly spawner: PtySpawner;
-  private readonly hasConversation: (cwd: string, tool: string, env?: Readonly<Record<string, string | undefined>>) => boolean;
+  private readonly resumeChoice: (
+    spec: Pick<SpawnSpec, 'cwd' | 'tool' | 'conversation' | 'form'>,
+    env: Readonly<Record<string, string | undefined>>,
+  ) => ResumeChoice;
+  private readonly conversationOf: (id: string) => SessionConversation | undefined;
+  private readonly formOf: (id: string) => RunsIn | null;
+  private readonly recordConversation: (id: string, conversation: string) => void;
   private readonly store: PtySessionsStore;
   private readonly cwdExists: (cwd: string) => boolean;
   private readonly keepEnvNames: () => string[];
@@ -327,7 +388,25 @@ export class PtyRegistry {
 
   constructor(deps: RegistryDeps = {}) {
     this.spawner = deps.spawner ?? defaultSpawner;
-    this.hasConversation = deps.hasConversation ?? ((cwd, tool, env) => agentById(tool).launch.canResume(cwd, { env }));
+    const { hasConversation } = deps;
+    this.resumeChoice = hasConversation
+      ? (spec, env) => ({ resume: hasConversation(spec.cwd, spec.tool.cmd, env) })
+      : (spec, env) =>
+          resumeFor(agentById(spec.tool.cmd), spec.cwd, { env, conversation: spec.conversation, forChat: spec.form === 'chat' });
+    this.conversationOf = deps.conversationOf ?? ((id) => findSessionById(id)?.conversation);
+    this.formOf =
+      deps.formOf ??
+      ((id) => {
+        const s = findSessionById(id);
+        return s && (s.runsIn ?? 'terminal');
+      });
+    this.recordConversation =
+      deps.recordConversation ??
+      ((id, conversation) => {
+        const s = findSessionById(id);
+        // Only one in Chat says it (`onConversation`), and it is in Chat also when the session was switched since.
+        if (s) setSessionConversation(s.target, s.branch, conversation, true);
+      });
     this.store = deps.sessions ?? (deps.sessionsPath ? fileSessionsStore(deps.sessionsPath) : dbPtySessions);
     this.cwdExists = deps.cwdExists ?? ((p) => fs.existsSync(p));
     this.keepEnvNames = deps.keepEnvNames ?? (() => loadConfig()?.hostEnv ?? []);
@@ -374,10 +453,28 @@ export class PtyRegistry {
     return e ? this.info(e) : null;
   }
 
+  /** Its process runs, or another is to take its place (a restart, a halt): a spawn is given this entry and starts nothing. */
+  private isTaken(e: Entry): boolean {
+    return !e.pty.exited || !!e.restarting || !!e.halted;
+  }
+
+  /**
+   * `spawn`, for a client: once the agent stopped before it is gone (`ended`), or two would run on one conversation. A `kill`
+   * meanwhile is for this one too, which has no entry to stop yet: nothing is started, and it throws STOPPED_FIRST.
+   */
+  async start(id: string, spec: SpawnSpec): Promise<PtyInfo> {
+    const start = { id, stopped: false };
+    this.waiting.add(start);
+    await this.ended(id);
+    this.waiting.delete(start);
+    if (start.stopped) throw new Error(STOPPED_FIRST);
+    return this.spawn(id, spec);
+  }
+
   /** Spawn unless a live PTY already exists for `id` (idempotent). */
   spawn(id: string, spec: SpawnSpec & { keptEnv?: Record<string, string> }, restored = false): PtyInfo {
     const existing = this.entries.get(id);
-    if (existing && (!existing.pty.exited || existing.restarting || existing.halted)) return this.info(existing);
+    if (existing && this.isTaken(existing)) return this.info(existing);
     // A restore entry (or an older client) from before --unsafe was retired may carry `unsafe: true` and its tool an
     // `unsafeFlag`: neither is started with, nor written back — the entry this host records says it starts normally,
     // which is what lifts the one-release guards (sessions/legacy-unsafe.ts). REMOVE the strip with them next release.
@@ -399,6 +496,10 @@ export class PtyRegistry {
     // A plain command is no agent: its command line is its own (nothing of an agent's on a service's login command).
     spec = { ...spec, tool: spec.plain ? tool : this.sessionTool(tool, { env: env ?? process.env }) };
     if (env) spec = { ...spec, env };
+    // A new conversation asked for (`--fresh`), or a plain command: none to pick up, and none kept.
+    const resumes = !spec.plain && !spec.fresh;
+    const conversation = resumes ? this.conversationNow(id, spec) : undefined;
+    spec = { ...spec, conversation };
 
     // The grid it starts at: the one stated (a tab's, `dirigent attach`'s terminal's, a restore's own), else the last one a
     // client set, else the default. Started at one and resized a moment later, an agent paints twice.
@@ -411,7 +512,7 @@ export class PtyRegistry {
       rows,
       // `--continue` hard-errors in a directory Claude never ran in;
       // `--fresh` opts out even when one exists.
-      resume: !spec.plain && !spec.fresh && this.hasConversation(spec.cwd, spec.tool.cmd, spec.env ?? process.env),
+      ...(resumes ? this.resumeChoice(spec, spec.env ?? process.env) : { resume: false }),
     });
     // The one that holds the PTY (may pause it) is the one that answers the agent: the client used last, else the first attached.
     const pacer = new OutputPacer<Client>({ flow: null, holder: () => this.pick(entry), timers: this.timers });
@@ -428,6 +529,8 @@ export class PtyRegistry {
         ...(kept ? { keptEnv: kept } : {}),
         ...(agentEnv ? { agentEnv } : {}),
         ...(spec.plain ? { plain: true as const } : {}),
+        ...(conversation ? { conversation } : {}),
+        ...(spec.form ? { form: spec.form } : {}),
       },
       env: spec.env as Record<string, string> | undefined,
       pty,
@@ -438,6 +541,7 @@ export class PtyRegistry {
       replay: '',
       subscribers: new Set(),
       exitSubscribers: new Set(),
+      followers: new Set(),
       leader: null,
       answerer: null,
       pacer,
@@ -450,6 +554,35 @@ export class PtyRegistry {
     this.entries.set(id, entry);
     void this.persist();
     return this.info(entry);
+  }
+
+  /**
+   * The conversation the session is in now, for a start to resume. Its own record, read at every start: its agent's hooks
+   * change it while it runs (a `/clear` is a new one), so a restart or a restore never goes back to the one it was spawned
+   * with. The spec's when the session has none recorded, or its record can't be read.
+   */
+  private conversationNow(id: string, spec: Pick<SpawnSpec, 'conversation'>): SessionConversation | undefined {
+    try {
+      const now = this.conversationOf(id);
+      if (now) return now;
+    } catch (err) {
+      logSwallowed(`read the conversation ${id} is in`, err);
+    }
+    return storedConversation(spec.conversation); // a client's words, or the restore list's
+  }
+
+  /**
+   * The form a restore starts the session in: the one it is recorded in, since a switch made while no host ran is only
+   * recorded. The restore list's when it is no session, or its record can't be read.
+   */
+  private formNow(id: string, { form, tool }: PersistedPty): SpawnSpec['form'] {
+    try {
+      const now = this.formOf(id);
+      if (now) return now === 'chat' && agentById(tool.cmd).chat ? 'chat' : undefined;
+    } catch (err) {
+      logSwallowed(`read the form ${id} is in`, err);
+    }
+    return form;
   }
 
   /**
@@ -492,6 +625,11 @@ export class PtyRegistry {
       // To the clients now, or with what follows within a few ms (output-pacer.ts): who answers it is decided above, as it arrives.
       entry.pacer.output(data);
     });
+    pty.onActivity = () => {
+      entry.lastOutputAt = Date.now();
+    };
+    pty.onConversation = (conversation) => this.keepConversation(id, conversation);
+    for (const f of entry.followers) this.followProcess(entry, f);
     pty.onExit = (code) => {
       // Its last output before its end, and the final screen to a client that is behind (each told it ended after it).
       entry.pacer.end();
@@ -503,6 +641,7 @@ export class PtyRegistry {
           /* */
         }
       }
+      this.letFollowersGo(entry);
       setTimeout(() => {
         // Only forget it if nothing respawned under the same id meanwhile.
         if (this.entries.get(id) === entry) {
@@ -511,6 +650,19 @@ export class PtyRegistry {
         }
       }, FORGET_EXITED_MS).unref?.();
     };
+  }
+
+  /**
+   * The conversation an agent in Chat is in, recorded as it says so. Its hooks record it too (commands/hook.ts), but they
+   * may be switched off (Claude Code's `disableAllHooks`) or fail, and without a record its page would stay empty and its
+   * next start would pick up another conversation.
+   */
+  private keepConversation(id: string, conversation: string): void {
+    try {
+      this.recordConversation(id, conversation);
+    } catch (err) {
+      logSwallowed(`record the conversation ${id} is in`, err);
+    }
   }
 
   /**
@@ -544,9 +696,70 @@ export class PtyRegistry {
     return e.pty.screenText();
   }
 
+  /** The session's agent in Chat; null when none runs right now, or it runs in a terminal. */
+  chat(id: string): LiveChat | null {
+    const e = this.entries.get(id);
+    return (e && this.isUp(e) && e.pty.chat) || null;
+  }
+
+  /** Its agent runs and may be told something: it is not on its way out. */
+  private isUp(e: Entry): boolean {
+    return !e.pty.exited && !e.restarting && !e.halted && !e.ending;
+  }
+
+  /**
+   * Why the session's agent in Chat can't be told anything now. `gone` only where a spawn starts one: a caller does that next,
+   * its message the first prompt, and a spawn that is given the entry there is (`isTaken`) drops it.
+   */
+  chatRefusal(id: string): Extract<ChatRefusal, 'gone' | 'busy' | 'terminal'> {
+    const e = this.entries.get(id);
+    if (!e || !this.isTaken(e)) return 'gone';
+    return e.spec.form === 'chat' ? 'busy' : 'terminal';
+  }
+
+  /**
+   * Follow the session's agent in Chat. `listener` is told its state at once, then each change, and so on with the process
+   * a restart or a resume starts in its place. Once it ended for good — its last state, `ended`, was told — `onEnd` is
+   * called and nothing more comes. One that ended a moment ago is told that way too: its state says why. Returns what
+   * stops it; null: no agent in Chat here.
+   */
+  followChat(id: string, listener: (frame: ChatFrame) => void, onEnd?: () => void): (() => void) | null {
+    const e = this.entries.get(id);
+    if (!e?.pty.chat) return null;
+    const follower: Follower = { listener, onEnd };
+    e.followers.add(follower);
+    this.followProcess(e, follower);
+    if (e.pty.exited && !e.restarting && !e.halted) this.letFollowersGo(e);
+    return () => {
+      e.followers.delete(follower);
+      follower.leave?.();
+    };
+  }
+
+  /** `f` follows the process the entry has now, and no longer the one before it. */
+  private followProcess(e: Entry, f: Follower): void {
+    f.leave?.();
+    f.leave = e.pty.chat?.follow(f.listener);
+  }
+
+  /** Nothing more comes from this entry's agent: its followers are told so. */
+  private letFollowersGo(e: Entry): void {
+    const followers = [...e.followers];
+    e.followers.clear();
+    for (const f of followers) {
+      f.leave?.();
+      try {
+        f.onEnd?.();
+      } catch {
+        /* that one is gone */
+      }
+    }
+  }
+
+  /** Keys, to its PTY. False: none runs, or it has none (Chat takes messages, not keys). */
   write(id: string, data: string): boolean {
     const e = this.entries.get(id);
-    if (!e || e.pty.exited) return false;
+    if (!e || e.pty.exited || e.pty.chat) return false;
     e.pty.write(data);
     return true;
   }
@@ -554,7 +767,7 @@ export class PtyRegistry {
   /** Someone typed in an attached terminal: to the PTY, counted as typing and held while Dirigent types (prompt-gate.ts). */
   input(id: string, data: string): boolean {
     const e = this.entries.get(id);
-    if (!e || e.pty.exited) return false;
+    if (!e || e.pty.exited || e.pty.chat) return false;
     if (e.pty.input) e.pty.input(data);
     else e.pty.write(data);
     return true;
@@ -562,21 +775,23 @@ export class PtyRegistry {
 
   /**
    * Dirigent types `text` into its agent's prompt and submits it — only when nobody is typing there and the prompt is
-   * empty, the check and the typing one step (prompt-gate.ts). `gone`: no live terminal (halted, restarting, ended).
+   * empty, the check and the typing one step (prompt-gate.ts). In Chat it is sent as a message, unless a turn runs or is about
+   * to (`dirigent`). `gone`: no live agent (halted, restarting, being stopped, ended).
    */
   async typeIn(id: string, text: string): Promise<TypeOutcome> {
     const e = this.entries.get(id);
-    if (!e || e.pty.exited || e.restarting || e.halted) return { typed: false, why: 'gone' };
+    if (!e || !this.isUp(e)) return { typed: false, why: 'gone' };
     if (e.pty.typeIn) return e.pty.typeIn(text);
     const pty = e.pty;
     const done = agentById(e.spec.tool.cmd).input.submit((d) => Promise.resolve(!pty.exited && (pty.write(d), true)), text);
     return { typed: true, done };
   }
 
-  /** Answer its permission prompt or question menu behind its prompt gate (answer-keys.ts). */
+  /** Answer its permission prompt or question menu (answer-keys.ts): behind its prompt gate; in Chat, the ask it holds. */
   async answer(id: string, spec: AnswerSpec): Promise<AnswerOutcome> {
     const e = this.entries.get(id);
-    if (!e || e.pty.exited || e.restarting || e.halted) return { answered: false, why: 'gone' };
+    if (!e || !this.isUp(e)) return { answered: false, why: 'gone' };
+    if (e.pty.chat) return answerChat(e.pty.chat, spec);
     if (e.pty.answer) return e.pty.answer(spec);
     // A test's fake: checked on its screen, unguarded.
     const pty = e.pty;
@@ -592,7 +807,7 @@ export class PtyRegistry {
    *  tmux's `window-size latest` (pty-host.ts). */
   resize(id: string, cols: number, rows: number): void {
     const e = this.entries.get(id);
-    if (!e || e.pty.exited) return;
+    if (!e || e.pty.exited || e.pty.chat) return;
     const grid = validGrid(cols, rows);
     if (!grid || (cols === e.cols && rows === e.rows)) return;
     e.cols = cols;
@@ -620,11 +835,11 @@ export class PtyRegistry {
    * smaller and, REDRAW_JIGGLE_MS later, put back to the grid it has then: two real size changes, so the agent sees one
    * whatever it runs on. A same-size SIGWINCH (zmx's way) repaints nothing in a Node or Bun agent (REDRAW_JIGGLE_MS); on
    * Windows ConPTY sends no resize for an unchanged size at all. The clients aren't resized: the agent's repaint at the
-   * smaller grid is drawn over by the one at theirs. False when nothing runs.
+   * smaller grid is drawn over by the one at theirs. False when nothing runs, or it has no screen (Chat).
    */
   redraw(id: string): boolean {
     const e = this.entries.get(id);
-    if (!e || e.pty.exited || e.restarting || e.halted) return false;
+    if (!e || e.pty.exited || e.restarting || e.halted || e.pty.chat) return false;
     if (e.redrawing !== undefined) return true;
     e.pty.resize(e.cols, e.rows > MIN_ROWS ? e.rows - 1 : e.rows + 1);
     e.gridAt = e.pacer.offset;
@@ -660,6 +875,8 @@ export class PtyRegistry {
    * behind, it is sent nothing until it catches up, then what it missed from the tail when that is provably enough, else
    * the screen as it stands then (`opts.onReplay`; a screen taken and held as the attach's is: nothing lost, nothing
    * twice), and live output again. `offset`: the output offset its snapshot stands at (where its first frame starts).
+   *
+   * Null: no such PTY, or its agent runs in Chat, which has no terminal to attach to (`followChat`).
    */
   attach(
     id: string,
@@ -678,7 +895,7 @@ export class PtyRegistry {
     exitedWith: number | null;
   } | null {
     const e = this.entries.get(id);
-    if (!e) return null;
+    if (!e || e.pty.chat) return null;
     // Attaching to one that already exited (inside the linger window): its
     // exit subscribers have fired, so tell this client now — otherwise it
     // would sit on a dead screen, its input silently dropped.
@@ -905,12 +1122,40 @@ export class PtyRegistry {
    * on Windows a just-killed process still holds its cwd for a moment, and
    * the caller's next step is usually deleting that very directory.
    */
-  async kill(id: string, timeoutMs = 3000): Promise<void> {
+  kill(id: string, timeoutMs = 3000): Promise<void> {
+    for (const start of this.waiting) if (start.id === id) start.stopped = true;
     const e = this.entries.get(id);
-    if (!e) return;
+    if (!e) return Promise.resolve();
+    if (e.ending) return e.ending; // asked twice: one stop
+    // Before anything is waited for: a message taken from here on would be cut off a moment later.
+    e.ending = this.killEntry(e, timeoutMs, this.startEnd(id));
+    return e.ending;
+  }
+
+  /** From here on `ended` waits for this id, until what this returns is called: its process is gone, or is waited for no more. */
+  private startEnd(id: string): () => void {
+    let gone!: () => void;
+    const end = new Promise<void>((resolve) => (gone = resolve)).then(() => {
+      if (this.ends.get(id) === end) this.ends.delete(id);
+    });
+    this.ends.set(id, end);
+    return gone;
+  }
+
+  /**
+   * Resolves once the agent stopped for this id is gone, also one the kill, a restart or a halt gave up on; at once when
+   * none is ending.
+   */
+  async ended(id: string): Promise<void> {
+    while (this.ends.has(id)) await this.ends.get(id);
+  }
+
+  /** `kill`'s work; `gone` is told once its process exited (or `ENDING_MAX_MS` after it was told to). */
+  private async killEntry(e: Entry, timeoutMs: number, gone: () => void): Promise<void> {
+    const id = e.id;
     // What its agent started, while they are still its: once it's gone they belong to launchd / init.
     const started = this.leftovers ? await this.startedBy(e) : [];
-    if (this.entries.get(id) !== e) return; // killed meanwhile
+    if (this.entries.get(id) !== e) return gone(); // ended meanwhile (a restart that failed)
     this.entries.delete(id);
     if (e.halted) clearTimeout(e.halted.timer);
     // The terminals attached to it are told it ended (and so offer Enter to start it again):
@@ -923,11 +1168,16 @@ export class PtyRegistry {
       ? Promise.resolve(e.exitCode ?? 0)
       : new Promise<number>((resolve) => {
           const timer = setTimeout(() => resolve(0), timeoutMs);
+          const last = setTimeout(gone, ENDING_MAX_MS);
+          last.unref?.();
           e.pty.onExit = (code) => {
             clearTimeout(timer);
+            clearTimeout(last);
             resolve(code);
+            gone();
           };
         });
+    if (e.pty.exited) gone();
     e.pty.dispose();
     const [code] = await Promise.all([exited, this.persist()]);
     await this.stopLeftBehind(id, started);
@@ -938,6 +1188,7 @@ export class PtyRegistry {
         /* that client is gone */
       }
     }
+    this.letFollowersGo(e);
   }
 
   /**
@@ -1049,7 +1300,14 @@ export class PtyRegistry {
     if (!stopped) {
       // Its screen is gone with the dispose and the kill is on its way: not a session to keep showing (frozen
       // terminals, input into a dying process). Ended as a stop is, and no second agent is started on its
-      // conversation while the old one may still be going.
+      // conversation while the old one may still be going: the next start waits for it (`ended`).
+      const ended = this.startEnd(id);
+      const last = setTimeout(ended, ENDING_MAX_MS);
+      last.unref?.();
+      void gone.then(() => {
+        clearTimeout(last);
+        ended();
+      });
       await this.endEntry(e);
       throw new Error(
         `its agent didn't stop within ${Math.round(timeoutMs / 1000)} s; its session was stopped (open it to start it again)`,
@@ -1058,7 +1316,7 @@ export class PtyRegistry {
     return true;
   }
 
-  /** Start the entry's agent again in place (its process is gone): `--continue`, on `agentEnv` when given. */
+  /** Start the entry's agent again in place (its process is gone), resuming the conversation it is in now, on `agentEnv` when given. */
   private async resumeEntry(e: Entry, agentEnv?: EnvDelta): Promise<PtyInfo | null> {
     if (this.entries.get(e.id) !== e) return this.get(e.id); // killed meanwhile
     if (agentEnv) this.useAgentEnv(e, agentEnv);
@@ -1068,12 +1326,14 @@ export class PtyRegistry {
       // Its hooks as this build gives them (an entry started by an older host had none of its own), for the environment
       // it starts with now (an account switch brought another config folder).
       if (!e.spec.plain) e.spec = { ...e.spec, tool: this.sessionTool(e.spec.tool, { env: env ?? process.env }) };
+      const conversation = this.conversationNow(e.id, e.spec);
+      if (conversation) e.spec = { ...e.spec, conversation };
       pty = this.spawner({
         ...e.spec,
         env,
         cols: e.cols,
         rows: e.rows,
-        resume: this.hasConversation(e.spec.cwd, e.spec.tool.cmd, env ?? process.env),
+        ...this.resumeChoice(e.spec, env ?? process.env),
       });
     } catch (err) {
       await this.endEntry(e); // nothing runs now
@@ -1117,6 +1377,7 @@ export class PtyRegistry {
         /* that client is gone */
       }
     }
+    this.letFollowersGo(e);
   }
 
   /**
@@ -1134,7 +1395,7 @@ export class PtyRegistry {
     for (const [id, entry] of Object.entries(saved)) {
       if (id === ASSISTANT_ID || isLoginId(id) || !this.cwdExists(entry.cwd)) continue;
       try {
-        this.spawn(id, entry, true);
+        this.spawn(id, { ...entry, form: this.formNow(id, entry) }, true);
         restored.push(id);
       } catch (err) {
         // One bad entry (tool missing, cwd unreadable) mustn't block the rest.
@@ -1157,8 +1418,11 @@ export class PtyRegistry {
       e.pty.onExit = undefined;
       e.subscribers.clear();
       e.exitSubscribers.clear();
+      // Not told it ended: the next host starts it again, and they follow it there.
+      for (const f of e.followers) f.leave?.();
+      e.followers.clear();
       e.pacer.dispose();
-      e.pty.dispose();
+      e.pty.dispose('now');
     }
     this.entries.clear();
   }
@@ -1183,6 +1447,7 @@ export class PtyRegistry {
       lastOutputAt: new Date(e.lastOutputAt).toISOString(),
       tool: e.spec.tool.cmd,
       ...(signal ? { signal } : {}),
+      ...(e.spec.form ? { form: e.spec.form } : {}),
     };
   }
 

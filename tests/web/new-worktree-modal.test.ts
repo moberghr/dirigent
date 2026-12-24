@@ -301,6 +301,18 @@ describe('what Claude should do, and the branch it suggests', () => {
     expect(onCreated).toHaveBeenCalledWith('s1', expect.objectContaining({ warnings: ['docs not set up'] }));
   });
 
+  it('made, but its Claude didn’t start: how to start it is said for a session in its terminal and for one in Chat, which has no Terminal tab', async () => {
+    api.createWorktree.mockResolvedValue({ sessionId: 's1', launchDir: 'x', paths: ['x'], startError: 'the PTY host is busy' });
+    const { onCreated } = await open({ initial: { target: 'jobly' } });
+    await submit();
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "The worktree was created, but Claude didn't start: the PTY host is busy. Open the session to start it there: its terminal starts it, or in Chat your next message.",
+    );
+    await act(async () => button(/Open session/).click());
+    expect(onCreated).toHaveBeenCalledWith('s1');
+  });
+
   it('no prompt and an empty field: the placeholder says the project opens as it is', async () => {
     await open({ initial: { target: 'jobly' } });
     expect(branchInput().placeholder).toBe('empty: the project as it is, on its own checkout');

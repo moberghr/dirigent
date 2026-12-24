@@ -5,10 +5,12 @@ import { launchFor } from '../../platform/batch-launch.js';
 import spawn from '../../platform/spawn.js';
 import { killTreeAsync } from '../../platform/process.js';
 import { installTime } from '../../pty/agent-restart.js';
+import { CHAT_MIN_VERSION } from './chat-protocol.js';
 import { READ_ONLY_MIN_VERSION } from './internal.js';
 
 /**
- * Which Claude Code is installed, for the read-only review run (internal.ts, `internalClaudeReadOnlySpawn`): its
+ * Which Claude Code is installed: for a session in Chat, whose lines were measured on one version (chat-protocol.ts), and
+ * for the read-only review run (internal.ts, `internalClaudeReadOnlySpawn`): its
  * isolation rests on flags measured on one version — `--restricted`, `--setting-sources user`,
  * CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD. An older Claude Code may not know them, or not keep them as measured,
  * so below that version (or one that can't be told) the checkout run is skipped and the Reviews AI step reads the diff
@@ -92,41 +94,56 @@ const realIo: VersionIo = {
   version: runVersion,
 };
 
-/** Asked once per binary (its stamp), for at most VERSION_TTL_MS: an update of Claude Code is asked again. */
-const cache = new Map<string, { at: number; answer: Promise<{ ok: boolean; why?: string }> }>();
+/** The installed version, or why it can't be told, in words. */
+type Installed = { version: [number, number, number] } | { unknown: string };
 
-/**
- * Whether the installed Claude Code may run the read-only review: at least READ_ONLY_MIN_VERSION. Unknown — not on
- * PATH, `--version` failing or saying nothing parseable — is no.
- */
-export function claudeReadOnlyAvailable(io: VersionIo = realIo): Promise<{ ok: boolean; why?: string }> {
+/** Asked once per binary (its stamp), for at most VERSION_TTL_MS: an update of Claude Code is asked again. */
+const cache = new Map<string, { at: number; answer: Promise<Installed> }>();
+
+/** The installed Claude Code's version: one `claude --version` for all that need one. */
+function installedVersion(io: VersionIo): Promise<Installed> {
   const file = io.find();
-  if (!file) return Promise.resolve({ ok: false, why: "Claude Code's version can't be told (claude isn't on PATH)" });
+  if (!file) return Promise.resolve({ unknown: "Claude Code's version can't be told (claude isn't on PATH)" });
   const stamp = io.stamp(file);
   const now = io.now ?? Date.now;
   const key = stamp ? `${file}|${stamp}` : null;
   const known = key ? cache.get(key) : undefined;
   if (known && now() - known.at < VERSION_TTL_MS) return known.answer;
-  const asked = io.version(file).then((text): { ok: boolean; why?: string } => {
-    const v = text ? parseClaudeVersion(text) : null;
-    if (!v) return { ok: false, why: "Claude Code's version can't be told (claude --version gave none)" };
-    const min = parseClaudeVersion(READ_ONLY_MIN_VERSION)!;
-    return atLeast(v, min)
-      ? { ok: true }
-      : {
-          ok: false,
-          why: `Claude Code ${v.join('.')} is older than ${READ_ONLY_MIN_VERSION}, the version its read-only flags were measured on`,
-        };
+  const asked = io.version(file).then((text): Installed => {
+    const version = text ? parseClaudeVersion(text) : null;
+    return version ? { version } : { unknown: "Claude Code's version can't be told (claude --version gave none)" };
   });
-  // A binary that can't be identified isn't remembered at all, and a failure to ask not for good: the next review
-  // asks again (the binary may be fine a moment later).
+  // A binary that can't be identified isn't remembered at all, and a failure to ask not for good: the next one to need
+  // it asks again (the binary may be fine a moment later).
   if (!key) return asked;
   const entry = { at: now(), answer: asked };
   cache.set(key, entry);
   void asked.then((r) => {
-    if (!r.ok && r.why?.includes("can't be told") && cache.get(key) === entry) cache.delete(key);
+    if ('unknown' in r && cache.get(key) === entry) cache.delete(key);
   });
   return asked;
+}
+
+/**
+ * Whether the installed Claude Code may run the read-only review: at least READ_ONLY_MIN_VERSION. Unknown — not on
+ * PATH, `--version` failing or saying nothing parseable — is no.
+ */
+export async function claudeReadOnlyAvailable(io: VersionIo = realIo): Promise<{ ok: boolean; why?: string }> {
+  const found = await installedVersion(io);
+  if ('unknown' in found) return { ok: false, why: found.unknown };
+  if (atLeast(found.version, parseClaudeVersion(READ_ONLY_MIN_VERSION)!)) return { ok: true };
+  return {
+    ok: false,
+    why: `Claude Code ${found.version.join('.')} is older than ${READ_ONLY_MIN_VERSION}, the version its read-only flags were measured on`,
+  };
+}
+
+/** Whether it may run without a terminal, for a session in Chat: at least CHAT_MIN_VERSION, the one its lines were measured on. Unknown is no. */
+export async function claudeChatAvailable(io: VersionIo = realIo): Promise<{ ok: boolean; why?: string }> {
+  const found = await installedVersion(io);
+  if ('version' in found && atLeast(found.version, parseClaudeVersion(CHAT_MIN_VERSION)!)) return { ok: true };
+  const has = 'version' in found ? `${found.version.join('.')} is installed` : found.unknown;
+  return { ok: false, why: `Chat needs Claude Code ${CHAT_MIN_VERSION} or newer, and ${has}` };
 }
 
 /**

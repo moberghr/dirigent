@@ -3,12 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { WebSocket } from 'ws';
-import { startPtyHost, type PtyHostHandle } from '../../../src/core/pty/pty-host.js';
+import type { ChatFrame, ChatOutcome, ChatSettingOutcome, ChatState, LiveChat } from '../../../src/core/chat/chat-live.js';
+import { FOLLOWER_BEHIND_MAX, startPtyHost, type PtyHostHandle } from '../../../src/core/pty/pty-host.js';
 import { PtyRegistry, type PtyLike } from '../../../src/core/pty/pty-registry.js';
+import type { TypeOutcome } from '../../../src/core/pty/prompt-gate.js';
 import { replyParts } from '../../../src/core/pty/terminal-replies.js';
 import { ScreenMirror, type SnapshotOptions } from '../../../src/core/pty/screen-mirror.js';
 import type { TerminalColors } from '../../../src/core/pty/terminal-colors.js';
 import { PtyHostClient } from '../../../src/core/pty/pty-host-client.js';
+import { STOPPED_FIRST } from '../../../src/core/pty/pty-host-protocol.js';
 import { VERSION } from '../../../src/version.js';
 import { HIGH_WATERMARK, LOW_WATERMARK, ackFrame, withFlow } from '../../../src/core/pty/flow-control.js';
 import { withGrid, type Grid } from '../../../src/core/pty/terminal-size.js';
@@ -103,6 +106,54 @@ class FlowPty extends MirrorPty {
   }
 }
 
+/** An agent without a terminal (a session in Chat), as ChatProcess is one to the host. */
+class ChatPty implements PtyLike {
+  readonly pty = { pid: 3 };
+  exited = false;
+  onExit?: (code: number) => void;
+  state: ChatState = { work: 'idle', conversation: null, live: null, asks: [], queued: 0, sent: [], model: null, mode: null };
+  readonly followers = new Set<(frame: ChatFrame) => void>();
+  /** What it was told, in order. */
+  readonly told: unknown[] = [];
+  /** What it answers to anything it is told. */
+  outcome: ChatOutcome = { ok: true };
+  settingOutcome: ChatSettingOutcome = { ok: true };
+  readonly chat: LiveChat = {
+    follow: (listener) => {
+      this.followers.add(listener);
+      listener({ type: 'state', state: this.state });
+      return () => void this.followers.delete(listener);
+    },
+    send: (m) => (this.told.push({ message: m }), this.outcome),
+    answer: (a) => (this.told.push({ answer: a }), this.outcome),
+    asks: () => this.state.asks,
+    interrupt: () => (this.told.push('interrupt'), false),
+    set: async (s) => (this.told.push({ set: s }), this.settingOutcome),
+  };
+  typeIn(text: string): Promise<TypeOutcome> {
+    this.chat.send({ text });
+    return Promise.resolve({ typed: true, done: Promise.resolve(true) });
+  }
+  tell(frame: ChatFrame) {
+    for (const f of [...this.followers]) f(frame);
+  }
+  setOutputHandler() {}
+  write(d: string) {
+    this.told.push({ keys: d });
+  }
+  resize() {}
+  dispose() {
+    this.end();
+  }
+  end(code = 0) {
+    if (this.exited) return;
+    this.exited = true;
+    this.state = { ...this.state, work: 'ended', reason: `ended with ${code}` };
+    this.tell({ type: 'state', state: this.state });
+    this.onExit?.(code);
+  }
+}
+
 /** Every PTY the host spawned, newest last. */
 const spawned: PtyLike[] = [];
 /** What the host spawns: an echo, unless a test wants a screen. */
@@ -155,7 +206,7 @@ describe('PTY host', () => {
   });
 
   it('says what it supports on /health (the accounts agentEnv, halt / resume): clients ask before relying on them', async () => {
-    expect(await client.features()).toEqual(['agentEnv', 'halt', 'tickets', 'type', 'answer', 'loginIds']);
+    expect(await client.features()).toEqual(['agentEnv', 'halt', 'tickets', 'type', 'answer', 'loginIds', 'chat']);
   });
 
   it('says on /health which release it runs (it outlives updates: the dashboard says when it is older)', async () => {
@@ -858,6 +909,19 @@ describe('flow control (terminal-rendering.md, "Flow control and coalescing")', 
   });
 });
 
+describe('stopping a session', () => {
+  it('is waited for longer than listing what its agent started may take (20 s) and its end after that (3 s)', async () => {
+    await client.spawn('k1', { cwd: dir, tool: tool as never });
+    const limits = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      await client.kill('k1');
+      expect(limits).toHaveBeenCalledWith(25_000);
+    } finally {
+      limits.mockRestore();
+    }
+  });
+});
+
 describe('startup restore ordering (reviewed bug)', () => {
   it('saved sessions are restored before the host serves anything — a spawn right after start cannot drop them', async () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pty-host-restore-'));
@@ -883,6 +947,321 @@ describe('startup restore ordering (reviewed bug)', () => {
     const src = fs.readFileSync(path.resolve(__dirname, '../../../src/commands/pty-host.ts'), 'utf-8');
     expect(src).not.toMatch(/restore:\s*false/);
     expect(src).not.toMatch(/registry\.restore\(\)/);
+  });
+});
+
+describe('a session in Chat', () => {
+  beforeEach(() => {
+    makePty = () => new ChatPty();
+  });
+  afterEach(() => {
+    makePty = () => new EchoPty();
+  });
+  const page = 'http://127.0.0.1:54989';
+  const start = async (id = 'c') => {
+    expect(await client.spawn(id, { cwd: dir, tool: tool as never, form: 'chat' })).toMatchObject({ id, form: 'chat' });
+    return spawned.at(-1) as ChatPty;
+  };
+  const terminal = async (id = 't') => {
+    makePty = () => new EchoPty();
+    await client.spawn(id, { cwd: dir, tool: tool as never });
+    return spawned.at(-1) as EchoPty;
+  };
+  const post = async (path: string, body: unknown, headers: Record<string, string> = { 'x-work-token': host.info.token }) => {
+    const res = await fetch(`http://127.0.0.1:${host.info.port}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+    return { status: res.status, body: (await res.json()) as unknown };
+  };
+  /** A follower: the frames it was sent, and how it was closed. */
+  const follow = (url: string, origin?: string) => {
+    const ws = new WebSocket(url, origin ? { headers: { Origin: origin } } : {});
+    const frames: ChatFrame[] = [];
+    let code: number | null = null;
+    ws.on('message', (d, isBinary) => {
+      expect(isBinary).toBe(false);
+      frames.push(JSON.parse(d.toString()) as ChatFrame);
+    });
+    ws.on('close', (c) => (code = c));
+    const opened = new Promise<'open' | 'refused'>((r) => {
+      ws.on('open', () => r('open'));
+      ws.on('error', () => r('refused'));
+    });
+    return { ws, frames, opened, closedWith: () => vi.waitFor(() => (expect(code).not.toBeNull(), code)) };
+  };
+
+  it('takes a message, an answer, a setting and Stop, each with what became of it', async () => {
+    const c = await start();
+    expect(await client.message('c', { text: 'hi', id: 'm1', images: ['a.png'] })).toEqual({ ok: true });
+    expect(await client.answerChat('c', { askId: 'x', answer: 'always' })).toEqual({ ok: true });
+    expect(await client.answerChat('c', { askId: 'x', answers: [{ picks: [1, 2] }, { text: 'mine' }] })).toEqual({ ok: true });
+    expect(await client.setChat('c', { model: 'opus' })).toEqual({ ok: true });
+    expect(await client.setChat('c', { mode: 'plan' })).toEqual({ ok: true });
+    expect(await client.interrupt('c')).toEqual({ ok: true }); // no turn ran any more: as asked
+    expect(c.told).toEqual([
+      { message: { text: 'hi', id: 'm1', images: ['a.png'] } },
+      { answer: { askId: 'x', answer: 'always' } },
+      { answer: { askId: 'x', answers: [{ picks: [1, 2] }, { text: 'mine' }] } },
+      { set: { model: 'opus' } },
+      { set: { mode: 'plan' } },
+      'interrupt',
+    ]);
+    // Its own refusals reach the caller as they are.
+    c.outcome = { ok: false, why: 'picture' };
+    expect(await client.message('c', { text: 'hi' })).toEqual({ ok: false, why: 'picture' });
+    c.outcome = { ok: false, why: 'no-ask' };
+    expect(await client.answerChat('c', { askId: 'x', answer: 'deny' })).toEqual({ ok: false, why: 'no-ask' });
+    c.settingOutcome = { ok: false, error: 'There is no such model' };
+    expect(await client.setChat('c', { model: 'x' })).toEqual({ ok: false, error: 'There is no such model' });
+  });
+
+  it('a body of a wrong shape is a 400, and nothing reaches its agent', async () => {
+    const c = await start();
+    const wrong: Array<[string, unknown[]]> = [
+      ['message', [{}, { text: 1 }, { text: ' ' }, { text: 'x', id: 1 }, { text: 'x', images: 'a.png' }, { text: 'x', images: [1] }, null]],
+      ['chat-answer', [{}, { askId: 'x' }, { askId: 'x', answer: 'maybe' }, { askId: 'x', answers: [{}] }, null]],
+      ['chat-settings', [{}, { model: '' }, { mode: 1 }, { model: 'opus', mode: 'plan' }, null]],
+    ];
+    for (const [what, bodies] of wrong) for (const body of bodies) expect((await post(`/ptys/c/${what}`, body)).status).toBe(400);
+    expect(c.told).toEqual([]);
+    // A picture alone is a message.
+    expect((await post('/ptys/c/message', { text: '', images: ['a.png'] })).body).toEqual({ ok: true });
+    // Nor is anything taken without the token.
+    expect((await post('/ptys/c/message', { text: 'x' }, {})).status).toBe(403);
+    expect(c.told).toHaveLength(1);
+  });
+
+  it('a session in a terminal is told apart from one that doesn’t run, and nothing is typed into it', async () => {
+    const t = await terminal();
+    const asks = [
+      () => client.message('t', { text: 'rm -rf' }),
+      () => client.answerChat('t', { askId: 'x', answer: 'allow' }),
+      () => client.setChat('t', { mode: 'plan' }),
+      () => client.interrupt('t'),
+    ];
+    for (const ask of asks) expect(await ask()).toEqual({ ok: false, why: 'terminal' });
+    expect(t.log).toEqual([]);
+    expect(await client.message('nope', { text: 'x' })).toEqual({ ok: false, why: 'gone' });
+    makePty = () => new ChatPty();
+    (await start()).end();
+    expect(await client.message('c', { text: 'x' })).toEqual({ ok: false, why: 'gone' });
+    t.write('quit');
+    expect(await client.message('t', { text: 'x' })).toEqual({ ok: false, why: 'gone' });
+  });
+
+  it('`gone` only where a start starts one: being restarted, halted or just ending it is `busy`, and a start then would lose its message', async () => {
+    const asks = [
+      () => client.message('c', { text: 'x' }),
+      () => client.answerChat('c', { askId: 'x', answer: 'allow' }),
+      () => client.setChat('c', { mode: 'plan' }),
+    ];
+    const busy = async () => {
+      for (const ask of asks) expect(await ask()).toEqual({ ok: false, why: 'busy' });
+      // What `gone` would have its caller do: nothing is started, so the message it brings is nobody's.
+      const before = spawned.length;
+      await client.spawn('c', { cwd: dir, tool: tool as never, form: 'chat', initialPrompt: 'x' });
+      expect(spawned).toHaveLength(before);
+    };
+    const first = await start();
+    first.dispose = () => {}; // it takes its time
+    const restarting = client.restart('c');
+    await vi.waitFor(() => expect(host.registry.chat('c')).toBeNull());
+    await busy();
+    expect(first.told).toEqual([]);
+    first.end();
+    expect(await restarting).toBe('restarted');
+    expect(await client.message('c', { text: 'x' })).toEqual({ ok: true });
+
+    expect(await client.halt('c')).toBe('halted');
+    await busy();
+    expect(await client.resume('c')).toBe('resumed');
+
+    // Its process is gone, or takes no more, and its entry doesn't know yet.
+    const last = spawned.at(-1) as ChatPty;
+    last.outcome = last.settingOutcome = { ok: false, why: 'gone' };
+    await busy();
+    last.end();
+    expect(await client.message('c', { text: 'x' })).toEqual({ ok: false, why: 'gone' });
+  });
+
+  it('a start right after a stop (`dirigent attach` after a switch) waits until that agent is gone: never two on one conversation', async () => {
+    const chat = await start();
+    chat.dispose = () => {}; // it takes its time
+    const stopping = client.kill('c');
+    await vi.waitFor(() => expect(host.registry.get('c')).toBeNull());
+    const before = spawned.length;
+    const starting = terminal('c');
+    await tick();
+    expect(spawned).toHaveLength(before);
+    chat.end();
+    await stopping;
+    await starting;
+    expect(spawned).toHaveLength(before + 1);
+    expect(await client.get('c')).toMatchObject({ id: 'c', exited: false });
+  });
+
+  it('a start that waits for that is stopped as an agent is: an archive would else get one after it was done; a later one starts', async () => {
+    const chat = await start();
+    chat.dispose = () => {}; // it takes its time
+    const stopping = client.kill('c');
+    await vi.waitFor(() => expect(host.registry.get('c')).toBeNull());
+    const before = spawned.length;
+    const ended = vi.spyOn(host.registry, 'ended');
+    const dropped = expect(client.spawn('c', { cwd: dir, tool: tool as never, form: 'chat' })).rejects.toThrow(STOPPED_FIRST);
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledTimes(1));
+    const other = terminal('d'); // no other session's
+    await client.kill('c');
+    const later = client.spawn('c', { cwd: dir, tool: tool as never });
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledTimes(3));
+    chat.end();
+    await Promise.all([stopping, dropped, other, later]);
+    expect(spawned).toHaveLength(before + 2);
+    expect((await client.list()).filter((p) => !p.exited).map((p) => p.id)).toEqual(expect.arrayContaining(['c', 'd']));
+  });
+
+  it('typed text is a message, a decision answers what it holds, and it has no screen and takes no keys', async () => {
+    const c = await start();
+    expect(await client.typeIn('c', 'go on')).toEqual({ typed: true });
+    expect(c.told).toEqual([{ message: { text: 'go on' } }]);
+    c.told.length = 0;
+    const request = { tool: 'Bash', detail: 'npm test' };
+    c.state = { ...c.state, asks: [{ id: 'ask-1', at: '', request }] };
+    expect(await client.answer('c', { keys: ['\r'], request, decision: 'deny' })).toEqual({ answered: true });
+    expect(c.told).toEqual([{ answer: { askId: 'ask-1', answer: 'deny' } }]);
+    expect(await client.screen('c')).toBeNull();
+    expect(await client.write('c', 'x')).toBe(false);
+    expect(c.told).toHaveLength(1);
+  });
+
+  it('a spawn of a form this host doesn’t know is refused, not started as a terminal', async () => {
+    const before = spawned.length;
+    await expect(client.spawn('c', { cwd: dir, tool: tool as never, form: 'voice' as never })).rejects.toThrow('invalid spawn spec');
+    expect(spawned).toHaveLength(before);
+  });
+
+  it('is followed over a WebSocket: its state at once, then each change; closed once it ended, after the last state', async () => {
+    const c = await start();
+    const a = follow(client.chatUrl('c'));
+    await vi.waitFor(() => expect(a.frames).toHaveLength(1));
+    expect(a.frames[0]).toEqual({ type: 'state', state: c.state });
+    expect((await client.get('c'))?.clients).toBe(0); // following isn't being attached: it doesn't keep it awake
+    c.tell({ type: 'text', text: 'Hel' });
+    c.tell({ type: 'entry' });
+    await vi.waitFor(() => expect(a.frames.slice(1)).toEqual([{ type: 'text', text: 'Hel' }, { type: 'entry' }]));
+    c.end(3);
+    expect(await a.closedWith()).toBe(1000);
+    expect(a.frames.at(-1)).toMatchObject({ type: 'state', state: { work: 'ended', reason: 'ended with 3' } });
+    // One that comes a moment later learns why it ended, and that nothing more comes.
+    const late = follow(client.chatUrl('c'));
+    expect(await late.closedWith()).toBe(1000);
+    expect(late.frames).toMatchObject([{ type: 'state', state: { work: 'ended', reason: 'ended with 3' } }]);
+  });
+
+  it('stays open through a restart: the next process’s state on the same connection', async () => {
+    const c = await start();
+    const a = follow(client.chatUrl('c'));
+    await vi.waitFor(() => expect(a.frames).toHaveLength(1));
+    expect(await client.restart('c')).toBe('restarted');
+    expect(spawned.at(-1)).not.toBe(c);
+    await vi.waitFor(() => expect(a.frames.flatMap((f) => (f.type === 'state' ? [f.state.work] : []))).toEqual(['idle', 'ended', 'idle']));
+    expect(a.ws.readyState).toBe(WebSocket.OPEN);
+    a.ws.close();
+    await vi.waitFor(() => expect((spawned.at(-1) as ChatPty).followers.size).toBe(0)); // gone: nothing is told to it
+  });
+
+  it('nothing in Chat of that id: `none`, then closed', async () => {
+    await terminal();
+    for (const id of ['nope', 't']) {
+      const a = follow(client.chatUrl(id));
+      expect(await a.closedWith()).toBe(1000);
+      expect(a.frames).toEqual([{ type: 'none' }]);
+    }
+  });
+
+  it('what a follower sends is never read, and a big frame only ends its own connection', async () => {
+    const c = await start();
+    const a = follow(client.chatUrl('c'));
+    const b = follow(client.chatUrl('c'));
+    await vi.waitFor(() => expect([...a.frames, ...b.frames]).toHaveLength(2));
+    a.ws.send(JSON.stringify({ text: 'rm -rf', type: 'input', data: 'x' }));
+    a.ws.send(JSON.stringify({ askId: 'x', answer: 'allow' }));
+    b.ws.send('x'.repeat(100_000));
+    expect(await b.closedWith()).toBe(1009); // too big
+    expect(c.told).toEqual([]);
+    c.tell({ type: 'entry' });
+    await vi.waitFor(() => expect(a.frames.at(-1)).toEqual({ type: 'entry' }));
+    expect(c.followers.size).toBe(1);
+    expect((await client.get('c'))?.exited).toBe(false);
+    a.ws.close();
+  });
+
+  it('a page follows it with a one-time ticket for its origin; one for the terminal doesn’t open it, nor the other way round', async () => {
+    await start();
+    const url = (await client.chatTicketUrl('c', page))!;
+    expect(url).toMatch(/\/ptys\/c\/chat\?ticket=[0-9a-f]{48}$/);
+    expect(url).not.toContain(host.info.token);
+    const a = follow(url, page);
+    expect(await a.opened).toBe('open');
+    await vi.waitFor(() => expect(a.frames).toHaveLength(1));
+    a.ws.close();
+    expect(await follow(url, page).opened).toBe('refused'); // once
+    expect(await follow((await client.chatTicketUrl('c', page))!, 'http://127.0.0.1:1').opened).toBe('refused');
+    expect(await follow(`ws://127.0.0.1:${host.info.port}/ptys/c/chat`, page).opened).toBe('refused');
+    expect(await client.chatTicketUrl('c', 'https://evil.example')).toBeNull();
+    // The other kind's.
+    expect(await follow((await client.ticketUrl('c', page))!.replace('/attach', '/chat'), page).opened).toBe('refused');
+    expect(await follow((await client.chatTicketUrl('c', page))!.replace('/chat', '/attach'), page).opened).toBe('refused');
+    // Another session's.
+    await start('d');
+    expect(await follow((await client.chatTicketUrl('c', page))!.replace('/c/', '/d/'), page).opened).toBe('refused');
+  });
+
+  it('an address that can’t be read ends its own connection, never the host: any page may ask for one, with no ticket', async () => {
+    const at = `127.0.0.1:${host.info.port}`;
+    for (const what of ['chat', 'attach']) expect(await follow(`ws://${at}/ptys/%FF/${what}`, page).opened).toBe('refused');
+    expect((await fetch(`http://${at}//`)).status).toBe(400);
+    expect(await client.list()).toEqual([]); // it still answers
+  });
+
+  it('a terminal attaching to it is told that it runs in Chat, and closed', async () => {
+    await start();
+    const a = attach('c', { grid: { cols: 80, rows: 24 } });
+    await a.closed;
+    expect(a.control).toEqual([{ type: 'error', message: expect.stringContaining('runs in Chat') }]);
+    expect(a.binary).toEqual([]);
+    const none = attach('nope');
+    await none.closed;
+    expect(none.control).toEqual([{ type: 'error', message: 'no such pty' }]);
+  });
+
+  it('a follower that stopped reading is let go, not sent more and more; the others go on', async () => {
+    const c = await start();
+    const stuck = follow(client.chatUrl('c'));
+    const reads = follow(client.chatUrl('c'));
+    await vi.waitFor(() => expect(Math.min(stuck.frames.length, reads.frames.length)).toBe(1));
+    stuck.ws.pause();
+    const text = 'x'.repeat(FOLLOWER_BEHIND_MAX / 8);
+    // The system takes a few MB of it on its own; what the host holds itself is bounded.
+    let sent = 0;
+    while (c.followers.size === 2 && sent < 200) {
+      c.tell({ type: 'text', text });
+      sent++;
+      const got = sent + 1;
+      await vi.waitFor(() => expect(reads.frames).toHaveLength(got), 5000);
+    }
+    expect(c.followers.size).toBe(1);
+    expect(sent).toBeLessThan(200);
+    expect(reads.ws.readyState).toBe(WebSocket.OPEN);
+    reads.ws.close();
+    stuck.ws.terminate();
+  });
+
+  it('the host stops with a page following: its connection ends', async () => {
+    await start();
+    const a = follow((await client.chatTicketUrl('c', page))!, page);
+    await vi.waitFor(() => expect(a.frames).toHaveLength(1));
+    const stopped = await Promise.race([host.stop().then(() => 'stopped'), new Promise((r) => setTimeout(() => r('hung'), 3000))]);
+    expect(stopped).toBe('stopped');
+    expect(await a.closedWith()).toBe(1006); // cut, not said to have ended: it follows the next host
+    expect(a.frames).toHaveLength(1);
   });
 });
 

@@ -26,6 +26,7 @@ import {
 } from '../core/sessions/session-children.js';
 import { questionsText } from '../core/sessions/session-control.js';
 import type { WorktreeSession } from '../core/sessions/session-types.js';
+import { setSessionConversation } from '../core/sessions/history.js';
 import { agentEnded, markAgentEnded, readStatus, recordStatusEvent, type StatusEvent } from '../core/status/session-status.js';
 import { recordCheckedOutBranches } from '../core/sessions/session-branches.js';
 import { bestEffort, bestEffortAsync, logSwallowed } from '../core/platform/best-effort.js';
@@ -263,6 +264,21 @@ export interface TurnHookIo {
   recordBranches?: (cwd: string) => void;
 }
 
+/**
+ * A conversation or a turn starts: which conversation the cwd's session is in now, as its agent says, recorded — what the
+ * session's next start resumes and what its Chat page shows. Nothing outside a work session, nor from an agent that doesn't
+ * say, nor another session's conversation (its agent's cwd follows `cd` in here). Says nothing to the agent, and never
+ * throws: a turn doesn't wait on, or fail for, this.
+ */
+export function recordConversation(payload: HookPayload, cwd: string, agent: AgentAdapter): void {
+  bestEffort(`record the conversation in ${cwd}`, () => {
+    const id = agent.events?.read('turn-start', payload).conversation;
+    const session = id ? findSessionForCwd(cwd) : null;
+    if (!id || !session || agent.events?.ownConversation?.(payload, session) === false) return;
+    setSessionConversation(session.target, session.branch, id);
+  });
+}
+
 /** The turn-end step: the branch each repo of the cwd's session is on now, recorded (HEAD files, no git). */
 export function recordBranchesFor(cwd: string): void {
   const session = findSessionForCwd(cwd);
@@ -487,6 +503,8 @@ export async function runTurnHook(
   if (start) {
     const note = io.ownCheckoutNote ? io.ownCheckoutNote(cwd) : ownCheckoutNoteFor(cwd);
     if (note) io.write(note + '\n');
+    // After what the agent reads, before the status nudge below: its refresh shows it.
+    recordConversation(payload, cwd, agent);
   }
   // A Stop that just handed Claude your comments (`decision: block`) is no
   // end of the turn: Claude goes on with them, and its real Stop comes later
@@ -535,7 +553,9 @@ async function recordStatus(
   if (recorded) await post('api/status-changed', cwd);
   const now = recorded && coordinator ? readStatus(id) : null;
   if (coordinator && now?.state === 'needs_input' && now.forCoordinator && (now.request || now.questions)) {
-    const prompt = now.questions ? { questions: questionsText(now.questions) } : { request: now.request! };
+    // As `inChat` (shared/runs-in-chat.ts), without loading that for every hook.
+    const inChat = session.runsIn === 'chat' && !!agent.chat;
+    const prompt = now.questions ? { questions: questionsText(now.questions, { inChat }) } : { request: now.request! };
     await bestEffortAsync(`tell ${coordinator} its session waits on a prompt`, async () => {
       await tellOver(coordinator, childPromptMessage(labelOf(session), session.target, session.branch, prompt));
       return true;
@@ -637,6 +657,8 @@ async function handleHook(event: HookEvent, agentId = 'claude'): Promise<void> {
     if (event === 'session-start') {
       const note = await sessionStartNote(cwd);
       if (note) process.stdout.write(note + '\n');
+      // A `/clear` comes here too, with its new conversation.
+      recordConversation(payload, cwd, agent);
       return;
     }
     // Attention inbox: record the session's state, then nudge dirigent web so

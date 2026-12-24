@@ -305,14 +305,22 @@ export function useLeaderWait(): LeaderWait | null {
 
 // ---- The dispatcher ---------------------------------------------------------------------------------------
 
-/** A field the user types into — not the terminal's textarea, which is where the defaults must fire. */
-function focusIn(): { field: boolean; terminal: boolean } {
+/**
+ * A field the user types into — not the terminal's textarea, which is where the defaults must fire. Nor a Chat's message box,
+ * which has the keyboard on that session's page as the terminal has on another's.
+ */
+function focusIn(): { field: boolean; terminal: boolean; chat: boolean } {
   const el = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
-  if (!el) return { field: false, terminal: false };
-  if (el.classList?.contains('xterm-helper-textarea')) return { field: false, terminal: true };
+  if (!el) return { field: false, terminal: false, chat: false };
+  const chat = !!el.classList?.contains('wd-chat-composer-text');
+  if (chat || el.classList?.contains('xterm-helper-textarea')) return { field: false, terminal: true, chat };
   const field = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable;
-  return { field, terminal: false };
+  return { field, terminal: false, chat };
 }
+
+/** On a Mac, Option with a key types a character (`ß`, a Polish `ą`, or a dead key): text in a message, not a shortcut. */
+const typesWithOption = (e: KeyboardEvent): boolean =>
+  mac && e.altKey && !e.ctrlKey && !e.metaKey && (e.key.length === 1 || e.key === 'Dead');
 
 /** Try the commands bound to a binding; true when one handled the key. */
 function fire(text: string, e: KeyboardEvent, at: { field: boolean; terminal: boolean; modal: boolean; bare: boolean }): boolean {
@@ -385,6 +393,8 @@ export function dispatchKey(e: KeyboardEvent): void {
     }
     return cancelLeader();
   }
+
+  if (focus.chat && typesWithOption(e)) return;
 
   if (keymap.leader && chords.includes(keymap.leader) && !modal && !focus.field) {
     stop(e);

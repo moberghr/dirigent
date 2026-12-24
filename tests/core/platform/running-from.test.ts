@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { spawn as spawnChild } from 'node:child_process';
-import { killTreeAsync } from '../../../src/core/platform/process.js';
+import { killTree, killTreeAsync } from '../../../src/core/platform/process.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -258,6 +258,8 @@ describe('killTreeAsync', () => {
     const child = spawnChild(process.execPath, ['-e', '0'], { stdio: 'ignore' });
     await new Promise((r) => child.once('exit', r));
     expect(await killTreeAsync(child.pid!)).toBe(true);
+    // The same of the one that waits: `pty-host --stop` said it could not stop a host it had stopped.
+    if (process.platform === 'win32') expect(killTree(child.pid!)).toBe(true);
   });
 });
 

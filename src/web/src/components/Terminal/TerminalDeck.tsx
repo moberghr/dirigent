@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { PtyView } from './LazyPtyView.js';
 import { showsFolderGone } from './FolderGone.js';
 import type { SessionSummary } from '../../api/client.js';
+import { formOf } from '../../hooks/use-runs-in.js';
 
 /** How many terminals stay connected in the background. Each holds a
  *  socket; its WebGL context goes after a while hidden (webgl-renderer.ts). */
@@ -56,7 +57,8 @@ export function TerminalDeck({ activeId, slot, sessions }: Props) {
 
   useEffect(() => {
     // One whose folder is gone has no terminal to keep: its tab says why (FolderGone.tsx), and nothing tries to start it.
-    const alive = new Set(sessions.filter((s) => !s.archivedAt && !showsFolderGone(s)).map((s) => s.id));
+    // Nor has one in Chat: its agent runs without a terminal, and a terminal that asks for it would only be refused.
+    const alive = new Set(sessions.filter((s) => !s.archivedAt && !showsFolderGone(s) && formOf(s) === 'terminal').map((s) => s.id));
     setIds((prev) => {
       const next = nextDeck(prev, activeId, alive);
       return next.length === prev.length && next.every((id, i) => id === prev[i]) ? prev : next;

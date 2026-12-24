@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { agentFor, sessionToolFor, trustAgentFolder } from '../core/agents/index.js';
+import { agentFor, resumeFor, sessionToolFor, trustAgentFolder } from '../core/agents/index.js';
 import chalk from 'chalk';
 import type { CommandModule } from 'yargs';
 import { ensureConfig, type WorkConfig } from '../core/platform/config.js';
@@ -16,6 +16,7 @@ import { SETUP_CREATED, SETUP_WARNINGS } from '../core/worktree/setup-child.js';
 import { runSetup, scriptsFor, setupFailureNote, stopSetup, type ScriptRun } from '../core/worktree/repo-scripts.js';
 import { leftoversOf, openInLeftovers } from '../core/archive/restore-leftovers.js';
 import { attachSession } from './shared/attach-session.js';
+import { inChat, sayInChat } from './shared/runs-in-chat.js';
 import { noClaudeBecause } from '../core/archive/archiving.js';
 import { openVSCode, launchAi } from '../core/platform/launch.js';
 import { applyEnvDelta, envArgs } from '../core/platform/env-delta.js';
@@ -140,6 +141,8 @@ export const treeCommand: CommandModule = {
         // ignore — fall through to --prompt or no prompt
       }
     }
+    // Yours, before a note of Dirigent's joins it (a setup script that failed).
+    const asked = initialPrompt;
 
     const config = ensureConfig();
     // Via the host unless told otherwise: one Claude that the terminal and
@@ -153,12 +156,23 @@ export const treeCommand: CommandModule = {
      * is gated on an existing transcript.
      */
     const launchTool = async (dir: string, port: number | undefined, sessionKey: { target: string; branch: string }): Promise<void> => {
+      // The session's agent: what to run, and whether it can resume here.
+      const own = findSession(loadHistory(), sessionKey.target, sessionKey.branch);
+      if (own && inChat(own)) {
+        sayInChat(own);
+        if (asked?.trim()) {
+          console.error(chalk.yellow('Your prompt was not sent: `dirigent send` does that.'));
+          // Its file is gone: without this the text would be too.
+          if (promptFile) console.error(asked);
+        }
+        process.exitCode = 1;
+        return;
+      }
       if (viaHost) {
-        const session = findSession(loadHistory(), sessionKey.target, sessionKey.branch);
-        if (session) {
+        if (own) {
           // The host decides --continue itself (the agent's own canResume
           // gate); `fresh` and the prompt ride along on the first spawn.
-          process.exitCode = await attachSession(session, {
+          process.exitCode = await attachSession(own, {
             fresh,
             initialPrompt,
             forwardEnv: true,
@@ -167,8 +181,6 @@ export const treeCommand: CommandModule = {
         }
         console.log(chalk.yellow('Session not found in history — launching directly instead of via the PTY host.'));
       }
-      // The session's agent: what to run, and whether it can resume here.
-      const own = findSession(loadHistory(), sessionKey.target, sessionKey.branch);
       // The same refusal as the host start (attach-session.ts): its setup script runs (dirigent web's, say), or it is archived.
       const refused = own ? noClaudeBecause(own, sessionIdFor(own)) : null;
       if (refused) {
@@ -179,8 +191,8 @@ export const treeCommand: CommandModule = {
       const agent = agentFor(config, own);
       const tool = agent.launch.tool(config);
       // The session's account: its conversations are in that account's folder, and the agent starts on it.
-      const resume = !fresh && agent.launch.canResume(dir, { session: own });
-      if (resume) {
+      const picked = fresh ? { resume: false } : resumeFor(agent, dir, { session: own });
+      if (picked.resume) {
         console.log(chalk.gray(`Continuing the previous ${tool.cmd} conversation (--fresh starts a new one).`));
       }
       // Started normally now: a launchedUnsafe from before the retirement no longer describes it — unless that agent
@@ -193,7 +205,7 @@ export const treeCommand: CommandModule = {
       launchAi(
         dir,
         sessionToolFor(tool, { env: applyEnvDelta(process.env, agentEnv) }),
-        { initialPrompt, resume },
+        { initialPrompt, ...picked },
         port,
         ...envArgs(agentEnv),
       );

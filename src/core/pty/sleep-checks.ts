@@ -1,4 +1,4 @@
-import { agentOf, liveAgents } from '../agents/index.js';
+import { agentOf, hostedAgent } from '../agents/index.js';
 import { ASSISTANT_ID, assistantDir } from '../agents/assistant.js';
 import type { WorktreeSession } from '../sessions/session-types.js';
 import { findSession } from '../sessions/web-state.js';
@@ -15,7 +15,6 @@ import type { SleepChecks } from './idle-sleep.js';
  */
 export function sleepChecks(): SleepChecks {
   let procs: Promise<RunningProcess[]> | null = null;
-  const live = liveAgents();
   const sessionOf = (id: string): WorktreeSession => {
     // The Ctrl+K assistant has no session: its folder stands in (its conversation, what runs from it).
     if (id === ASSISTANT_ID)
@@ -27,7 +26,7 @@ export function sleepChecks(): SleepChecks {
   return {
     // The assistant reports no hook status: Claude Code's own state (live) speaks for it.
     shown: (id) => (id === ASSISTANT_ID ? null : shownState(sessionOf(id))),
-    live: (_id, pid) => live.find((a) => a.pid === pid)?.state ?? null,
+    live: (_id, pid, sinceMs) => hostedAgent(pid, sinceMs)?.state ?? null,
     backgroundCommands: (id, sinceMs) => {
       const s = sessionOf(id);
       return agentOf(s).conversation?.backgroundCommands?.(s, sinceMs) ?? 0;

@@ -66,7 +66,7 @@ Where this page says Claude, it means the session's agent. Claude Code gets ever
 | **`dirigent attach`** | The same session in your own terminal (Windows Terminal, iTerm, …), at the same time as the app. `Ctrl+]` detaches. |
 | **Open in editor / terminal** | One key opens the session's folder in your editor or the session in your terminal app. |
 | **Idle sleep** | An agent nobody is using, with nothing running, is stopped after a while to free memory. Opening the session resumes it where it was. |
-| **Kept up to date** | Dirigent updates Claude Code for you, tells you which sessions still run the old version and restarts them in place, each when its turn ends. |
+| **Kept up to date** | Dirigent updates Claude Code for you, tells you which sessions still run the old version and restarts them in place, each once its turn and what it runs in the background are done. |
 | **Send a prompt** | Saved instructions ("Review your changes", "Add tests", "Open a pull request") sent to a session from its ⋯ menu, or to many at once. Your own prompts, per repo if you like. |
 | **Ask (`Ctrl+K`)** | An assistant that knows what's on your screen: "which of these is safe to archive?", "what's blocking this one?". It looks things up by itself; anything that changes something goes through a permission prompt. |
 | **Setup script** | Set a command per repo (Repos page, or `dirigent config repo`) and Dirigent runs it in each new worktree, after the copied files. The session shows it running, done or failed, with its log, **Run again** and **Stop**. The agent starts when it ends; if it failed, the agent is told what and where the log is. |

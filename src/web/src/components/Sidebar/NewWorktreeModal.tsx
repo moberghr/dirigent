@@ -567,8 +567,8 @@ export function NewWorktreeModal({
           {error && <p className="wd-modal-error">{error}</p>}
           {createdNoStart && (
             <p className="wd-modal-error" role="alert">
-              The worktree was created, but Claude didn&apos;t start: {createdNoStart.reason}. Open the session and start it from its
-              Terminal tab.
+              The worktree was created, but Claude didn&apos;t start: {createdNoStart.reason}. Open the session to start it there: its
+              terminal starts it, or in Chat your next message.
             </p>
           )}
         </div>

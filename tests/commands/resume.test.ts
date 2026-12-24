@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -17,6 +18,7 @@ import { resumeCommand } from '../../src/commands/resume.js';
 import { recentCommand } from '../../src/commands/recent.js';
 import { select } from '@inquirer/prompts';
 import { launchAi } from '../../src/core/platform/launch.js';
+import { buildAiLaunchArgs } from '../../src/core/platform/ai-launcher.js';
 import yargs, { type Argv } from 'yargs';
 import { treeCommand } from '../../src/commands/tree.js';
 import { UNSAFE_GONE, warnRetiredUnsafe } from '../../src/commands/shared/retired-unsafe.js';
@@ -96,6 +98,60 @@ describe('the session’s own agent', () => {
     await (recentCommand.handler as (argv: unknown) => unknown)({ count: 10, resume: true, _: [] });
     expect(launchAi).toHaveBeenCalledTimes(2);
     expect(launchAi).toHaveBeenLastCalledWith(worktreePath, expect.objectContaining({ cmd: 'opencode' }), { resume: false }, undefined);
+  });
+});
+
+describe('a session whose conversation was in Chat', () => {
+  const A = '0a1b2c3d-1111-4222-8333-444455556666';
+  const B = '0a1b2c3d-7777-4888-9999-aaaabbbbcccc';
+  const seed = (id: string) => {
+    seedTranscript(worktreePath);
+    const dir = path.join(tmpDir, '.claude', 'projects', path.resolve(worktreePath).replace(/[^A-Za-z0-9]/g, '-'));
+    fs.writeFileSync(path.join(dir, `${id}.jsonl`), '{}\n');
+  };
+  const lastOpts = () => vi.mocked(launchAi).mock.calls.at(-1)![2];
+  /** The agent's command line, as `launchAi` makes it. */
+  const lastArgs = () => {
+    const [, tool, opts] = vi.mocked(launchAi).mock.calls.at(-1)!;
+    return buildAiLaunchArgs(tool, opts).args;
+  };
+
+  it('dirigent resume / dirigent recent resume it by its id, the one it is in now though the picker showed an older row', async () => {
+    seedConfig();
+    seed(A);
+    seed(B);
+    const listed = makeSession({ conversation: { id: A, chat: true } });
+    seedHistory([listed]);
+    // Its hook records another while the picker waits on you.
+    vi.mocked(select).mockImplementationOnce((async () => {
+      seedHistory([{ ...listed, conversation: { id: B, chat: true } }]);
+      return listed;
+    }) as never);
+    await (resumeCommand.handler as (argv: unknown) => unknown)({ _: [] });
+    expect(lastOpts()).toEqual({ resume: true, resumeId: B });
+    expect(lastArgs().slice(-2)).toEqual(['--resume', B]);
+    vi.mocked(select).mockResolvedValueOnce(listed);
+    await (recentCommand.handler as (argv: unknown) => unknown)({ count: 10, resume: true, _: [] });
+    expect(lastOpts()).toEqual({ resume: true, resumeId: B });
+    expect(lastArgs().slice(-2)).toEqual(['--resume', B]);
+  });
+
+  it('dirigent tree started in this terminal (--no-host) resumes it by its id; --fresh starts a new one', async () => {
+    const repo = path.join(tmpDir, 'repos', 'api');
+    execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+    execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'first']);
+    saveConfig({ worktreesRoot: path.join(tmpDir, 'wt'), repos: { api: repo }, groups: {}, copyFiles: [] });
+    worktreePath = repo;
+    seed(A);
+    seedHistory([makeSession({ branch: 'main', paths: [repo], conversation: { id: A, chat: true } })]);
+    const tree = (extra: object) =>
+      (treeCommand.handler as (argv: unknown) => Promise<void>)({ target: 'api', host: false, ...extra, _: [] });
+    await tree({});
+    expect(lastOpts()).toEqual({ resume: true, resumeId: A });
+    expect(lastArgs().slice(-2)).toEqual(['--resume', A]);
+    await tree({ fresh: true });
+    expect(lastOpts()).toEqual({ resume: false });
+    expect(lastArgs()).not.toContain('--resume');
   });
 });
 

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { registerAgent, type AgentAdapter } from '../../../src/core/agents/index.js';
-import { runInternal, runInternalReadOnly } from '../../../src/core/diff/checkpoint-summary.js';
+import { internalRunPids, runInternal, runInternalReadOnly } from '../../../src/core/diff/checkpoint-summary.js';
 
 /**
  * Internal runs go one at a time per lane: the shared lane (checkpoint names,
@@ -18,9 +18,12 @@ import { runInternal, runInternalReadOnly } from '../../../src/core/diff/checkpo
 let dir: string;
 let log: string;
 let unregister: () => void;
+/** How the made-up agent is started. */
+let start: { cmd: string; args: string[] };
 
 const SCRIPT = `
 const fs = require('fs');
+fs.writeFileSync(process.env.LANE_LOG + '.pid', String(process.pid));
 let input = '';
 process.stdin.on('data', (d) => (input += d));
 process.stdin.on('end', () => {
@@ -36,7 +39,8 @@ process.stdin.on('end', () => {
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lanes-'));
   log = path.join(dir, 'log.txt');
-  const run = (cwd: string) => ({ cmd: process.execPath, args: ['-e', SCRIPT], cwd, env: { ...process.env, LANE_LOG: log } });
+  start = { cmd: process.execPath, args: ['-e', SCRIPT] };
+  const run = (cwd: string) => ({ ...start, cwd, env: { ...process.env, LANE_LOG: log } });
   const fake = {
     id: 'lane-agent',
     name: 'Lane agent',
@@ -117,4 +121,31 @@ describe('internal runs, one lane per kind', () => {
     expect(await slow).toBeNull();
     expect(await next).toBe('next');
   }, 60_000);
+});
+
+describe('internalRunPids: our own runs, one of which may be in a session’s folder', () => {
+  /** Starts a run, reads its agent's own pid while it goes, and says whether it was among ours then and once it ended. */
+  const oursDuringAndAfter = async () => {
+    const run = runInternalReadOnly('ro 1500', dir, 30_000, { lane: 'localReviews' });
+    for (let i = 0; i < 400 && !(fs.existsSync(log) && events().includes('start ro')); i++) await new Promise((r) => setTimeout(r, 25));
+    const pid = Number(fs.readFileSync(`${log}.pid`, 'utf8'));
+    const during = internalRunPids().has(pid);
+    expect(await run).toBe('ro');
+    return { during, after: internalRunPids().has(pid) };
+  };
+
+  it('has the pid of a run while it goes, and not after', async () => {
+    expect(await oursDuringAndAfter()).toEqual({ during: true, after: false });
+  }, 60_000);
+
+  it.runIf(process.platform === 'win32')(
+    'has the agent’s own, not its cmd.exe’s, where npm’s batch file starts it',
+    async () => {
+      fs.writeFileSync(path.join(dir, 'lane.cjs'), SCRIPT);
+      fs.writeFileSync(path.join(dir, 'lane-agent.cmd'), '@ECHO off\r\nnode "%~dp0lane.cjs" %*\r\n');
+      start = { cmd: path.join(dir, 'lane-agent.cmd'), args: [] };
+      expect(await oursDuringAndAfter()).toEqual({ during: true, after: false });
+    },
+    60_000,
+  );
 });

@@ -1,5 +1,5 @@
 import type { AgentState } from '../status/attention.js';
-import type { PermissionRequest, QuestionAnswer, SendHow, SessionQuestion } from '../api-types.js';
+import type { ChatQuestionAnswer, PermissionRequest, QuestionAnswer, SendHow, SessionQuestion } from '../api-types.js';
 import { stillUnsafeMessage, type LegacyUnsafe } from './legacy-unsafe.js';
 import type { NoteOutcome } from '../comments/note-delivery.js';
 import type { HeldWhy } from '../api-types.js';
@@ -13,7 +13,9 @@ import type { HeldWhy } from '../api-types.js';
  * A message goes the way every note to a session goes (§ saved prompts): a
  * published comment, which the dashboard types into a terminal it owns when
  * that Claude is idle, or which the prompt hook hands over on its next turn.
- * Never typed into a terminal directly.
+ * Never typed into a terminal directly. A session in Chat has no terminal:
+ * there it is a message to its process. (What you write in the Chat itself
+ * is no note: core/chat/chat-send.ts.)
  */
 
 export const MAX_SEND_CHARS = 20_000;
@@ -27,8 +29,9 @@ export interface SendDeps {
   hostRuns: (id: string) => boolean;
   /** Its Claude runs in a terminal outside work (seen in Claude Code's process files). */
   runningOutside: (id: string) => boolean;
-  /** Start its Claude in the host, resuming its conversation, its first message saying a note is attached (NOTE_NUDGE). */
-  start: (id: string) => Promise<boolean>;
+  /** Start its Claude in the host, resuming its conversation, its first message saying a note is attached (NOTE_NUDGE). Not
+   *  started: false, or why, in words. */
+  start: (id: string) => Promise<boolean | { error: string }>;
   state: (id: string) => AgentState | null;
   /** Archived: which session (to say how to restore it); null when it isn't. */
   archived: (id: string) => { target: string; branch: string } | null;
@@ -63,9 +66,15 @@ export async function sendToSession(id: string, text: string, deps: SendDeps, op
   if (delivered.delivery) return { ok: true, how: delivered.delivery, sentAt };
   if (deps.hostRuns(id)) return { ok: true, how: 'next-turn', sentAt };
   if (deps.runningOutside(id)) return { ok: true, how: 'outside', sentAt };
-  if (!(await deps.start(id)))
-    return { ok: false, status: 502, error: 'queued, but its Claude could not be started: it gets it when you open the session' };
-  return { ok: true, how: 'started', sentAt };
+  const started = await deps.start(id);
+  if (started === true) return { ok: true, how: 'started', sentAt };
+  return {
+    ok: false,
+    status: 502,
+    error: started
+      ? `queued for when it runs, but its Claude could not be started: ${started.error}`
+      : 'queued, but its Claude could not be started: it gets it when you open the session',
+  };
 }
 
 /** Why a message to an idle agent waits (`HeldWhy`), after "queued: ". */
@@ -77,11 +86,11 @@ export const HELD_TEXT: Record<HeldWhy, string> = {
     "its PTY host is older than this Dirigent and can't see typing; it goes in once no terminal has it open and its prompt is empty, or with the next message sent there (`dirigent pty-host --restart` fixes this)",
 };
 
-/** What `how` means, in a line. */
-export function sendHowText(how: SendHow, held?: HeldWhy): string {
+/** What `how` means, in a line. `inChat`: the session runs in Chat, where nothing is typed. */
+export function sendHowText(how: SendHow, held?: HeldWhy, opts: { inChat?: boolean } = {}): string {
   switch (how) {
     case 'typed':
-      return 'sent: typed into its terminal';
+      return opts.inChat ? 'sent: its agent has it now, in its Chat' : 'sent: typed into its terminal';
     case 'held':
       return `queued: ${HELD_TEXT[held ?? 'draft']}`;
     case 'next-turn':
@@ -151,7 +160,14 @@ export function pendingQuestions(status: { state: AgentState; questions?: Sessio
 
 export const MAX_ANSWER_CHARS = 2000;
 
-type Answers = { ok: true; answers: QuestionAnswer[] } | { ok: false; error: string };
+type Checked<A> = { ok: true; answers: A[] } | { ok: false; error: string };
+type Answers = Checked<QuestionAnswer>;
+
+/** Not one answer for each question. */
+const oneForEach = (questions: SessionQuestion[]): { ok: false; error: string } => ({
+  ok: false,
+  error: `it asks ${questions.length} question${questions.length === 1 ? '' : 's'}: give one answer for each, in order`,
+});
 
 /**
  * What `--choose` says, one per question in order: a number among its options picks that option; anything else is
@@ -172,11 +188,7 @@ export function answersFromChoices(questions: SessionQuestion[], choices: readon
 export function checkAnswers(questions: SessionQuestion[], answers: unknown): Answers {
   if (questions.some((q) => q.multiSelect))
     return { ok: false, error: 'a question there takes several options: answer it in its terminal' };
-  if (!Array.isArray(answers) || answers.length !== questions.length)
-    return {
-      ok: false,
-      error: `it asks ${questions.length} question${questions.length === 1 ? '' : 's'}: give one answer for each, in order`,
-    };
+  if (!Array.isArray(answers) || answers.length !== questions.length) return oneForEach(questions);
   const out: QuestionAnswer[] = [];
   for (const [i, a] of (answers as unknown[]).entries()) {
     const q = questions[i];
@@ -194,11 +206,49 @@ export function checkAnswers(questions: SessionQuestion[], answers: unknown): An
   return { ok: true, answers: out };
 }
 
-/** The questions as `dirigent answer` prints them: each with its numbered options. */
-export function questionsText(questions: SessionQuestion[]): string {
+/**
+ * What `--choose` says for a session in Chat, one per question in order: a number among its options, or several with
+ * commas (`1,3`), picks those; anything else is your own words. Pure.
+ */
+export function chatAnswersFromChoices(questions: SessionQuestion[], choices: readonly string[]): Checked<ChatQuestionAnswer> {
+  return checkChatAnswers(
+    questions,
+    choices.map((c, i) => {
+      const picks = /^\s*\d+(\s*,\s*\d+)*\s*$/.test(c) ? c.split(',').map(Number) : [];
+      // One that isn't an option makes it words, as with a single number ("10,000").
+      return picks.length && picks.every((n) => questions[i]?.options[n - 1]) ? { picks } : { text: c };
+    }),
+  );
+}
+
+/**
+ * `checkAnswers` for a session in Chat, which takes several options where the question does, and words beside them. Either
+ * shape: `QuestionAnswer`, `ChatQuestionAnswer`. Words stay as they were written: no prompt is typed into. Pure.
+ */
+export function checkChatAnswers(questions: SessionQuestion[], answers: unknown): Checked<ChatQuestionAnswer> {
+  if (!Array.isArray(answers) || answers.length !== questions.length) return oneForEach(questions);
+  const out: ChatQuestionAnswer[] = [];
+  for (const [i, q] of questions.entries()) {
+    const a = ((answers as unknown[])[i] ?? {}) as { option?: unknown; picks?: unknown; text?: unknown };
+    const given = a.option !== undefined ? [a.option] : (a.picks ?? []);
+    if (!Array.isArray(given) || !given.every((n) => Number.isInteger(n) && n >= 1 && n <= q.options.length))
+      return { ok: false, error: `"${q.question}" has options 1 to ${q.options.length}` };
+    const picks = [...new Set(given as number[])];
+    if (picks.length > 1 && !q.multiSelect) return { ok: false, error: `"${q.question}" takes one option` };
+    const text = typeof a.text === 'string' && a.text.trim() ? a.text : undefined;
+    if (text && text.length > MAX_ANSWER_CHARS) return { ok: false, error: `an answer is over ${MAX_ANSWER_CHARS} characters` };
+    if (!picks.length && !text) return { ok: false, error: `no answer for "${q.question}"` };
+    out.push({ ...(picks.length ? { picks } : {}), ...(text ? { text } : {}) });
+  }
+  return { ok: true, answers: out };
+}
+
+/** The questions as `dirigent answer` prints them: each with its numbered options. `inChat`: several options can be given there. */
+export function questionsText(questions: SessionQuestion[], opts: { inChat?: boolean } = {}): string {
+  const several = opts.inChat ? ' (several may be picked: `--choose 1,3`)' : ' (several may be picked: answer it in its terminal)';
   return questions
     .map((q, i) => {
-      const head = `${questions.length > 1 ? `${i + 1}. ` : ''}${q.question}${q.multiSelect ? ' (several may be picked: answer it in its terminal)' : ''}`;
+      const head = `${questions.length > 1 ? `${i + 1}. ` : ''}${q.question}${q.multiSelect ? several : ''}`;
       const opts = q.options.map((o, j) => `   ${j + 1}. ${o.label}${o.description ? ` — ${o.description}` : ''}`);
       return [head, ...opts, `   or your own words`].join('\n');
     })

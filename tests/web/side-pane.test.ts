@@ -129,4 +129,26 @@ describe('SidePane', () => {
     expect(tabs.map((t) => t.textContent)).toEqual(['Diff', 'Code', 'Review']);
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
   });
+
+  it('says what it is beside: the terminal, or the Chat of a session whose agent runs in one', () => {
+    const named = (runsIn?: 'chat') => {
+      act(() =>
+        root.render(
+          createElement(SidePane, {
+            session: { ...session, runsIn },
+            pane: { tab: 'diff', at: 't1' },
+            shown: null,
+            onWire: () => undefined,
+            onOpenCode: () => undefined,
+            api: { open: vi.fn(), close: vi.fn() },
+          }),
+        ),
+      );
+      const names = ['.wd-side-pane', '.wd-side-pane-tabs'].map((c) => container.querySelector(c)!.getAttribute('aria-label'));
+      expect(names[1]).toBe(names[0]);
+      return names[0];
+    };
+    expect(named()).toBe('Beside the terminal');
+    expect(named('chat')).toBe('Beside the Chat');
+  });
 });

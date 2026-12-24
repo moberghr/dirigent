@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   AUTO_RESTART_QUIET_MS,
   autoRestartIds,
+  backgroundForRestart,
   busyForRestart,
   createRestarter,
   installedAt,
@@ -138,7 +139,14 @@ describe('restarting', () => {
     expect(restartPlan(['a', 'b', 'a', 'c'], (id) => id === 'b')).toEqual({ now: ['a', 'c'], later: ['b'] });
   });
 
-  const setup = (busy: Set<string>, running = new Set(['a', 'b', 'c']), printing = new Set<string>()) => {
+  const setup = (
+    busy: Set<string>,
+    running = new Set(['a', 'b', 'c']),
+    printing = new Set<string>(),
+    background = new Map<string, string>(),
+    hostAnswers = () => true,
+    lastOutput = new Map<string, number>(),
+  ) => {
     const restarted: string[] = [];
     const notes: string[] = [];
     const reports: number[] = [];
@@ -156,7 +164,10 @@ describe('restarting', () => {
       },
       // Busy as dirigent web reads it: its status, or (not right after its turn) a terminal still printing.
       busy: (id, opts) => busy.has(id) || (!opts?.turnEnded && printing.has(id)),
+      background: (id) => background.get(id) ?? null,
+      lastOutputMs: (id) => lastOutput.get(id) ?? null,
       running: (id) => running.has(id),
+      hostAnswers,
       report: (batch) => {
         reports.push(batch.length);
         for (const n of batch) notes.push(`${n.level} ${n.id}: ${n.text}`);
@@ -199,6 +210,25 @@ describe('restarting', () => {
     expect(r.queued()).toEqual([]);
   });
 
+  it('a host that can’t be asked right now lists nobody: the waiting ones go on waiting, none is dropped or restarted', async () => {
+    const running = new Set(['b']);
+    const background = new Map([['b', 'a background command it started is still running']]);
+    let hostAnswers = true;
+    const { r, restarted, notes } = setup(new Set(), running, new Set(), background, () => hostAnswers);
+    await r.request(['b']);
+    hostAnswers = false;
+    running.clear();
+    background.clear();
+    await r.retry();
+    expect(r.queued()).toEqual(['b']);
+    expect(restarted).toEqual([]);
+    expect(notes).toHaveLength(1); // only that it waits
+    hostAnswers = true;
+    running.add('b');
+    await r.retry();
+    expect(restarted).toEqual(['b']);
+  });
+
   it('right after its turn, its last message (printed a moment ago) does not keep it queued', async () => {
     const busy = new Set(['b']);
     const printing = new Set(['b']);
@@ -226,12 +256,124 @@ describe('restarting', () => {
     expect(timers).toEqual([]); // nothing waits: no more rechecks
   });
 
+  it('reported: a test run and a workflow an agent had in the background were killed by the restart after its turn — it waits for them', async () => {
+    const busy = new Set(['b']);
+    const background = new Map([['b', 'a background command it started is still running']]);
+    const { r, restarted, notes, fire } = setup(busy, new Set(['b']), new Set(), background);
+    expect((await r.request(['b'])).later).toEqual(['b']);
+    busy.delete('b'); // its turn ends; what it started goes on
+    r.turnEnded('b');
+    await fire(TURN_END_GRACE_MS);
+    await r.retry();
+    expect(restarted).toEqual([]);
+    expect(r.queued()).toEqual(['b']);
+    background.delete('b');
+    await r.retry();
+    expect(restarted).toEqual(['b']);
+    expect(notes).toEqual([
+      'info b: restarts when it is done (it is working or waiting on you)',
+      'action b: restarted its agent (its conversation goes on)',
+    ]);
+  });
+
+  it('at its prompt with something running in the background: waits too, and says for what', async () => {
+    const background = new Map([['a', 'a background command it started is still running']]);
+    const { r, restarted, notes } = setup(new Set(), new Set(['a']), new Set(), background);
+    expect(await r.request(['a'])).toEqual({ now: [], later: ['a'], failed: [] });
+    expect(restarted).toEqual([]);
+    expect(notes).toEqual(['info a: restarts when that ends (a background command it started is still running)']);
+  });
+
+  describe('once its background work ends', () => {
+    /** Queued for its background work, which has ended; its terminal last printed (what you type is drawn too) that long ago. */
+    const ended = async (printedMsAgo: number, busy = new Set<string>()) => {
+      const background = new Map([['a', 'a background command it started is still running']]);
+      const lastOutput = new Map([['a', Date.now() - printedMsAgo]]);
+      const world = setup(busy, new Set(['a']), new Set(), background, () => true, lastOutput);
+      await world.r.request(['a']);
+      return { ...world, background, lastOutput, quiet: () => lastOutput.set('a', Date.now() - AUTO_RESTART_QUIET_MS) };
+    };
+
+    it('its prompt was free all that time, so you may be typing in it: it waits until its terminal was quiet as long as for an idle one', async () => {
+      const { r, restarted, background, quiet } = await ended(12_000);
+      background.clear();
+      await r.retry();
+      expect([restarted, r.queued()]).toEqual([[], ['a']]);
+      quiet();
+      await r.retry();
+      expect([restarted, r.queued()]).toEqual([['a'], []]);
+    });
+
+    it('also when that made it start a turn of its own, which ended just now', async () => {
+      const { r, restarted, background, quiet, fire } = await ended(1000);
+      background.clear();
+      r.turnEnded('a');
+      await fire(TURN_END_GRACE_MS);
+      expect([restarted, r.queued()]).toEqual([[], ['a']]);
+      quiet();
+      await r.retry();
+      expect(restarted).toEqual(['a']);
+    });
+
+    it('also when it was asked for in the turn that left it running', async () => {
+      const busy = new Set(['a']);
+      const { r, restarted, background, quiet } = await ended(12_000, busy);
+      busy.clear();
+      await r.retry(); // the turn is over, and what it started goes on
+      background.clear();
+      await r.retry();
+      expect(restarted).toEqual([]);
+      quiet();
+      await r.retry();
+      expect(restarted).toEqual(['a']);
+    });
+
+    it('asked for with the rest meanwhile changes nothing; named, it does not wait for that', async () => {
+      const busy = new Set<string>();
+      const { r, restarted, background } = await ended(12_000, busy);
+      await r.request(['a']);
+      background.clear();
+      await r.retry();
+      expect(restarted).toEqual([]);
+      busy.add('a'); // a turn of its own
+      await r.request(['a'], { named: true });
+      busy.clear();
+      await r.retry();
+      expect(restarted).toEqual(['a']);
+    });
+  });
+
+  it('a session you name restarts though something of it runs in the background (a dev server never ends) — but never mid-turn', async () => {
+    const busy = new Set(['b']);
+    const background = new Map([
+      ['a', 'a background command it started is still running'],
+      ['b', 'a background command it started is still running'],
+    ]);
+    const { r, restarted, fire } = setup(busy, new Set(['a', 'b']), new Set(), background);
+    expect(await r.request(['a', 'b'], { named: true })).toEqual({ now: ['a'], later: ['b'], failed: [] });
+    // Asked for with the rest meanwhile (Claude Code updated): still the one you named.
+    await r.request(['b']);
+    busy.delete('b');
+    r.turnEnded('b');
+    await fire(TURN_END_GRACE_MS);
+    expect(restarted).toEqual(['a', 'b']);
+  });
+
+  it('one waiting for its background work goes at once when you name it', async () => {
+    const background = new Map([['a', 'a background command it started is still running']]);
+    const { r, restarted } = setup(new Set(), new Set(['a']), new Set(), background);
+    await r.request(['a']);
+    expect((await r.request(['a'], { named: true })).now).toEqual(['a']);
+    expect(restarted).toEqual(['a']);
+    expect(r.queued()).toEqual([]);
+  });
+
   it('one request is one report (one Activity run), its decisions in a line', async () => {
     const { r, reports, notes } = setup(new Set(['b']));
     await r.request(['a', 'b', 'c']);
     expect(reports).toEqual([3]);
     expect(notes).toEqual([
-      'info b: restarts when its turn ends (it is working or waiting on you)',
+      'info b: restarts when it is done (it is working or waiting on you)',
       'action a: restarted its agent (its conversation goes on)',
       "warn c: couldn't restart its agent: host said no",
     ]);
@@ -241,7 +383,7 @@ describe('restarting', () => {
         { id: 'b', text: '', level: 'info' },
         { id: 'c', text: '', level: 'warn' },
       ]),
-    ).toBe("1 session restarted · 1 restarts when its turn ends · 1 couldn't.");
+    ).toBe("1 session restarted · 1 restarts when it is done · 1 couldn't.");
     expect(restartNotesSummary([])).toBe('Nothing to restart.');
   });
 
@@ -316,6 +458,26 @@ describe('busy, for a restart', () => {
     const out = await r.request(['a', 'b', 'c', 'd', 'e']);
     expect(out.now).toEqual(['a', 'b', 'c', 'd', 'e']);
     expect(most).toBe(RESTART_AT_ONCE);
+  });
+});
+
+describe('what an agent still runs in the background, for a restart', () => {
+  it('Claude Code says so itself, or its conversation started a command that has not ended; else nothing', () => {
+    const never = () => {
+      throw new Error('not asked');
+    };
+    expect(backgroundForRestart('shell', never)).toBe('a background command it started is still running');
+    expect(backgroundForRestart('idle', () => 1)).toBe('1 background command it started is still running');
+    expect(backgroundForRestart(null, () => 2)).toBe('2 background commands it started are still running');
+    expect(backgroundForRestart('idle', () => 0)).toBeNull();
+  });
+
+  it('a conversation that cannot be read keeps no agent from its update for ever', () => {
+    expect(
+      backgroundForRestart('idle', () => {
+        throw new Error('gone');
+      }),
+    ).toBeNull();
   });
 });
 

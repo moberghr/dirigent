@@ -6,10 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../../src/core/platform/process.js', async (orig) => ({
   ...(await orig<typeof import('../../../../src/core/platform/process.js')>()),
-  processTable: vi.fn(() => new Map<number, string>()),
   bootTime: vi.fn(() => 1_000_000),
 }));
-import { processTable } from '../../../../src/core/platform/process.js';
+vi.mock('../../../../src/core/platform/pid-names.js', async (orig) => ({
+  ...(await orig<typeof import('../../../../src/core/platform/pid-names.js')>()),
+  pidNames: { now: vi.fn(() => new Map<number, string>()) },
+}));
+import { pidNames } from '../../../../src/core/platform/pid-names.js';
 import { claudeAccounts } from '../../../../src/core/agents/claude/accounts.js';
 import { claudeAgent } from '../../../../src/core/agents/claude/adapter.js';
 import {
@@ -42,7 +45,7 @@ beforeEach(() => {
   work = path.join(home, '.claude-work');
   alt = path.join(home, '.claude-alt');
   vi.spyOn(os, 'homedir').mockReturnValue(home);
-  vi.mocked(processTable).mockReturnValue(new Map());
+  vi.mocked(pidNames.now).mockReturnValue(new Map());
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -185,7 +188,7 @@ describe('running Claudes of every account', () => {
     processFile(path.join(home, '.claude'), 11, 's11');
     processFile(work, 12, 's12');
     processFile(alt, 13, 's13');
-    vi.mocked(processTable).mockReturnValue(
+    vi.mocked(pidNames.now).mockReturnValue(
       new Map([
         [11, 'claude.exe'],
         [12, 'claude.exe'],

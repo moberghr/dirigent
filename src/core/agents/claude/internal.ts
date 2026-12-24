@@ -64,6 +64,8 @@ export const READ_ONLY_TOOLS = 'Read,Grep,Glob';
  *   mode (measured on 2.1.317, 2026-11: a file beside the checkout and one elsewhere on disk, each with a word to
  *   repeat, neither seen; an import inside the folder was). Claude Code loads an import from outside the project only
  *   once someone approved it in a dialog, which a `-p` run never shows.
+ * It leaves no conversation behind (`--no-session-persistence`, as the usage question's run, usage-ask.ts): a session's
+ * own review and the plan's critic run in the session's folder, where theirs would be among the session's (conversation.ts).
  */
 export function internalClaudeReadOnlySpawn(opts: { cwd: string; model?: string; deny?: string[] }): {
   args: string[];
@@ -84,6 +86,7 @@ export function internalClaudeReadOnlySpawn(opts: { cwd: string; model?: string;
       '--strict-mcp-config',
       '--permission-mode',
       'dontAsk',
+      '--no-session-persistence',
       ...(opts.model ? ['--model', opts.model] : []),
       // Files this run may not read (a session's own folder: its repos' deny rules, which this run doesn't load itself).
       // Measured on 2.1.317 (2026-11): a denied file's Read is refused, Grep prints nothing from it and Glob doesn't list it.

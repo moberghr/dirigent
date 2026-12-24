@@ -154,6 +154,8 @@ export interface SessionSummary {
   claudes?: SessionClaudes;
   /** The agent it runs, and what work can do with it. */
   agent?: import('../../../core/api-types.js').SessionAgentWire;
+  /** Its agent runs in Chat, without a terminal; absent: in a terminal (SessionWire.runsIn; read with `formOf`, hooks/use-runs-in.ts). */
+  runsIn?: 'chat';
   /** The account (login) its agent runs on; absent = the default account. */
   account?: string;
   /** What its archive kept (archived sessions). */

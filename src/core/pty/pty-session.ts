@@ -74,6 +74,8 @@ export interface PtyAiOptions {
   /** Resolved AI tool spec (from `getAiTool(config)`). */
   tool: AiToolSpec;
   resume?: boolean;
+  /** With `resume`: the conversation to resume, by its id (AiLaunchOpts). */
+  resumeId?: string;
   promptFile?: string;
   /** Initial prompt: on the command line as an argument of its own; for a batch-file agent on Windows that cmd.exe
    *  would parse (its `&`, `%`, quotes, line breaks), typed in once the agent is up instead (resolvePtyCommand). */
@@ -95,7 +97,7 @@ type CrossSpawnParse = (
   options: { env?: NodeJS.ProcessEnv; cwd?: string },
 ) => { command: string; args: string[]; file?: string; options: { windowsVerbatimArguments?: boolean } };
 
-/** Whether `cmd` starts as a batch file on Windows — cmd.exe would parse its arguments (a Node or Python shim doesn't: it's skipped). */
+/** Whether `cmd` starts as a batch file on Windows — cmd.exe would parse its arguments (npm's or a Python shim doesn't: it's skipped). */
 export function startsAsBatch(
   cmd: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -111,8 +113,8 @@ export function startsAsBatch(
  * Windows: the program is the absolute file PATH gives it, never one in the working folder (`programFor`,
  * batch-launch.ts: a worktree's own `claude.cmd` doesn't run); a missing one throws. A path is the file Windows
  * would start for it (`C:\npm\claude` is `claude.cmd` beside it: that is what's started, and judged). A real .exe is spawned
- * directly with normal argv quoting. A batch file that starts a Node script — npm's `claude.cmd` — or a Python
- * module is skipped: its interpreter is spawned on the script, the arguments as argv, no cmd.exe. Any other batch
+ * directly with normal argv quoting. npm's shim of an .exe — `claude.cmd` — is skipped for it, and a batch file that
+ * starts a Node script or a Python module for its interpreter on that: the arguments as argv, no cmd.exe. Any other batch
  * file goes through `cmd.exe /d /e:on /v:off /s /c "…"` (cross-spawn's escaping: each argument quoted, a verbatim command line), and only with
  * arguments free of cmd's special characters: cmd.exe parses them twice, so `"&echo X&"` would run and a line break
  * cut the rest; such arguments throw (the caller types a prompt in after the start instead). Never a bare
@@ -399,7 +401,7 @@ export class PtySession {
       rawArgs = command.args;
     } else if (aiOptions) {
       // Launch configured AI tool (default: claude)
-      const launchOpts = { resume: aiOptions.resume, promptFile: aiOptions.promptFile };
+      const launchOpts = { resume: aiOptions.resume, resumeId: aiOptions.resumeId, promptFile: aiOptions.promptFile };
       ({ cmd: rawCmd, args: rawArgs } = buildAiLaunchArgs(aiOptions.tool, { ...launchOpts, initialPrompt: aiOptions.initialPrompt }));
       // A batch-file agent (not a Node or Python shim) on Windows: cmd.exe would parse the prompt — its `&` runs,
       // a line break cuts it. Never on its command line: typed in once it's up, as any note to a session is.

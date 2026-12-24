@@ -76,6 +76,24 @@ describe('the Code tab', () => {
     expect(onShowDiff).toHaveBeenCalled();
   });
 
+  it('a file is shown beside the terminal, or beside the Chat of a session whose agent runs in one', async () => {
+    const onShowBeside = vi.fn(async () => undefined);
+    const beside = () => [...container.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Beside'));
+    const show = async (runsIn?: 'chat') => {
+      const of = { ...session, id: 'code-beside', runsIn };
+      act(() => root.render(createElement(CodeView, { session: of, onShowDiff: vi.fn(), onShowBeside })));
+      await flush();
+    };
+    await show();
+    act(() => row('README.md').click());
+    await flush();
+    expect(beside()!.textContent).toBe('Beside the terminal');
+    await show('chat');
+    expect(beside()!.textContent).toBe('Beside the Chat');
+    act(() => beside()!.click());
+    expect(onShowBeside).toHaveBeenCalledExactlyOnceWith('api', 'README.md');
+  });
+
   it('the filter finds a file anywhere; Enter opens the first', async () => {
     await mount('code-s2');
     const input = container.querySelector<HTMLInputElement>('.wd-code-filter')!;

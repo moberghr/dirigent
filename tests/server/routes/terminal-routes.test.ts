@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { mountTerminalRoutes, type TerminalRoutesOptions } from '../../../src/server/routes/terminal-routes.js';
 import type { TerminalElsewhere } from '../../../src/core/api-types.js';
+import { IN_CHAT } from '../../../src/core/pty/pty-pool.js';
 import { StartRefusedError } from '../../../src/core/pty/start-refused.js';
 
 /** `POST /api/terminals/:id/ticket`: where the Terminal tab connects — straight to the PTY host, or the relay. */
@@ -91,6 +92,16 @@ describe('the terminal ticket route', () => {
       error: 'its folder is gone (/wt/x)',
       final: true,
     });
+  });
+
+  it('a session in Chat has no terminal: refused as final, forced or reconnecting too, and no ticket is made', async () => {
+    const { opts, ask } = setup({ ensure: vi.fn(async () => Promise.reject(new StartRefusedError(IN_CHAT))) });
+    for (const body of [{}, { force: true }, { attachOnly: true, cols: 80, rows: 24 }]) {
+      const res = await ask(body);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: IN_CHAT, final: true });
+    }
+    expect(opts.ticket).not.toHaveBeenCalled();
   });
 
   it('the relay when the host gives no ticket (from before tickets), or the request comes from no page', async () => {

@@ -34,6 +34,7 @@ import { keyLabel, useKeyCommand, useKeyCommands } from '../../state/keyboard.js
 import { accountLabel, DEFAULT_ACCOUNT, hasAccounts, hasMultipleAccounts, identityOf, type KnownAccounts } from '../../state/accounts.js';
 import { snoozeLabel } from '../../../../core/rail/snooze.js';
 import { Badge, Button, Input, Menu, Segmented, type MenuItem } from '../../ui/index.js';
+import { asWritten } from '../../state/chat.js';
 import { modalOpen } from '../../state/modal-open.js';
 import { CARD_DESCRIBED_BY, RailHoverCard, useRailCard } from './RailHoverCard.js';
 import { usePermissionAnswer, type AnswerPrompt } from './PermissionAnswer.js';
@@ -525,7 +526,7 @@ export function SessionRail({
         <span id={descId} hidden>
           {DISPLAY_LABEL[kind]}
           {summary ? ` — ${summary}` : ''}
-          {request ? `: ${request.tool} ${request.detail}` : ''}
+          {request ? `: ${request.tool} ${asWritten(request.detail)}` : ''}
         </span>
         {/* The guide line down its left folds the sessions its coordinator started (asked for: the line that said
             "N started by it" took a row of its own; folded, one slim line says how many and who needs you). */}

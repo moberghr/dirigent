@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getConfigDir } from '../platform/config-dir.js';
+import { imageExtension, MAX_PASTED_IMAGE_BYTES } from './image-kind.js';
 
 /**
  * Images pasted into the New worktree dialog's prompt (asked for: paste several, as in Claude Code, and the clipboard
@@ -14,8 +15,7 @@ import { getConfigDir } from '../platform/config-dir.js';
  * a file is only ever named by one, so a path from outside never reaches `fs`.
  */
 
-/** The most one image may be: a large screenshot is a few MB. */
-export const MAX_PASTED_IMAGE_BYTES = 10 * 1024 * 1024;
+export { imageExtension, MAX_PASTED_IMAGE_BYTES };
 /** The most images one prompt takes. */
 export const MAX_PASTED_IMAGES = 10;
 /** Older than this, a pasted image no session took is swept. */
@@ -23,16 +23,6 @@ export const PASTED_IMAGE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(png|jpg|gif|webp)$/;
-
-/** The kinds Claude Code reads as an image, by their first bytes (never the browser's say-so). Pure. */
-export function imageExtension(bytes: Uint8Array): 'png' | 'jpg' | 'gif' | 'webp' | null {
-  const at = (i: number, ...b: number[]) => b.every((v, k) => bytes[i + k] === v);
-  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'png';
-  if (at(0, 0xff, 0xd8, 0xff)) return 'jpg';
-  if (at(0, 0x47, 0x49, 0x46, 0x38)) return 'gif';
-  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return 'webp';
-  return null;
-}
 
 export function pastedImagesDir(): string {
   return path.join(getConfigDir(), 'pasted-images');

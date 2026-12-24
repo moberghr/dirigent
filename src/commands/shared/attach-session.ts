@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import { WebSocket } from 'ws';
 import type { WorktreeSession } from '../../core/sessions/history.js';
 import { sessionIdFor } from '../../core/sessions/web-state.js';
-import { spawnSpecFor } from '../../core/pty/pty-pool.js';
+import { OTHER_FORM, spawnSpecFor } from '../../core/pty/pty-pool.js';
 import { ensureHost, PtyHostClient } from '../../core/pty/pty-host-client.js';
 import { resolveWorkBinPath } from '../../core/platform/work-bin.js';
 import { TERMINAL_RESET } from '../../core/pty/terminal-reset.js';
@@ -10,6 +10,7 @@ import { ackFrame, withFlow } from '../../core/pty/flow-control.js';
 import { sameGrid, validGrid, withGrid } from '../../core/pty/terminal-size.js';
 import { noClaudeBecause } from '../../core/archive/archiving.js';
 import { attachOutput } from './attach-output.js';
+import { inChat, sayInChat } from './runs-in-chat.js';
 
 // Bridges this terminal to a session in the PTY host. Shared by
 // `dirigent attach` and `dirigent tree --host`; it lives here rather than in either
@@ -35,6 +36,11 @@ export interface AttachSpawnOptions {
  * the caller should report; never calls process.exit (see the end).
  */
 export async function attachSession(session: WorktreeSession, launch: AttachSpawnOptions = {}): Promise<number> {
+  // Before anything is prepared for it, the host included: it has no terminal to attach to.
+  if (inChat(session)) {
+    sayInChat(session);
+    return 1;
+  }
   const spec = spawnSpecFor(session);
   if (!spec) {
     console.error(chalk.red('Session has no worktree path.'));
@@ -47,6 +53,11 @@ export async function attachSession(session: WorktreeSession, launch: AttachSpaw
   const rows = process.stdout.rows || 32;
   const existing = await host.get(id);
   const running = !!existing && !existing.exited;
+  // Set to the terminal, but the agent it had in Chat still runs (a switch cut short): that one has no screen.
+  if (running && existing.form === 'chat') {
+    console.error(chalk.red(`${session.target} · ${session.branch || '(base)'}: ${OTHER_FORM.chat}`));
+    return 1;
+  }
   // What refuses a start anywhere else (its setup script runs, it is archived or being archived: noClaudeBecause)
   // refuses this one too. An agent that already runs is still attached to; nothing is spawned for it then.
   const refused = noClaudeBecause(session, id);

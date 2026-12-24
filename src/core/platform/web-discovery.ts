@@ -236,8 +236,8 @@ export async function askWorkWeb<T>(route: string, timeoutMs = 3000): Promise<T 
   }
 }
 
-export type WorkWebAnswer<T> =
-  { ok: true; body: T } | { ok: false; status: number; error: string } | { ok: false; status: 0; error: string };
+/** `working`: refused because the session's agent works or waits on you, so the same call with `force` does it (the wires that say so). */
+export type WorkWebAnswer<T> = { ok: true; body: T } | { ok: false; status: number; error: string; working?: true };
 
 /**
  * Call a route of the running dirigent web (what only it can do: type into a
@@ -262,9 +262,14 @@ export async function callWorkWeb<T>(
       signal: AbortSignal.timeout(timeoutMs),
       ...(body !== undefined ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
     });
-    const json = (await res.json().catch(() => null)) as (T & { error?: unknown }) | null;
+    const json = (await res.json().catch(() => null)) as (T & { error?: unknown; working?: unknown }) | null;
     if (res.ok && json) return { ok: true, body: json };
-    return { ok: false, status: res.status, error: typeof json?.error === 'string' ? json.error : `dirigent web answered ${res.status}` };
+    return {
+      ok: false,
+      status: res.status,
+      error: typeof json?.error === 'string' ? json.error : `dirigent web answered ${res.status}`,
+      ...(json?.working === true ? { working: true } : {}),
+    };
   } catch (err) {
     const code = (err as { cause?: { code?: string } }).cause?.code;
     if (code === 'ECONNREFUSED') return { ok: false, status: 0, error: 'dirigent web is not running (its address answers nothing)' };

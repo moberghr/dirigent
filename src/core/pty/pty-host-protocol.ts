@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getConfigDir } from '../platform/config.js';
-import type { AiToolSpec } from '../platform/ai-launcher.js';
+import { storedConversation, type AiToolSpec } from '../platform/ai-launcher.js';
+import type { SessionConversation } from '../sessions/session-types.js';
 import { isEnvDelta, type EnvDelta } from '../platform/env-delta.js';
 import type { WindowsPty } from './terminal-size.js';
 import type { StreamSignal } from './stream-status.js';
@@ -28,10 +29,15 @@ export const PROTOCOL_VERSION = 2;
  * `loginIds`: a login terminal (account-login-id.ts `isLoginId`) is never written to the restore list nor restored, and
  * a `plain` spawn is started as the command it is, not as an agent — a host without it would start a connection's
  * sign-in again at its next start, so none is started in one (pty-pool.ts `startConnectionLogin`).
+ * `chat`: a spawn's `form: 'chat'` runs its agent without a terminal, with the calls and the WebSocket that go with it — a
+ * host without it would start a terminal instead, so a session in Chat isn't started in one.
  * A client asks before sending something an older host would silently drop (pty-pool.ts).
  */
-export const HOST_FEATURES = ['agentEnv', 'halt', 'tickets', 'type', 'answer', 'loginIds'] as const;
+export const HOST_FEATURES = ['agentEnv', 'halt', 'tickets', 'type', 'answer', 'loginIds', 'chat'] as const;
 export type HostFeature = (typeof HOST_FEATURES)[number];
+
+/** What a spawn is answered that was stopped while it waited for the agent before it to be gone (`PtyRegistry.start`): nothing was started. */
+export const STOPPED_FIRST = 'it was stopped before its agent was started';
 
 /** Discovery file: where the running host listens and its auth token. */
 export interface HostInfo {
@@ -86,6 +92,18 @@ export interface SpawnSpec {
    * sent only to a host with the `loginIds` feature: one from before would start it as an agent.
    */
   plain?: true;
+  /**
+   * The conversation the session is in (`WorktreeSession.conversation`): one that was in Chat is resumed by its id. The host
+   * reads the session's own record at every start, since it changes while the agent runs (a `/clear`); this one is for
+   * when it can't. Persisted. Additive: a host from before ignores it and resumes with the tool's flag.
+   */
+  conversation?: SessionConversation;
+  /**
+   * How its agent runs: `chat`, without a terminal (a session in Chat, chat-process.ts); absent, in one. Persisted, so a
+   * restart and a restore start it as it was. Additive, but sent only to a host with the `chat` feature: one from before
+   * would start a terminal.
+   */
+  form?: 'chat';
 }
 
 /** One entry of the host's restore list: how to respawn a session. The
@@ -128,6 +146,8 @@ export function isPersistedPty(x: unknown): x is PersistedPty {
     !!e.tool &&
     typeof e.tool === 'object' &&
     (e.agentEnv === undefined || isEnvDelta(e.agentEnv)) &&
+    (e.conversation === undefined || storedConversation(e.conversation) !== undefined) &&
+    (e.form === undefined || e.form === 'chat') &&
     (e.keptEnv === undefined ||
       (!!e.keptEnv && typeof e.keptEnv === 'object' && Object.values(e.keptEnv).every((v) => typeof v === 'string')))
   );
@@ -154,6 +174,8 @@ export interface PtyInfo {
   /** What its agent says about itself in its output: OSC 7501 program status, else OSC 9;4 progress (stream-status.ts).
    *  Absent when it says nothing, and from a host from before. Additive, like clients. */
   signal?: StreamSignal;
+  /** Its agent runs without a terminal (`SpawnSpec.form`): there is none to attach to. Absent: a terminal. Additive, like clients. */
+  form?: 'chat';
 }
 
 /** Client → host frames on the attach WebSocket (text, JSON). Host →

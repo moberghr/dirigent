@@ -46,3 +46,13 @@ describe('internalClaudeSpawn', () => {
     expect(internalClaudeSpawn({ model: 'haiku' }).args).toEqual(['-p', '--tools', '', '--strict-mcp-config', '--model', 'haiku']);
   });
 });
+
+describe('internalClaudeReadOnlySpawn', () => {
+  it("leaves no conversation in the session's folder it reads; the flag is never taken for one of the denied tools", async () => {
+    const { internalClaudeReadOnlySpawn } = await import('../../../../src/core/agents/claude/internal.js');
+    const { args } = internalClaudeReadOnlySpawn({ cwd: '/wt/x', model: 'haiku', deny: ['Read(.env)', 'Read(secrets/**)'] });
+    expect(args.filter((a) => a === '--no-session-persistence')).toHaveLength(1);
+    // `--disallowedTools` takes everything after it.
+    expect(args.slice(-3)).toEqual(['--disallowedTools', 'Read(.env)', 'Read(secrets/**)']);
+  });
+});

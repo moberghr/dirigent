@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   answersFromChoices,
+  chatAnswersFromChoices,
   checkAnswers,
+  checkChatAnswers,
   parseDuration,
   pendingQuestions,
   questionsText,
@@ -9,6 +11,7 @@ import {
   sendHowText,
   sendToSession,
   waitForTurn,
+  MAX_ANSWER_CHARS,
   MAX_SEND_CHARS,
   type SendDeps,
   type TurnStatus,
@@ -72,6 +75,18 @@ describe('sendToSession', () => {
     });
   });
 
+  it('a start that says why it can’t (for a session in Chat: what to do about it) is said', async () => {
+    const start = async () => ({ error: 'restart the PTY host' });
+    const d = deps({ start });
+    const r = await sendToSession('s', 'x', d);
+    expect(r).toEqual({
+      ok: false,
+      status: 502,
+      error: 'queued for when it runs, but its Claude could not be started: restart the PTY host',
+    });
+    expect(d.posted).toEqual(['x']);
+  });
+
   it('refused: empty, too long, archived', async () => {
     expect(await sendToSession('s', '   ', deps())).toMatchObject({ ok: false, status: 400 });
     expect(await sendToSession('s', 'x'.repeat(MAX_SEND_CHARS + 1), deps())).toMatchObject({ ok: false, status: 400 });
@@ -87,6 +102,7 @@ describe('sendToSession', () => {
 
   it('says how in a line', () => {
     expect(sendHowText('typed')).toContain('typed into its terminal');
+    expect(sendHowText('typed', undefined, { inChat: true })).toBe('sent: its agent has it now, in its Chat');
     expect(sendHowText('started')).toContain('started');
     expect(sendHowText('outside')).toContain('outside Dirigent');
     expect(sendHowText('next-turn')).toContain('when the turn ends');
@@ -181,5 +197,59 @@ describe('answering a question menu', () => {
     expect(pendingQuestions({ state: 'needs_input', questions: [colour] })).toEqual([colour]);
     expect(pendingQuestions({ state: 'working', questions: [colour] })).toBeNull();
     expect(questionsText([colour])).toBe('Pick a colour\n   1. Red\n   2. Green — the calm one\n   or your own words');
+  });
+});
+
+describe('answering a question of a session in Chat', () => {
+  const colour = { question: 'Pick a colour', multiSelect: false, options: [{ label: 'Red' }, { label: 'Green' }] };
+  const sizes = { question: 'Which sizes', multiSelect: true, options: [{ label: 'S' }, { label: 'M' }, { label: 'L' }] };
+
+  it('as sent: several options where the question takes them, your own words beside them, in either shape', () => {
+    expect(checkChatAnswers([colour, sizes], [{ picks: [2] }, { picks: [3, 1], text: 'and XL' }])).toEqual({
+      ok: true,
+      answers: [{ picks: [2] }, { picks: [3, 1], text: 'and XL' }],
+    });
+    // The Inbox's and `dirigent answer`'s shape.
+    expect(checkChatAnswers([colour, sizes], [{ option: 1 }, { text: 'none' }])).toEqual({
+      ok: true,
+      answers: [{ picks: [1] }, { text: 'none' }],
+    });
+    // Words as they were written: no prompt is typed into. One picked twice is picked.
+    expect(checkChatAnswers([colour], [{ text: ' a\nb ' }])).toEqual({ ok: true, answers: [{ text: ' a\nb ' }] });
+    expect(checkChatAnswers([colour], [{ picks: [1, 1], text: ' ' }])).toEqual({ ok: true, answers: [{ picks: [1] }] });
+  });
+
+  it('refused: two options for a question that takes one, an option it hasn’t, no answer, too long, not one each', () => {
+    const error = (answers: unknown, questions = [colour]) => {
+      const r = checkChatAnswers(questions, answers);
+      return r.ok ? null : r.error;
+    };
+    expect(error([{ picks: [1, 2] }])).toBe('"Pick a colour" takes one option');
+    for (const bad of [{ picks: [3] }, { picks: [0] }, { picks: [1.5] }, { picks: ['1'] }, { picks: 1 }, { option: 3 }, { option: 'x' }])
+      expect(error([bad])).toBe('"Pick a colour" has options 1 to 2');
+    for (const none of [{}, null, 'Red', { text: ' \n' }, { picks: [] }, { text: 5 }])
+      expect(error([none])).toBe('no answer for "Pick a colour"');
+    expect(error([{ text: 'x'.repeat(MAX_ANSWER_CHARS + 1) }])).toContain(`over ${MAX_ANSWER_CHARS} characters`);
+    expect(error('nope')).toBe('it asks 1 question: give one answer for each, in order');
+    expect(error([{ picks: [1] }], [colour, sizes])).toBe('it asks 2 questions: give one answer for each, in order');
+  });
+
+  it('--choose: a number or several pick options, anything else is your words', () => {
+    expect(chatAnswersFromChoices([colour, sizes], ['2', '1, 3'])).toEqual({ ok: true, answers: [{ picks: [2] }, { picks: [1, 3] }] });
+    expect(chatAnswersFromChoices([colour, sizes], ['Purple', '2'])).toEqual({ ok: true, answers: [{ text: 'Purple' }, { picks: [2] }] });
+    // Not all options of it: your words.
+    expect(chatAnswersFromChoices([colour], ['7'])).toEqual({ ok: true, answers: [{ text: '7' }] });
+    expect(chatAnswersFromChoices([sizes], ['10,000'])).toEqual({ ok: true, answers: [{ text: '10,000' }] });
+    expect(chatAnswersFromChoices([colour], ['1,2'])).toEqual({ ok: false, error: '"Pick a colour" takes one option' });
+    expect(chatAnswersFromChoices([colour, sizes], ['1'])).toMatchObject({ ok: false });
+    expect(chatAnswersFromChoices([colour], ['1', '2'])).toMatchObject({ ok: false });
+  });
+
+  it('printed: how to give several, where a terminal is needed otherwise', () => {
+    expect(questionsText([sizes])).toContain('Which sizes (several may be picked: answer it in its terminal)');
+    const inChat = questionsText([colour, sizes], { inChat: true });
+    expect(inChat).toContain('2. Which sizes (several may be picked: `--choose 1,3`)');
+    expect(inChat).not.toContain('terminal');
+    expect(inChat).toContain('1. Pick a colour\n'); // one option: nothing to add
   });
 });

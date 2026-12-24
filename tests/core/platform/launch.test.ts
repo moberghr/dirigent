@@ -46,7 +46,7 @@ import {
   startEditor,
 } from '../../../src/core/platform/launch.js';
 import { saveConfig, type WorkConfig } from '../../../src/core/platform/config.js';
-import { getAiTool } from '../../../src/core/platform/ai-launcher.js';
+import { getAiTool, type AiLaunchOpts, type AiToolSpec } from '../../../src/core/platform/ai-launcher.js';
 
 describe('openUrl', () => {
   it('starts the browser hidden: no console window flashes up first (cmd /c start on Windows)', () => {
@@ -187,6 +187,34 @@ describe('launchAi: the environment it starts the agent with (T1)', () => {
     } finally {
       ownDir.dir = null;
     }
+  });
+});
+
+describe('launchAi: which conversation it resumes', () => {
+  const id = '0a1b2c3d-1111-4222-8333-444455556666';
+  const started = (tool: AiToolSpec, opts: AiLaunchOpts) => {
+    launchAi('/wt/api', tool, opts);
+    return spawned.at(-1)!.args;
+  };
+
+  it('Claude by its id: `--resume <id>` in place of `--continue`; without one, `--continue` as before', () => {
+    expect(started(getAiTool({}), { resume: true, resumeId: id }).slice(-2)).toEqual(['--resume', id]);
+    expect(started(getAiTool({}), { resume: true, resumeId: id })).not.toContain('--continue');
+    expect(started(getAiTool({}), { resume: true }).at(-1)).toBe('--continue');
+    expect(started(getAiTool({}), { resume: true })).not.toContain('--resume');
+    expect(started(getAiTool({}), { resume: false, resumeId: id })).not.toContain(id); // a new conversation was asked for
+  });
+
+  it('an id that is not a UUID never reaches the command line', () => {
+    for (const bad of ['--dangerous', '../x', `${id} x`, `${id}\n`, ''])
+      expect(started(getAiTool({}), { resume: true, resumeId: bad }).at(-1)).toBe('--continue');
+  });
+
+  it('another tool resumes with its own flag; a resume flag set to nothing (aiCommandFlags) still resumes nothing', () => {
+    const opencode = started(getAiTool({ aiCommand: 'opencode' }), { resume: true, resumeId: id });
+    expect(opencode.at(-1)).toBe('--continue');
+    expect(opencode).not.toContain(id);
+    expect(started(getAiTool({ aiCommandFlags: { resume: '' } }), { resume: true, resumeId: id })).not.toContain(id);
   });
 });
 

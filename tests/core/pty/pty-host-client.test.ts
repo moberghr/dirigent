@@ -98,6 +98,17 @@ describe('PtyHostClient', () => {
     const c = new PtyHostClient({ pid: 1, port: 5, token: 'abc', version: PROTOCOL_VERSION });
     expect(c.attachUrl('a/b')).toBe('ws://127.0.0.1:5/ptys/a%2Fb/attach?token=abc');
   });
+
+  it('kill outlasts the host: listing processes may take it 20 s, and the agent then has 3 s to end', async () => {
+    const port = await fakeHost(PROTOCOL_VERSION);
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      await new PtyHostClient({ pid: 1, port, token: 'tok', version: PROTOCOL_VERSION }).kill('s');
+      expect(timeout.mock.lastCall?.[0]).toBeGreaterThan(23_000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
 });
 
 describe('PtyHostClient.restart', () => {
@@ -187,6 +198,71 @@ describe('PtyHostClient.halt / resume', () => {
     expect(ok.seen[0]).toContain('POST /ptys/s/resume {"agentEnv":{"CLAUDE_CONFIG_DIR":"/acc/work"}}');
     await closeServer();
     expect(await (await host(409)).client.resume('s')).toBe('not-halted');
+  });
+});
+
+describe('PtyHostClient for a session in Chat', () => {
+  /** A host whose `/health` names `features` and that answers everything else with `status` and `reply`. */
+  async function host(features: string[], status = 200, reply: unknown = { ok: true }) {
+    const seen: string[] = [];
+    server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c: Buffer) => (body += c.toString()));
+      req.on('end', () => {
+        const health = req.url === '/health';
+        if (!health) seen.push(`${req.method} ${req.url} ${body}`);
+        res.writeHead(health ? 200 : status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(health ? { version: PROTOCOL_VERSION, pid: 1, features } : reply));
+      });
+    });
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', () => r()));
+    const port = (server.address() as { port: number }).port;
+    return { client: new PtyHostClient({ pid: 1, port, token: 'tok', version: PROTOCOL_VERSION }), seen, port };
+  }
+  const calls = (c: PtyHostClient) => [
+    () => c.message('a/b', { text: 'hi' }),
+    () => c.answerChat('a/b', { askId: 'x', answer: 'allow' }),
+    () => c.setChat('a/b', { mode: 'plan' }),
+    () => c.interrupt('a/b'),
+  ];
+
+  it('each call to its own address, the outcome as the host says it', async () => {
+    const { client, seen } = await host(['chat'], 200, { ok: false, why: 'gone' });
+    for (const call of calls(client)) expect(await call()).toEqual({ ok: false, why: 'gone' });
+    expect(seen).toEqual([
+      'POST /ptys/a%2Fb/message {"text":"hi"}',
+      'POST /ptys/a%2Fb/chat-answer {"askId":"x","answer":"allow"}',
+      'POST /ptys/a%2Fb/chat-settings {"mode":"plan"}',
+      'POST /ptys/a%2Fb/interrupt {}',
+    ]);
+  });
+
+  it("a host from before Chat (404) is `unsupported`, never `gone`: that one's caller would start it, in a terminal", async () => {
+    const { client } = await host([], 404, { error: 'not found' });
+    for (const call of calls(client)) expect(await call()).toEqual({ ok: false, why: 'unsupported' });
+  });
+
+  it('a call that failed throws: what was sent may have arrived, so it is not said to be gone', async () => {
+    const { client } = await host(['chat'], 500, { error: 'the pipe broke' });
+    for (const call of calls(client)) await expect(call()).rejects.toThrow('the pipe broke');
+    await new Promise<void>((r) => server!.close(() => r()));
+    const odd = await host(['chat'], 200, { fine: 'yes' });
+    await expect(odd.client.message('s', { text: 'hi' })).rejects.toThrow('PTY host message s');
+    await new Promise<void>((r) => server!.close(() => r()));
+    server = null;
+    await expect(odd.client.message('s', { text: 'hi' })).rejects.toThrow();
+  });
+
+  it('where it is followed: with the token for our own processes, with a ticket for a page — none from a host without Chat', async () => {
+    const { client, seen, port } = await host(['tickets', 'chat'], 200, { ticket: 'one-time' });
+    expect(client.chatUrl('a/b')).toBe(`ws://127.0.0.1:${port}/ptys/a%2Fb/chat?token=tok`);
+    expect(await client.chatTicketUrl('a/b', 'http://127.0.0.1:1')).toBe(`ws://127.0.0.1:${port}/ptys/a%2Fb/chat?ticket=one-time`);
+    expect(seen).toEqual(['POST /tickets {"id":"a/b","origin":"http://127.0.0.1:1","chat":true}']);
+    await new Promise<void>((r) => server!.close(() => r()));
+    // It would take `chat` for nothing, and answer with a ticket for the terminal.
+    const old = await host(['tickets'], 200, { ticket: 'for-the-terminal' });
+    expect(await old.client.chatTicketUrl('a/b', 'http://127.0.0.1:1')).toBeNull();
+    expect(old.seen).toEqual([]);
   });
 });
 

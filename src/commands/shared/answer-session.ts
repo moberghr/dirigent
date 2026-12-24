@@ -1,7 +1,23 @@
 import chalk from 'chalk';
 import { callWorkWeb } from '../../core/platform/web-discovery.js';
+import { findSessionById } from '../../core/sessions/history.js';
 import { readStatus } from '../../core/status/session-status.js';
-import { answersFromChoices, pendingQuestions, pendingRequest, questionsText } from '../../core/sessions/session-control.js';
+import {
+  answersFromChoices,
+  chatAnswersFromChoices,
+  pendingQuestions,
+  pendingRequest,
+  questionsText,
+} from '../../core/sessions/session-control.js';
+import type { ChatQuestionAnswer, QuestionAnswer, SessionQuestion } from '../../core/api-types.js';
+import { inChat } from './runs-in-chat.js';
+
+/** What was answered to one question, in words: the options' labels, then your own words. */
+function answerWords(q: SessionQuestion, a: QuestionAnswer | ChatQuestionAnswer): string {
+  if ('option' in a) return q.options[a.option - 1].label;
+  const { picks = [], text }: ChatQuestionAnswer = a;
+  return [...picks.map((n) => q.options[n - 1].label), ...(text ? [text] : [])].join(', ');
+}
 
 /**
  * Show, or answer, what session `id` waits on: shared by `dirigent answer` and `dirigent child answer`. Prints as it goes;
@@ -16,25 +32,21 @@ export async function answerSession(
   const status = readStatus(id);
   const questions = pendingQuestions(status);
   if (questions) {
+    // In Chat a question that allows it takes several options (`--choose 1,3`); a terminal's menu can't be given them.
+    const session = findSessionById(id);
+    const chat = !!session && inChat(session);
     if (how.allow || how.deny) return fail(`${label} asks a question, not for permission: answer it with --choose.`);
     if (!how.choose.length) {
-      console.log(questionsText(questions));
+      console.log(questionsText(questions, { inChat: chat }));
       console.error(chalk.gray(`Answer with --choose <option number or your words>${questions.length > 1 ? ', once per question' : ''}.`));
       return { ok: true };
     }
-    const checked = answersFromChoices(questions, how.choose);
+    const checked = chat ? chatAnswersFromChoices(questions, how.choose) : answersFromChoices(questions, how.choose);
     if (!checked.ok) return fail(`${label}: ${checked.error}`);
     // The questions it was shown go along: the route refuses if the menu changed meanwhile.
     const r = await callWorkWeb<{ ok: true }>('POST', `/api/sessions/${id}/answer`, { answers: checked.answers, questions });
     if (!r.ok) return fail(r.error);
-    console.log(
-      `Answered: ${questions
-        .map((q, i) => {
-          const a = checked.answers[i];
-          return `${q.question} → ${'option' in a ? q.options[a.option - 1].label : a.text}`;
-        })
-        .join('; ')}`,
-    );
+    console.log(`Answered: ${questions.map((q, i) => `${q.question} → ${answerWords(q, checked.answers[i])}`).join('; ')}`);
     return { ok: true };
   }
   const request = pendingRequest(status);

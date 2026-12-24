@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { ensurePty, peekPty, ptyPids, syncPtyPool } from '../core/pty/pty-pool.js';
 import { isFinalStart } from '../core/pty/start-refused.js';
 import { agentsBySession } from '../core/sessions/live-agents.js';
-import { liveAgents } from '../core/agents/index.js';
+import { agentOf, liveAgents } from '../core/agents/index.js';
 import { loadHistory } from '../core/sessions/history.js';
 import { refuseReason } from './local-origin.js';
 import { findSession } from '../core/sessions/web-state.js';
@@ -100,6 +100,9 @@ export async function defaultElsewhere(sessionId: string): Promise<TerminalElsew
   await syncPtyPool();
   const session = findSession(sessionId);
   if (!session) return null;
+  // In Chat it gets no terminal wherever its agent runs, and what is asked next says so (`IN_CHAT`): "elsewhere" would
+  // offer to start one here.
+  if (session.runsIn === 'chat' && agentOf(session).chat) return null;
   const activity = readSessionActivity(session);
   const raw = readStatus(sessionId);
   const status = raw ? sessionStatusView(raw, session, activity.lastActivity ?? 0) : null;
@@ -247,7 +250,8 @@ async function bridgeToHost(
 
   let hostUrl: string | null;
   try {
-    hostUrl = await ensurePty(sessionId, { ...(grid ? { grid } : {}), ...(resume ? { attachOnly: true } : {}) });
+    // A terminal is asked for: a session in Chat is refused (final), and nothing is started for it.
+    hostUrl = await ensurePty(sessionId, { terminal: true, ...(grid ? { grid } : {}), ...(resume ? { attachOnly: true } : {}) });
   } catch (err) {
     // Said once, with the reason (an archived session, a host that won't start); `final`: the tab stops trying again.
     try {

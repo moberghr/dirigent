@@ -125,4 +125,12 @@ describe('the turns a host restart cut off', () => {
     expect(carriedOnNote('told')[1]).toBe('action');
     expect(carriedOnNote('failed')[1]).toBe('warn');
   });
+
+  it('for one in Chat they speak of no terminal: left to you is a message it already has', () => {
+    expect(carriedOnNote('left-to-you', true)).toEqual([expect.stringMatching(/was sent a message.*carries the turn on/), 'info']);
+    expect(carriedOnNote('not-restored', true)).toEqual([expect.stringMatching(/its agent wasn't started again/), 'info']);
+    for (const how of ['told', 'left-to-you', 'never-ready', 'failed', 'not-restored'] as const)
+      expect(carriedOnNote(how, true)[0], how).not.toMatch(/terminal/);
+    expect(carriedOnNote('not-restored')[0]).toContain('its terminal was not restored');
+  });
 });

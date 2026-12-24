@@ -55,6 +55,14 @@ describe('sessionWire', () => {
     expect(sessionWire({ ...s, account: 'work' }).account).toBe('work');
   });
 
+  it('says it is in Chat, an archived one too; nothing for one in its terminal', () => {
+    expect(sessionWire(s)).not.toHaveProperty('runsIn');
+    expect(sessionWire({ ...s, runsIn: 'chat' }).runsIn).toBe('chat');
+    expect(sessionWire({ ...s, runsIn: 'chat', archivedAt: '2026-09-02T00:00:00Z' }).runsIn).toBe('chat');
+    // Off the disk: anything else is its terminal.
+    expect(sessionWire({ ...s, runsIn: 'terminal' as never })).not.toHaveProperty('runsIn');
+  });
+
   it('says its folder is gone (its agent cannot start), never for an archived one (its worktree goes on purpose)', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wire-folder-'));
     try {

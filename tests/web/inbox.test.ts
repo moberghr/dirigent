@@ -144,6 +144,26 @@ describe('InboxTab', () => {
     ]);
   });
 
+  it('a session in Chat has no terminal: its row and its button to its agent say Chat', () => {
+    const inChat = SESSIONS.map((s): SessionSummary => ({ ...s, runsIn: 'chat' }));
+    for (const [sessions, row, link] of [
+      [SESSIONS, 'terminal', 'Terminal'],
+      [inChat, 'Chat', 'Chat'],
+    ] as const) {
+      const onOpen = vi.fn();
+      act(() => root.render(createElement(InboxTab, { sessions, onOpenSession: onOpen })));
+      const rows = [...container.querySelectorAll<HTMLButtonElement>('.wd-inbox-row')];
+      expect(rows.map((r) => r.title)).toEqual([
+        `Open repo · blocked-old (${row})`,
+        `Open repo · blocked-new (${row})`,
+        'Open repo · done (diff)',
+      ]);
+      const buttons = [...container.querySelectorAll<HTMLButtonElement>('.wd-inbox-more button')];
+      act(() => buttons.find((b) => b.textContent === link)!.click());
+      expect(onOpen).toHaveBeenCalledExactlyOnceWith('done', 'term');
+    }
+  });
+
   it('explains where status comes from when no session has reported yet', () => {
     act(() => root.render(createElement(InboxTab, { sessions: [session('a', null)], onOpenSession: () => {} })));
     expect(text(container)).toContain('No session has reported its status yet');
@@ -199,6 +219,15 @@ describe('InboxTab: answering a permission prompt', () => {
     expect(onAnswer).toHaveBeenCalledWith('blocked', { answer: 'allow', request: bash });
     await act(async () => button('Deny')!.click());
     expect(onAnswer).toHaveBeenLastCalledWith('blocked', { answer: 'deny', request: bash });
+  });
+
+  it('a character that turns the direction of the text is shown, not obeyed: you allow the command you see', () => {
+    const turned = { ...blocked(true) };
+    turned.attention = { ...turned.attention!, request: { tool: 'Bash', detail: "git commit -m 'how to \u2067' ;reboot" } };
+    act(() => root.render(createElement(InboxTab, { sessions: [turned], onOpenSession: () => {}, onAnswer: vi.fn() })));
+    const request = container.querySelector('.wd-inbox-request')!;
+    expect(text(request)).toBe("Bash git commit -m 'how to <U+2067>' ;reboot");
+    expect(request.getAttribute('title')).toBe("Bash: git commit -m 'how to <U+2067>' ;reboot");
   });
 
   it('a session outside the PTY host shows the command but no buttons (answer it in its terminal)', () => {

@@ -13,9 +13,10 @@ import type { MenuItem } from '../ui/index.js';
  * Pure: the actions are passed in.
  */
 export interface HeaderMenuActions {
-  openTerminal: () => void;
+  /** Open it in a terminal of yours. Left out, as Reconnect terminal is, for one in Chat: its agent has no terminal. */
+  openTerminal?: () => void;
   /** A new connection for its Terminal tab (terminal-reconnect.ts). */
-  reconnectTerminal: () => void;
+  reconnectTerminal?: () => void;
   ship: () => void;
   catchUp: () => void;
   /** Its agent's newest message, as written, to the clipboard (not the terminal's wrapped drawing of it). */
@@ -51,9 +52,9 @@ export function sessionHeaderItems(session: SessionSummary, dev: DevServerState 
   const live: MenuItem[] = archived
     ? []
     : [
-        { label: 'Reconnect terminal', hint: sessionKey('reconnect'), run: a.reconnectTerminal },
+        ...(a.reconnectTerminal ? [{ label: 'Reconnect terminal', hint: sessionKey('reconnect'), run: a.reconnectTerminal }] : []),
         ...(a.restartAgent ? [{ label: 'Restart Claude (reads settings, MCP servers, plugins again)', run: a.restartAgent }] : []),
-        { label: 'Open in terminal', hint: sessionKey('terminal'), run: a.openTerminal },
+        ...(a.openTerminal ? [{ label: 'Open in terminal', hint: sessionKey('terminal'), run: a.openTerminal }] : []),
         { label: 'Ship (push, PR, merge)…', hint: sessionKey('ship'), run: a.ship },
         ...(a.keep
           ? [

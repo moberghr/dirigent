@@ -1,9 +1,10 @@
 import http from 'node:http';
-import { answerSpecFrom } from './answer-keys.js';
+import { answerSpecFrom, chatAnswerFrom } from './answer-keys.js';
+import type { ChatFrame, ChatOutcome, ChatSend, ChatSetting, ChatSettingOutcome, LiveChat } from '../chat/chat-live.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
-import { WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import { atomicWriteFile } from '../platform/fs-safe.js';
 import { PtyRegistry } from './pty-registry.js';
 import { adoptLegacyRestoreList } from './pty-sessions-file.js';
@@ -22,8 +23,36 @@ import { agentById, warmAgents } from '../agents/index.js';
 import { typeWhenFree } from './prompt-gate.js';
 
 const ATTACH_PATH = /^\/ptys\/([^/?]+)\/attach(?:\?|$)/;
-const PTY_PATH = /^\/ptys\/([^/?]+)(\/write|\/type|\/answer|\/screen|\/restart|\/halt|\/resume)?$/;
+const CHAT_PATH = /^\/ptys\/([^/?]+)\/chat(?:\?|$)/;
+const PTY_PATH =
+  /^\/ptys\/([^/?]+)(\/write|\/type|\/answer|\/screen|\/restart|\/halt|\/resume|\/message|\/interrupt|\/chat-settings|\/chat-answer)?$/;
 const MAX_BODY = 1024 * 1024;
+/** What a follower of a Chat may send at most: nothing it sends is read. */
+const FOLLOWER_FRAME_MAX = 1024;
+/** A follower this far behind isn't reading: it is let go (it connects again and is told the state), not sent more and more. */
+export const FOLLOWER_BEHIND_MAX = 4 * 1024 * 1024;
+
+/** A terminal attaching to a session whose agent has none. */
+const RUNS_IN_CHAT = 'this session runs in Chat: it has no terminal to attach to until it is switched to Terminal';
+
+/** What a ticket to follow a session's Chat is for in the book: never the terminal of that id, nor the other way round. */
+const chatTicketId = (id: string): string => `chat:${id}`;
+
+/**
+ * What a WebSocket is opened for: a session's terminal, or its Chat to follow. Null: neither, or an address that can't be
+ * read (`/ptys/%FF/chat`). It is read before any ticket or token is looked at, and what throws in an `upgrade` listener ends
+ * the host with every session's agent, so any page that found the port could have done that.
+ */
+function socketAddress(address: string): { url: URL; id: string; toFollow: boolean } | null {
+  const chat = address.match(CHAT_PATH);
+  const m = chat ?? address.match(ATTACH_PATH);
+  if (!m) return null;
+  try {
+    return { url: new URL(address, 'http://localhost'), id: decodeURIComponent(m[1]), toFollow: !!chat };
+  } catch {
+    return null;
+  }
+}
 
 export interface PtyHostHandle {
   info: HostInfo;
@@ -65,7 +94,26 @@ function send(res: http.ServerResponse, status: number, body: unknown): void {
 function isSpawnSpec(v: unknown): v is SpawnSpec {
   if (!v || typeof v !== 'object') return false;
   const s = v as Partial<SpawnSpec>;
+  if (s.form !== undefined && s.form !== 'chat') return false;
   return typeof s.cwd === 'string' && s.cwd.length > 0 && !!s.tool && typeof s.tool.cmd === 'string' && Array.isArray(s.tool.baseArgs);
+}
+
+/** A message for a Chat, off the wire; null: not one (neither words nor a picture is nothing to send). */
+function chatSendFrom(v: unknown): ChatSend | null {
+  const { text, id, images } = (v ?? {}) as { text?: unknown; id?: unknown; images?: unknown };
+  if (typeof text !== 'string' || (id !== undefined && typeof id !== 'string')) return null;
+  if (images !== undefined && !(Array.isArray(images) && images.every((f) => typeof f === 'string'))) return null;
+  const files = (images ?? []) as string[];
+  if (!text.trim() && !files.length) return null;
+  return { text, ...(id ? { id } : {}), ...(files.length ? { images: files } : {}) };
+}
+
+/** A model or a mode for a Chat, off the wire: one of the two. */
+function chatSettingFrom(v: unknown): ChatSetting | null {
+  const { model, mode } = (v ?? {}) as { model?: unknown; mode?: unknown };
+  if (typeof model === 'string' && model && mode === undefined) return { model };
+  if (typeof mode === 'string' && mode && model === undefined) return { mode };
+  return null;
 }
 
 /**
@@ -95,8 +143,22 @@ export async function startPtyHost(opts: { registry?: PtyRegistry; restore?: boo
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   };
 
+  /** Ask the session's agent in Chat something; why not, when none can be asked now or it runs in a terminal (nothing is typed into that). */
+  const toChat = async <T extends ChatOutcome | ChatSettingOutcome>(id: string, ask: (chat: LiveChat) => T | Promise<T>) => {
+    const chat = registry.chat(id);
+    const said = chat && (await ask(chat));
+    // It says `gone` as soon as nothing reaches it, a moment before a start would start another: that is the registry's to say.
+    if (said && !('why' in said && said.why === 'gone')) return said;
+    return { ok: false as const, why: registry.chatRefusal(id) };
+  };
+
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url ?? '/', 'http://localhost');
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://localhost');
+    } catch {
+      return send(res, 400, { error: 'bad address' });
+    }
     if (!authorized(req, url)) return send(res, 403, { error: 'forbidden' });
 
     try {
@@ -107,10 +169,14 @@ export async function startPtyHost(opts: { registry?: PtyRegistry; restore?: boo
       if (req.method === 'GET' && url.pathname === '/ptys') {
         return send(res, 200, registry.list());
       }
-      // dirigent web, for a page it checked: a one-time ticket to attach that terminal from that page's origin.
+      // dirigent web, for a page it checked: a one-time ticket to attach that terminal — or, `chat: true`, to follow that
+      // session's Chat — from that page's origin.
       if (req.method === 'POST' && url.pathname === '/tickets') {
-        const body = (await readBody(req).catch(() => ({}))) as { id?: unknown; origin?: unknown };
-        const ticket = typeof body.id === 'string' && typeof body.origin === 'string' ? tickets.issue(body.id, body.origin) : null;
+        const body = (await readBody(req).catch(() => ({}))) as { id?: unknown; origin?: unknown; chat?: unknown };
+        const ticket =
+          typeof body.id === 'string' && body.id && typeof body.origin === 'string'
+            ? tickets.issue(body.chat === true ? chatTicketId(body.id) : body.id, body.origin)
+            : null;
         return ticket ? send(res, 200, { ticket }) : send(res, 400, { error: 'a terminal id and a page origin on this machine' });
       }
       const m = url.pathname.match(PTY_PATH);
@@ -155,6 +221,34 @@ export async function startPtyHost(opts: { registry?: PtyRegistry; restore?: boo
           if (!spec) return send(res, 400, { error: 'keys and a request or questions required' });
           return send(res, 200, await registry.answer(id, spec));
         }
+        // Additive (HOST_FEATURES `chat`): a session in Chat, told what its page's composer, prompts and pickers say
+        // (chat-live.ts). Each answers what became of it; a wrong shape is no request at all.
+        if (m[2] === '/message' && req.method === 'POST') {
+          const message = chatSendFrom(await readBody(req));
+          if (!message) return send(res, 400, { error: 'text or images required' });
+          return send(res, 200, await toChat(id, (chat) => chat.send(message)));
+        }
+        if (m[2] === '/chat-answer' && req.method === 'POST') {
+          const answer = chatAnswerFrom(await readBody(req));
+          if (!answer) return send(res, 400, { error: 'askId and an answer or answers required' });
+          return send(res, 200, await toChat(id, (chat) => chat.answer(answer)));
+        }
+        if (m[2] === '/chat-settings' && req.method === 'POST') {
+          const setting = chatSettingFrom(await readBody(req));
+          if (!setting) return send(res, 400, { error: 'a model or a mode required' });
+          return send(res, 200, await toChat(id, (chat) => chat.set(setting)));
+        }
+        if (m[2] === '/interrupt' && req.method === 'POST') {
+          return send(
+            res,
+            200,
+            await toChat(id, (chat): ChatOutcome => {
+              // No turn runs any more (it ended as you pressed Stop): what was asked for.
+              chat.interrupt();
+              return { ok: true };
+            }),
+          );
+        }
         if (m[2] === '/write' && req.method === 'POST') {
           const body = (await readBody(req)) as { data?: unknown };
           if (typeof body.data !== 'string') return send(res, 400, { error: 'data required' });
@@ -164,7 +258,8 @@ export async function startPtyHost(opts: { registry?: PtyRegistry; restore?: boo
           const spec = await readBody(req);
           if (!isSpawnSpec(spec)) return send(res, 400, { error: 'invalid spawn spec' });
           if (!fs.existsSync(spec.cwd)) return send(res, 400, { error: 'cwd does not exist' });
-          return send(res, 200, registry.spawn(id, spec));
+          // One stopped a moment ago may still be going (`dirigent attach` right after a switch): it is waited for.
+          return send(res, 200, await registry.start(id, spec));
         }
         if (!m[2] && req.method === 'GET') {
           const info = registry.get(id);
@@ -181,20 +276,47 @@ export async function startPtyHost(opts: { registry?: PtyRegistry; restore?: boo
     }
   });
 
+  /**
+   * A follower of a session's Chat (`/ptys/:id/chat`): its state, then each change, as JSON text (`ChatFrame`). It only
+   * listens: what it sends is never read (sending goes through dirigent web's routes). Closed once the agent ended.
+   */
+  const followChat = (ws: WebSocket, id: string): void => {
+    const tell = (frame: ChatFrame) => {
+      if (ws.bufferedAmount > FOLLOWER_BEHIND_MAX) ws.terminate();
+      else if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame));
+    };
+    const stop = registry.followChat(id, tell, () => ws.close(1000));
+    if (!stop) {
+      tell({ type: 'none' });
+      ws.close(1000);
+    }
+    ws.on('close', () => stop?.());
+    // A frame over FOLLOWER_FRAME_MAX too: the connection ends with it, and nothing else.
+    ws.on('error', () => stop?.());
+  };
+
   const wss = new WebSocketServer({ noServer: true });
+  const followers = new WebSocketServer({ noServer: true, maxPayload: FOLLOWER_FRAME_MAX });
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url ?? '/', 'http://localhost');
-    const m = (req.url ?? '').match(ATTACH_PATH);
-    const id = m ? decodeURIComponent(m[1]) : '';
+    const to = socketAddress(req.url ?? '/');
+    if (!to) {
+      socket.destroy();
+      return;
+    }
+    const { url, id, toFollow } = to;
     // dirigent web's relay and `dirigent attach` bring the token; a dashboard page brings a ticket dirigent web got for it.
     const ticket = url.searchParams.get('ticket');
-    const ok =
-      !!m &&
-      (ticket
-        ? !!req.headers.host && allowedHosts.has(req.headers.host) && tickets.redeem(ticket, id, req.headers.origin)
-        : authorized(req, url));
+    const ok = ticket
+      ? !!req.headers.host &&
+        allowedHosts.has(req.headers.host) &&
+        tickets.redeem(ticket, toFollow ? chatTicketId(id) : id, req.headers.origin)
+      : authorized(req, url);
     if (!ok) {
       socket.destroy();
+      return;
+    }
+    if (toFollow) {
+      followers.handleUpgrade(req, socket, head, (ws) => followChat(ws, id));
       return;
     }
     // A client that acks what it draws (flow-control.ts) is paced: one too far behind is sent the screen once it caught up.
@@ -240,7 +362,7 @@ export async function startPtyHost(opts: { registry?: PtyRegistry; restore?: boo
       );
       if (!attached) {
         try {
-          ws.send(JSON.stringify({ type: 'error', message: 'no such pty' }));
+          ws.send(JSON.stringify({ type: 'error', message: registry.get(id)?.form === 'chat' ? RUNS_IN_CHAT : 'no such pty' }));
           ws.close(1011);
         } catch {
           /* */
@@ -391,9 +513,10 @@ export async function startPtyHost(opts: { registry?: PtyRegistry; restore?: boo
       registry.disposeAllKeepingState();
       // Every attached terminal's connection ends now: server.close() waits for open connections, and a dashboard
       // page connected straight here (a ticket) keeps its WebSocket for as long as the tab is open — the host
-      // never stopped (`dirigent pty-host --stop` / `--restart` hung while a Terminal tab was open).
-      for (const c of wss.clients) c.terminate();
+      // never stopped (`dirigent pty-host --stop` / `--restart` hung while a Terminal tab was open). A Chat page's too.
+      for (const c of [...wss.clients, ...followers.clients]) c.terminate();
       wss.close();
+      followers.close();
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
       if (opts.writeInfo !== false) {

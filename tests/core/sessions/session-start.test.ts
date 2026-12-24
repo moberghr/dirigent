@@ -4,11 +4,12 @@ import path from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 // The PTY host is faked: no real agent is ever started here.
-const { ensurePty, peekPty } = vi.hoisted(() => ({
+const { chatIsUp, ensurePty, peekPty } = vi.hoisted(() => ({
+  chatIsUp: vi.fn(async (_id: string) => {}),
   ensurePty: vi.fn(async (..._a: unknown[]): Promise<string | null> => 'ws://host/attach'),
   peekPty: vi.fn((_id: string) => false),
 }));
-vi.mock('../../../src/core/pty/pty-pool.js', () => ({ ensurePty, peekPty }));
+vi.mock('../../../src/core/pty/pty-pool.js', () => ({ chatIsUp, ensurePty, peekPty }));
 
 import { promptAfterSetup, startAgentsAfterSetup, startSessionWithPrompt } from '../../../src/core/sessions/session-start.js';
 import {
@@ -121,6 +122,12 @@ describe('startSessionWithPrompt', () => {
   it('a host that could not be asked is a failed start, never a silent one', async () => {
     ensurePty.mockResolvedValue(null);
     await expect(startSessionWithPrompt('s1', 'hello')).rejects.toThrow('could not start the session');
+  });
+
+  it('nor is one in Chat that ended as soon as it was started: its reason is thrown', async () => {
+    chatIsUp.mockRejectedValueOnce(new Error('Claude Code ended as soon as it was started: bad config'));
+    await expect(startSessionWithPrompt('s1', 'hello')).rejects.toThrow('ended as soon as it was started: bad config');
+    expect(chatIsUp).toHaveBeenCalledWith('s1');
   });
 
   it('while its setup script runs: answers after-setup at once and starts nothing; when it ends, the agent starts once with the prompt and its images', async () => {

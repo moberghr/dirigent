@@ -20,10 +20,12 @@ import {
   markAgentEnded,
   markReported,
   markSeen,
+  markTurnStopped,
   notifyKindForTransition,
   oneLine,
   readStatus,
   recordStatusEvent,
+  turnInProgress,
   type SessionStatus,
 } from '../../../src/core/status/session-status.js';
 import { claudeEntries } from '../../../src/core/agents/claude/entries.js';
@@ -449,6 +451,26 @@ describe('notifyKindForTransition', () => {
     expect(readStatus('p9')).toEqual({ ...before, stoppedAt: at(600).toISOString() });
     // No status yet: nothing the Terminal tab could misread, so nothing written.
     await markAgentStopped('never-seen', at(600));
+    expect(readStatus('never-seen')).toBeNull();
+  });
+
+  it('markTurnStopped: a turn you stopped is over, also one that asked for permission; one that ended by itself keeps what it said', async () => {
+    const ask = { kind: 'notification', message: 'Claude needs your permission to use Bash' } as const;
+    for (const during of [null, ask]) {
+      await recordStatusEvent('p8', { kind: 'prompt', prompt: 'go' }, T0);
+      if (during) await recordStatusEvent('p8', during, at(5));
+      expect(turnInProgress(readStatus('p8'))).toBe(true);
+      await markTurnStopped('p8', at(10));
+      expect(readStatus('p8')).toMatchObject({ state: 'idle', seen: true, since: at(10).toISOString(), turnEndedAt: at(10).toISOString() });
+      expect(turnInProgress(readStatus('p8'))).toBe(false);
+    }
+    for (const lastMessage of ['DECISION NEEDED: which one?', 'done']) {
+      await recordStatusEvent('p8', { kind: 'stop', lastMessage }, at(20));
+      const before = readStatus('p8');
+      await markTurnStopped('p8', at(30));
+      expect(readStatus('p8')).toEqual(before);
+    }
+    await markTurnStopped('never-seen', at(30));
     expect(readStatus('never-seen')).toBeNull();
   });
 

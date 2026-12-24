@@ -8,6 +8,7 @@ import { parentOf, reportMessage } from '../core/sessions/session-children.js';
 import { sendHowText } from '../core/sessions/session-control.js';
 import { markReported } from '../core/status/session-status.js';
 import type { SendWire } from '../core/api-types.js';
+import { inChat } from './shared/runs-in-chat.js';
 
 /**
  * A session no other session coordinates — never started by one, or moved to the top level since (`dirigent coordinate
@@ -49,6 +50,6 @@ export const reportCommand: CommandModule = {
     if (!r.ok) return fail(r.error);
     // Its turn's end is now the coordinator's to look at, not the user's (the Inbox, a notification).
     await markReported(sessionIdFor(me)).catch(() => {});
-    console.log(`Reported to ${parent.target} · ${parent.branch}: ${sendHowText(r.body.how, r.body.held)}`);
+    console.log(`Reported to ${parent.target} · ${parent.branch}: ${sendHowText(r.body.how, r.body.held, { inChat: inChat(parent) })}`);
   },
 };

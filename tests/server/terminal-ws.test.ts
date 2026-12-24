@@ -26,11 +26,14 @@ vi.mock('../../src/core/pty/pty-pool.js', () => ({
     return hostUrl;
   },
   peekPty: () => false,
+  ptyPids: () => new Set<number>(),
+  syncPtyPool: async () => {},
 }));
 
 import {
   attachTerminalWs,
   claudeElsewhere,
+  defaultElsewhere,
   elsewhereStatus,
   ELSEWHERE_ACTIVE_MS,
   ELSEWHERE_IDLE_MS,
@@ -39,6 +42,9 @@ import {
 import type { TerminalElsewhere } from '../../src/core/api-types.js';
 import { ackFrame } from '../../src/core/pty/flow-control.js';
 import { StartRefusedError } from '../../src/core/pty/start-refused.js';
+import { saveHistory, type WorktreeSession } from '../../src/core/sessions/history.js';
+import { sessionIdFor } from '../../src/core/sessions/session-id.js';
+import { recordStatusEvent } from '../../src/core/status/session-status.js';
 let elsewhere: TerminalElsewhere | null = null;
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -196,6 +202,21 @@ describe('claudeElsewhere — is its Claude running outside the host?', () => {
   });
 });
 
+describe('defaultElsewhere — a session in Chat', () => {
+  const s: WorktreeSession = { target: 'api', branch: 'feat/x', isGroup: false, paths: ['/wt/x'], createdAt: 'x', lastAccessedAt: 'x' };
+  const id = sessionIdFor(s);
+
+  it('is never "elsewhere", which would offer a terminal here: its refusal says it is in Chat', async () => {
+    saveHistory([s]);
+    // A turn that ended a moment ago, and nothing in the host: taken for an agent open in another terminal.
+    await recordStatusEvent(id, { kind: 'prompt', prompt: 'go' });
+    await recordStatusEvent(id, { kind: 'stop', lastMessage: 'Done.' });
+    expect(await defaultElsewhere(id)).toMatchObject({ type: 'elsewhere' });
+    saveHistory([{ ...s, runsIn: 'chat' }]);
+    expect(await defaultElsewhere(id)).toBeNull();
+  });
+});
+
 describe('terminal relay', () => {
   it('when the Claude runs elsewhere: sends the frame, spawns nothing; ?force=1 spawns', async () => {
     await fakeHost();
@@ -311,7 +332,7 @@ describe('terminal relay', () => {
     await vi.waitFor(() => expect(host.urls).toHaveLength(1));
     const params = new URL(host.urls[0], 'ws://h').searchParams;
     expect([params.get('flow'), params.get('cols'), params.get('rows')]).toEqual(['1', '133', '41']);
-    expect(ensured.at(-1)).toEqual(['s', { grid: { cols: 133, rows: 41 } }]);
+    expect(ensured.at(-1)).toEqual(['s', { terminal: true, grid: { cols: 133, rows: 41 } }]);
     browser.close();
   });
 
@@ -322,7 +343,7 @@ describe('terminal relay', () => {
     const browser = new WebSocket((await relay()) + '?cols=1&rows=99999');
     await new Promise((r) => browser.on('open', r));
     await vi.waitFor(() => expect(host.urls).toEqual(['/ptys/s/attach']));
-    expect(ensured.at(-1)).toEqual(['s', {}]);
+    expect(ensured.at(-1)).toEqual(['s', { terminal: true }]);
     browser.close();
   });
 
@@ -344,7 +365,7 @@ describe('terminal relay', () => {
         '24',
         'abcdef0123456789-1234-80x24',
       ]);
-      expect(ensured.at(-1)).toEqual(['s', { grid: { cols: 80, rows: 24 }, attachOnly: true }]);
+      expect(ensured.at(-1)).toEqual(['s', { terminal: true, grid: { cols: 80, rows: 24 }, attachOnly: true }]);
       // The host's frames, not an "elsewhere" one.
       expect(frames).toEqual([{ type: 'replay', data: '', cols: 80, rows: 24 }]);
       browser.close();
@@ -360,7 +381,7 @@ describe('terminal relay', () => {
     const browser = new WebSocket((await relay()) + '?resume=nonsense');
     await new Promise((r) => browser.on('open', r));
     await vi.waitFor(() => expect(host.urls).toEqual(['/ptys/s/attach']));
-    expect(ensured.at(-1)).toEqual(['s', {}]);
+    expect(ensured.at(-1)).toEqual(['s', { terminal: true }]);
     browser.close();
   });
 
@@ -383,6 +404,24 @@ describe('terminal relay', () => {
     expect(await said(new Error('the PTY host could not be started'))).toEqual([
       { type: 'error', message: 'the PTY host could not be started' },
     ]);
+  });
+
+  it('a session in Chat has no terminal: a new tab and a reconnecting one are both refused for good, and the host is never reached', async () => {
+    const host = await fakeHost();
+    ensureDelay = 0;
+    const url = await relay();
+    for (const query of ['', '?force=1', '?resume=abcdef0123456789-1234-80x24']) {
+      ensured.length = 0;
+      ensureError = new StartRefusedError('this session runs in Chat, without a terminal');
+      const browser = new WebSocket(url + query);
+      const frames: unknown[] = [];
+      browser.on('message', (d, bin) => !bin && frames.push(JSON.parse(d.toString())));
+      expect(await new Promise<number>((r) => browser.on('close', (code) => r(code)))).toBe(1011);
+      expect(frames).toEqual([{ type: 'error', message: 'this session runs in Chat, without a terminal', final: true }]);
+      // What the pool refuses a Chat by.
+      expect(ensured.at(-1)?.[1]).toMatchObject({ terminal: true });
+    }
+    expect(host.conns).toHaveLength(0);
   });
 
   it('a browser that leaves while the host is still starting never gets an upstream', async () => {

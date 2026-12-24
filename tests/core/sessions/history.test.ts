@@ -16,8 +16,12 @@ import {
   appendSessionRepo,
   setOwnRepos,
   touchSession,
+  findSessionById,
+  setSessionConversation,
+  setSessionRunsIn,
   type WorktreeSession,
 } from '../../../src/core/sessions/history.js';
+import { revision } from '../../../src/core/platform/db.js';
 import { sessionIdFor } from '../../../src/core/sessions/session-id.js';
 
 let tmpDir: string;
@@ -650,6 +654,81 @@ describe("a writer's stale copy never drops a repo added meanwhile (setOwnRepos,
     expect(s).not.toHaveProperty('archivedAt');
     expect(s.paths).toEqual(rec().paths);
     touchSession('nope', 'x'); // a session that is gone: nothing
+  });
+});
+
+describe('where a session runs, and the conversation it is in', () => {
+  const A = '0a1b2c3d-1111-4222-8333-444455556666';
+  const B = '0a1b2c3d-7777-4888-9999-aaaabbbbcccc';
+  const row = (extra: object = {}) =>
+    ({ target: 'api', isGroup: false, branch: 'f', paths: ['/w/api/f'], createdAt: 'c', lastAccessedAt: 'l', ...extra }) as WorktreeSession;
+  const now = () => findSession(loadHistory(), 'api', 'f')!;
+  /** The sessions' change counter moved: a row was written. */
+  const writes = (act: () => unknown) => {
+    const before = revision('sessions');
+    act();
+    return revision('sessions') - before;
+  };
+
+  it('records the conversation, a new one in place of the last; only a change is written', () => {
+    saveHistory([row()]);
+    expect(writes(() => setSessionConversation('api', 'f', A))).toBe(1);
+    expect(now()).toEqual(row({ conversation: { id: A } }));
+    expect(writes(() => expect(setSessionConversation('api', 'f', A)).toBe(true))).toBe(0); // every later turn
+    expect(writes(() => setSessionConversation('api', 'f', B))).toBe(1);
+    expect(now().conversation).toEqual({ id: B });
+    expect(setSessionConversation('api', 'gone', A)).toBe(false);
+  });
+
+  it('`chat` is set when it runs in Chat, stays with that conversation back in the Terminal, and not with a new one', () => {
+    saveHistory([row({ conversation: { id: A } })]);
+    expect(writes(() => setSessionRunsIn('api', 'f', 'chat'))).toBe(1);
+    expect(now().runsIn).toBe('chat');
+    expect(writes(() => setSessionRunsIn('api', 'f', 'chat'))).toBe(0);
+    expect(writes(() => setSessionConversation('api', 'f', A))).toBe(1); // the same conversation, its first turn in Chat
+    expect(now().conversation).toEqual({ id: A, chat: true });
+
+    expect(writes(() => setSessionRunsIn('api', 'f', null))).toBe(1);
+    expect(now()).not.toHaveProperty('runsIn');
+    expect(writes(() => setSessionRunsIn('api', 'f', null))).toBe(0);
+    expect(writes(() => setSessionConversation('api', 'f', A))).toBe(0);
+    expect(now().conversation).toEqual({ id: A, chat: true });
+    setSessionConversation('api', 'f', B); // a /clear in the terminal
+    expect(now().conversation).toEqual({ id: B });
+    expect(setSessionRunsIn('api', 'gone', 'chat')).toBe(false);
+  });
+
+  it('`chat` said by the one that runs it there, whatever the session says by then (switched while its first turn started)', () => {
+    saveHistory([row()]);
+    expect(writes(() => setSessionConversation('api', 'f', A, true))).toBe(1);
+    expect(now().conversation).toEqual({ id: A, chat: true });
+  });
+
+  it('an id that is not a UUID is never recorded', () => {
+    saveHistory([row({ conversation: { id: A } })]);
+    for (const bad of ['', '--help', '../../x', `${A} `, `${A}/..`])
+      expect(writes(() => expect(setSessionConversation('api', 'f', bad)).toBe(false))).toBe(0);
+    expect(now().conversation).toEqual({ id: A });
+  });
+
+  it('a stored row is read by its shape, whichever way it is read: what is not one of these is dropped, the rest stays', () => {
+    const read = (extra: object) => {
+      saveHistory([row(extra)]);
+      const s = now();
+      expect(findSessionById(sessionIdFor(s))).toEqual(s);
+      return s;
+    };
+    expect(read({ runsIn: 'chat', conversation: { id: A, chat: true, more: 1 } })).toEqual(
+      row({ runsIn: 'chat', conversation: { id: A, chat: true } }),
+    );
+    expect(read({ runsIn: 'window', conversation: { id: A, chat: 'yes' }, title: 'mine' })).toEqual(
+      row({ conversation: { id: A }, title: 'mine' }),
+    );
+    for (const conversation of [{ id: '--help' }, { id: 7 }, { chat: true }, A, null, [A]]) expect(read({ conversation })).toEqual(row());
+    // One with a repo added to it (its own reader of the row).
+    saveHistory([row({ repos: ['api'], conversation: { id: '../x', chat: true } })]);
+    const added = appendSessionRepo(sessionIdFor(row()), 'web', '/w/api/web', undefined, {} as never);
+    expect(added?.session).not.toHaveProperty('conversation');
   });
 });
 

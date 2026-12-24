@@ -191,12 +191,19 @@ describe('a session on the echo agent, through the real modules — no Claude an
     const mine = agentsBySession(liveAgents(), loadHistory()).get(sessionIdFor(s)) ?? [];
     expect(summarizeAgents(mine, new Set())).toMatchObject({ inTerminal: 1, busy: false });
 
+    // It doesn't say which conversation it is in: nothing is recorded, and it resumes with its own flag.
+    const { recordConversation } = await import('../../../src/commands/hook.js');
+    recordConversation({ dir: wt, said: 'go', session_id: '0a1b2c3d-1111-4222-8333-444455556666' }, wt, echo);
+    expect(loadHistory()[0]).not.toHaveProperty('conversation');
+    const { resumeFor } = await import('../../../src/core/agents/index.js');
+    expect(resumeFor(echo, wt, { session: s })).toEqual({ resume: true });
+
     // The wire says which agent, and what work can do with it.
     const { sessionWire } = await import('../../../src/core/sessions/session-wire.js');
     expect(sessionWire(s).agent).toEqual({
       id: 'echo',
       name: 'Echo',
-      can: { read: true, hooks: true, live: true, answer: false, accounts: false },
+      can: { read: true, hooks: true, live: true, answer: false, accounts: false, chat: false },
     });
   });
 

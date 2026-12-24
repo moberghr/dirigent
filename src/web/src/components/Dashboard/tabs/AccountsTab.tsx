@@ -188,7 +188,7 @@ export function AccountsTab({ api = httpAccounts, startAdding, onAddingShown, Lo
         <Button
           onClick={() => act('restart-all', () => api.restartAll().then(setRestarted))}
           disabled={busy !== null}
-          title="Restarts every session's Claude on its own conversation, so each reads its settings, plugins and MCP servers again: an idle one at once, a working one when its turn ends. Use it after you turn a plugin on or off, or change Claude's setup."
+          title="Restarts every session's Claude on its own conversation, so each reads its settings, plugins and MCP servers again: an idle one at once, one at work when it is done. Use it after you turn a plugin on or off, or change Claude's setup."
         >
           {busy === 'restart-all' ? 'Restarting…' : 'Restart all Claudes'}
         </Button>

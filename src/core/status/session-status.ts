@@ -399,6 +399,19 @@ export async function markAgentEnded(sessionId: string, now: Date = new Date()):
   });
 }
 
+/**
+ * You stopped its turn in Chat. The agent goes on without a word of it: no hook fires for an interrupted turn, and none
+ * nudges without a terminal ("idle at its prompt"), so this is recorded as that nudge is. A turn that had ended by itself
+ * by then keeps what it said: it may ask you something.
+ */
+export async function markTurnStopped(sessionId: string, now: Date = new Date()): Promise<void> {
+  await updateStatus(sessionId, (prev) =>
+    prev && turnInProgress(prev)
+      ? { ...applyStatusEvent(prev, { kind: 'notification', type: 'idle_prompt' }, now), prevState: prev.state }
+      : prev,
+  );
+}
+
 /** Whether a SessionEnd's `reason` means the agent is gone. `clear` and `resume` end a conversation, not the agent. Pure. */
 export function agentEnded(reason: unknown): boolean {
   return reason !== 'clear' && reason !== 'resume';

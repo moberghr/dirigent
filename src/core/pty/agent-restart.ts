@@ -9,7 +9,8 @@ import { LATER_TEXT, restartCountsText } from './restart-view.js';
  * replaced its binary; a running Claude keeps the old one until it starts again),
  * or when asked. A restart is its agent stopped and started again in place,
  * resuming its conversation; never in the middle of a turn: a session working or
- * waiting on you restarts when its turn ends.
+ * waiting on you restarts when its turn ends. Nor while something it started runs
+ * in the background, unless you name that session: stopping the agent stops that.
  */
 
 /** Before this, an mtime isn't when the file was installed: npm unpacks every file dated 1985-10-26. */
@@ -94,6 +95,25 @@ export function busyForRestart(
   return lastOutputMs !== null && now - lastOutputMs < PRINTING_MS;
 }
 
+/**
+ * What an agent at its prompt still has running in the background (a build, tests, a workflow), in a few words; null:
+ * nothing. Reported: Claude Code had updated itself, and the restart onto the new version, ten seconds after a turn
+ * ended, killed the test run and the workflow that turn had left running (a workflow or a background agent Claude Code
+ * calls `busy`, which `busyForRestart` sees, once its state can be read: `hostedAgent`). Claude Code's own word for its process first
+ * (`shell`), then the commands its conversation started and that haven't ended (`commands`, asked only then); a
+ * conversation that can't be read says nothing, so it keeps no agent on its old version.
+ */
+export function backgroundForRestart(live: 'busy' | 'idle' | 'waiting' | 'shell' | null, commands: () => number): string | null {
+  if (live === 'shell') return 'a background command it started is still running';
+  let n: number;
+  try {
+    n = commands();
+  } catch {
+    return null;
+  }
+  return n > 0 ? `${n} background command${n === 1 ? '' : 's'} it started ${n === 1 ? 'is' : 'are'} still running` : null;
+}
+
 /** Which of `ids` restart now and which after their turn (working, or waiting on you). Pure. */
 export function restartPlan(ids: readonly string[], busy: (id: string) => boolean): { now: string[]; later: string[] } {
   const now: string[] = [];
@@ -111,8 +131,15 @@ export interface RestarterDeps {
   /** Working, or waiting on you: not now. `turnEnded`: its turn just ended (the Stop), so the final message it
    *  printed a moment ago isn't work going on. */
   busy: (id: string, opts?: { turnEnded?: boolean }) => boolean;
+  /** What it still runs in the background though its turn is over (`backgroundForRestart`): not now either, unless you
+   *  named it. Null: nothing. */
+  background?: (id: string) => string | null;
+  /** When its terminal last printed (what you type is drawn too); null: not known, or it has none. */
+  lastOutputMs?: (id: string) => number | null;
   /** Its agent runs in the host (a queued one stopped meanwhile needs nothing). */
   running: (id: string) => boolean;
+  /** False while the host doesn't answer: `running` then knows of nobody, so the waiting ones are left for the next look. */
+  hostAnswers?: () => boolean;
   /** What one request (or one turn's end) decided, at once: one Activity run, not one per session. */
   report?: (notes: RestartNote[]) => void;
   /** When the waiting ones are looked at next (the Activity panel's schedule); null when nothing waits. */
@@ -152,6 +179,8 @@ export function restartNotesSummary(notes: readonly RestartNote[]): string {
  *  long alone until the next look: you may be typing a prompt in it, which a restart would lose. */
 export const AUTO_RESTART_QUIET_MS = 5 * 60_000;
 
+const isQuiet = (lastOutputMs: number | null, now = Date.now()): boolean => now - (lastOutputMs ?? 0) >= AUTO_RESTART_QUIET_MS;
+
 /**
  * The agents an automatic restart moves onto the tool installed now: outdated ones (`outdatedPtys`) that are working
  * or waiting on you (the restarter keeps them for their turn's end), or idle with a terminal quiet for
@@ -169,7 +198,7 @@ export function autoRestartIds(
     toolInstalledAt,
   )
     .map((p) => p.id)
-    .filter((id) => busy(id) || now - (lastOutputMs(id) ?? 0) >= AUTO_RESTART_QUIET_MS);
+    .filter((id) => busy(id) || isQuiet(lastOutputMs(id), now));
 }
 
 /** While anything waits, how often it is looked at again: a turn whose end no hook reported, or a terminal that was
@@ -182,14 +211,25 @@ export const TURN_END_GRACE_MS = 10_000;
 /**
  * Restarts now what can go now, and the rest when their turn ends (`turnEnded`,
  * from the status hook — and once more a little later, should the status still
- * say working then) or on a later `retry` (a turn whose end no hook reported).
+ * say working then) or on a later `retry` (a turn whose end no hook reported,
+ * what it ran in the background ended). A session you `named` doesn't wait for its
+ * background work: a dev server its agent started never ends, and you asked for this one.
+ * One that did wait for it had its prompt free meanwhile, so you may be typing in it: it
+ * goes once its terminal is quiet, as an idle one does (`AUTO_RESTART_QUIET_MS`).
  * One restart per session at a time: asked again meanwhile, it shares that one's
  * outcome.
  */
 export function createRestarter(deps: RestarterDeps) {
-  const queued = new Set<string>();
+  /** The waiting ones. `named`: you named it; `atPrompt`: it waited for its background work, its prompt free. */
+  const queued = new Map<string, { named: boolean; atPrompt: boolean }>();
   const inFlight = new Map<string, Promise<OneRestart>>();
   const later = deps.later ?? ((fn: () => void, ms: number) => void setTimeout(fn, ms).unref?.());
+  /** Why it doesn't restart yet, as its note says it; null: it can. */
+  const waitsFor = (id: string, named: boolean, opts?: { turnEnded?: boolean }): { why: string; atPrompt: boolean } | null => {
+    if (deps.busy(id, opts)) return { why: `${LATER_TEXT} (it is working or waiting on you)`, atPrompt: false };
+    const background = named ? null : deps.background?.(id);
+    return background ? { why: `restarts when that ends (${background})`, atPrompt: true } : null;
+  };
 
   /** Restart one: how it went (a different way, on an older host), or why not. */
   const one = (id: string): Promise<OneRestart> => {
@@ -233,7 +273,7 @@ export function createRestarter(deps: RestarterDeps) {
   };
 
   /** Restart these (the caller found them running in the host: its list is fresh, `running` is a cache). */
-  const request = async (ids: readonly string[]): Promise<RestartOutcome> => {
+  const request = async (ids: readonly string[], opts?: { named?: boolean }): Promise<RestartOutcome> => {
     const notes: RestartNote[] = [];
     const folded: string[] = [];
     for (const id of ids) {
@@ -242,13 +282,15 @@ export function createRestarter(deps: RestarterDeps) {
       folded.push(id);
       notes.push({ id, text: `restarts with ${into} (no second restart)`, level: 'info' });
     }
-    const plan = restartPlan(
-      ids.filter((id) => !folded.includes(id)),
-      (id) => deps.busy(id),
-    );
+    // Once named, it stays so: asked for with the rest while it waits changes nothing.
+    const named = (id: string) => !!opts?.named || !!queued.get(id)?.named;
+    const rest = ids.filter((id) => !folded.includes(id));
+    const waits = new Map(rest.map((id) => [id, waitsFor(id, named(id))]));
+    const plan = restartPlan(rest, (id) => waits.get(id) !== null);
     for (const id of plan.later) {
-      queued.add(id);
-      notes.push({ id, text: `${LATER_TEXT} (it is working or waiting on you)`, level: 'info' });
+      const { why, atPrompt } = waits.get(id)!;
+      queued.set(id, { named: named(id), atPrompt: atPrompt || !!queued.get(id)?.atPrompt });
+      notes.push({ id, text: why, level: 'info' });
     }
     const { done, failed } = await run(plan.now, notes);
     finish(notes);
@@ -276,9 +318,10 @@ export function createRestarter(deps: RestarterDeps) {
 
   /** Restart the queued ones (or `only`) that can go now; a queued one stopped meanwhile is dropped. */
   const retry = async (only?: string, opts?: { turnEnded?: boolean }): Promise<void> => {
+    if (deps.hostAnswers?.() === false) return;
     const notes: RestartNote[] = [];
     const ready: string[] = [];
-    for (const id of [...queued]) {
+    for (const [id, entry] of [...queued]) {
       if (only !== undefined && id !== only) continue;
       if (!deps.running(id)) {
         queued.delete(id);
@@ -291,7 +334,9 @@ export function createRestarter(deps: RestarterDeps) {
         notes.push({ id, text: `no longer waits to restart: ${into} restarts it`, level: 'info' });
         continue;
       }
-      if (!deps.busy(id, opts)) ready.push(id);
+      const waits = waitsFor(id, entry.named, opts);
+      if (waits) entry.atPrompt ||= waits.atPrompt;
+      else if (entry.named || !entry.atPrompt || isQuiet(deps.lastOutputMs?.(id) ?? null)) ready.push(id);
     }
     await run(ready, notes);
     finish(notes);
@@ -305,7 +350,7 @@ export function createRestarter(deps: RestarterDeps) {
       if (!queued.has(id)) return;
       later(() => void retry(id, { turnEnded: true }).catch(() => {}), TURN_END_GRACE_MS);
     },
-    queued: (): string[] => [...queued],
+    queued: (): string[] => [...queued.keys()],
     /** Take one off the queue (it no longer waits for its turn); false when it wasn't waiting (not queued, or running now). */
     cancel: (id: string): boolean => {
       if (!queued.delete(id)) return false;
