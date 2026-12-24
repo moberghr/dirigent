@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 
@@ -27,6 +28,16 @@ vi.mock('../../../src/core/diff/checkpoint-summary.js', async (orig) => ({
   ...(await orig<typeof import('../../../src/core/diff/checkpoint-summary.js')>()),
   internalRunPids: () => internal.pids,
 }));
+const marks = vi.hoisted(() => ({ fail: false }));
+vi.mock('../../../src/core/status/session-status.js', async (orig) => {
+  const own = await orig<typeof import('../../../src/core/status/session-status.js')>();
+  const failing = <A extends unknown[], R>(what: string, real: (...a: A) => Promise<R>) =>
+    (async (...a: A) => {
+      if (marks.fail) throw new Error(`no room for ${what}`);
+      return real(...a);
+    }) as typeof real;
+  return { ...own, markTurnStopped: failing('the turn', own.markTurnStopped), markAgentStopped: failing('the stop', own.markAgentStopped) };
+});
 import { mountSessionControlRoutes, runsOutside, type ControlDeps } from '../../../src/server/routes/session-control-routes.js';
 import { saveHistory, type WorktreeSession } from '../../../src/core/sessions/history.js';
 import { sessionIdFor } from '../../../src/core/sessions/session-id.js';
@@ -35,6 +46,7 @@ import { readStatus, recordStatusEvent, turnInProgress } from '../../../src/core
 import { stillUnsafeMessage } from '../../../src/core/sessions/legacy-unsafe.js';
 import { LOOP_AFTER } from '../../../src/core/sessions/message-threads.js';
 import { purgeSessionRows, withDb } from '../../../src/core/platform/db.js';
+import { getLogPath } from '../../../src/core/platform/logger.js';
 import type { MessageHoldsWire, SendWire } from '../../../src/core/api-types.js';
 
 /** POST …/send, …/agent/start, …/agent/stop and GET …/screen, with the PTY host and comment route faked. */
@@ -219,6 +231,21 @@ describe('POST /api/sessions/:id/agent/start | stop', () => {
       expect(readStatus(id)?.stoppedAt).toEqual(expect.any(String));
     } finally {
       pool.runs = false;
+    }
+  });
+
+  it('stop: one that couldn’t be recorded has stopped all the same, and is in the debug log', async () => {
+    saveHistory([s]);
+    const a = new Hono();
+    mountSessionControlRoutes(a, { broadcast: () => {}, deps: { runningOutside: () => false } });
+    pool.runs = marks.fail = true;
+    try {
+      expect(await (await post(a, `/api/sessions/${id}/agent/stop`)).json()).toEqual({ how: 'stopped' });
+      const log = fs.readFileSync(getLogPath(), 'utf-8');
+      expect(log).toMatch(/the turn a stop cut off.*no room for the turn/);
+      expect(log).toMatch(/record a stop.*no room for the stop/);
+    } finally {
+      pool.runs = marks.fail = false;
     }
   });
 

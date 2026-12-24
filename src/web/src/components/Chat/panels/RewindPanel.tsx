@@ -67,6 +67,7 @@ function Before({ messageId, message, toList }: { messageId: string; message: Yo
       : goesOn !== undefined
         ? `“${inPlain(goesOn)}” still runs in the background and could change them again. Wait for it to end, or close this and stop it in its line above the message box: then files can be put back.`
         : null,
+    false, // files it no longer names are not to be put back
   );
   const { wrong, tell, done } = useOutcome();
   const [doing, setDoing] = useState(false);
@@ -96,7 +97,8 @@ function Before({ messageId, message, toList }: { messageId: string; message: Yo
             Pick another message
           </Button>
           {files.length > 0 && (
-            <Button size="sm" variant="danger" disabled={!!closed || doing} onClick={() => void putBack()}>
+            // Not on the second click of a double click: other files can stand here by then, and you haven't read those.
+            <Button size="sm" variant="danger" disabled={!!closed || doing} onClick={(e) => e.detail < 2 && void putBack()}>
               {doing ? 'Putting back…' : files.length === 1 ? 'Put this file back' : 'Put these files back'}
             </Button>
           )}

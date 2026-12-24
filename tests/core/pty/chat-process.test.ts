@@ -26,10 +26,17 @@ import { savePastedImage, pastedImagePath } from '../../../src/core/sessions/pas
 import { readReadings, usageDir } from '../../../src/core/usage/usage-store.js';
 import { isAlive, killTree, runAll } from '../../functional/fixtures/processes.js';
 
-const kill = vi.hoisted(() => ({ fails: false }));
+const kill = vi.hoisted(() => ({ fails: false, refused: false }));
 vi.mock('../../../src/core/platform/process.js', async (original) => {
   const own = await original<typeof import('../../../src/core/platform/process.js')>();
-  return { ...own, killTree: (pid: number) => !kill.fails && own.killTree(pid) };
+  return {
+    ...own,
+    killTree: (pid: number) => !kill.fails && own.killTree(pid),
+    killTreeAsync: async (pid: number) => {
+      if (kill.refused) throw new Error('spawn EPERM');
+      return !kill.fails && own.killTreeAsync(pid);
+    },
+  };
 });
 
 /**
@@ -72,7 +79,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   vi.useRealTimers();
-  kill.fails = false;
+  kill.fails = kill.refused = false;
   if (fs.existsSync(pids)) started.push(...fs.readFileSync(pids, 'utf-8').split('\n').filter(Boolean).map(Number));
   await runAll([...started.map((pid) => () => killTree(pid)), () => fs.rmSync(getConfigPath(), { force: true })]);
 });
@@ -1217,6 +1224,24 @@ describe('its end', () => {
     kill.fails = true;
     c.process.dispose('now');
     expect(debugLog()).toContain(`its process ${c.process.pty.pid} couldn't be ended`);
+  });
+
+  it('…and so is one that had its time to end by itself, also when Windows can’t even start taskkill: that never ends the host', async () => {
+    const outlives = async () => {
+      const c = await ready();
+      await c.say('stay');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      c.process.dispose();
+      vi.advanceTimersByTime(2000);
+      vi.useRealTimers();
+      return c.process.pty.pid;
+    };
+    kill.fails = true;
+    const pid = await outlives();
+    await vi.waitFor(() => expect(debugLog()).toContain(`its process ${pid} couldn't be ended`));
+    kill.refused = true;
+    await outlives();
+    await vi.waitFor(() => expect(debugLog()).toMatch(/stop Claude Code: spawn EPERM/));
   });
 
   it('what waits and what is taken is lost with it, said in the last state; what was done stays so', async () => {

@@ -714,6 +714,60 @@ describe('ChatPanels', () => {
       expect(page.store.view().act).toHaveBeenCalledExactlyOnceWith({ do: 'rewind', messageId: 'm1' });
     });
 
+    it('nor the same files with other lines in them, which you may have written since', async () => {
+      const ask = vi.fn(async () => ({ ok: true, answer: { ...rewind, removed: 13 } }) as unknown);
+      ask.mockResolvedValueOnce({ ok: true, answer: rewind });
+      const page = await open(at, { yours, ask: ask as unknown as Chat['ask'] });
+      await click(button('Put these files back'));
+      expect(page.store.view().act).not.toHaveBeenCalled();
+      expect(said()).toContain('4 lines come back, 13 go.');
+    });
+
+    it('the second click of a double click puts nothing back: what stands there by then you haven’t read', async () => {
+      const ask = vi.fn(async () => ({ ok: true, answer: { ...rewind, files: ['src/mine.ts'] } }) as unknown);
+      ask.mockResolvedValueOnce({ ok: true, answer: rewind });
+      const page = await open(at, { yours, ask: ask as unknown as Chat['ask'] });
+      await click(button('Put these files back'));
+      expect(rows()).toEqual(['src/mine.ts']);
+      const put = button('Put this file back');
+      await act(async () => void put.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 })));
+      expect(page.store.view().act).not.toHaveBeenCalled();
+      await click(put);
+      expect(page.store.view().act).toHaveBeenCalledTimes(1);
+    });
+
+    it('pressed again while it asks once more, it is done once', async () => {
+      const ask = vi.fn(async () => ({ ok: true, answer: rewind }) as unknown);
+      const page = await open(at, { yours, ask: ask as unknown as Chat['ask'] });
+      let tell = (_: unknown): void => {};
+      ask.mockReturnValueOnce(new Promise((resolve) => (tell = resolve)));
+      const put = button('Put these files back');
+      await click(put);
+      await click(put);
+      expect(ask).toHaveBeenCalledTimes(2);
+      await act(async () => tell({ ok: true, answer: rewind }));
+      expect(page.store.view().act).toHaveBeenCalledTimes(1);
+    });
+
+    it('changed, and it doesn’t say what it is now: the old files are gone with their button, and why is said', async () => {
+      const ask = vi.fn(async () => ({ ok: true, answer: { ...rewind, files: ['src/mine.ts'] } }) as unknown);
+      ask.mockResolvedValueOnce({ ok: true, answer: rewind });
+      const page = await open(at, { yours, ask: ask as unknown as Chat['ask'] });
+      ask.mockResolvedValueOnce({ ok: true, answer: { ...rewind, files: ['src/mine.ts'] } });
+      ask.mockResolvedValueOnce({ ok: false, error: 'it did not answer' });
+      await click(button('Put these files back'));
+      expect([rows(), $('.wd-btn-danger')]).toEqual([[], null]);
+      expect(said()).toContain('it did not answer');
+      expect(said()).toContain('Nothing was put back');
+      let tell = (_: unknown): void => {};
+      ask.mockReturnValueOnce(new Promise((resolve) => (tell = resolve)));
+      await click(button('Try again'));
+      expect([said().includes('Asking Claude'), rows(), $('.wd-btn-danger')]).toEqual([true, [], null]);
+      await act(async () => tell({ ok: true, answer: { ...rewind, files: ['src/mine.ts'] } }));
+      expect(rows()).toEqual(['src/mine.ts']);
+      expect(page.store.view().act).not.toHaveBeenCalled();
+    });
+
     it('nor while a subagent or a workflow runs on in the background: it is named, and has a Stop of its own; a command isn’t in the way', async () => {
       const ask = answers({ rewind });
       const task = { id: 't1', name: 'Tidy <b>up</b>', background: true, is: 'running' as const, startedAt: '2026-12-24T10:00:00Z' };

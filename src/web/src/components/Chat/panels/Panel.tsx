@@ -169,12 +169,15 @@ export interface Answer<A> {
   away: string | null;
   /** Why it didn't answer. */
   error: string | null;
-  /** Ask it (once more). What it said before stays until then, but not once it can't be asked: what it does then may change it. */
+  /** Ask it (once more). What it said before is gone in any case once it can't be asked: what it does then may change it. */
   again: () => void;
 }
 
-/** What its agent says to a question. Asked at once, or as soon as it can be; `not`: why it isn't to be asked now. */
-export function useAnswer<Q extends ChatQuery>(question: Q, not: string | null = null): Answer<ChatQueryAnswer<Q>> {
+/**
+ * What its agent says to a question. Asked at once, or as soon as it can be; `not`: why it isn't to be asked now. `keeps`: what it
+ * said before stands while it is asked again, and when it doesn't answer then.
+ */
+export function useAnswer<Q extends ChatQuery>(question: Q, not: string | null = null, keeps = true): Answer<ChatQueryAnswer<Q>> {
   const { ask } = useChatActs();
   const away = useAway() ?? not;
   const [heard, setHeard] = useState<{ answer: ChatQueryAnswer<Q> | null; error: string | null }>({ answer: null, error: null });
@@ -184,16 +187,16 @@ export function useAnswer<Q extends ChatQuery>(question: Q, not: string | null =
     if (away) return setHeard({ answer: null, error: null });
     let gone = false;
     void ask(JSON.parse(asked) as Q).then((h) => {
-      if (!gone) setHeard((was) => (h.ok ? { answer: h.answer, error: null } : { ...was, error: h.error }));
+      if (!gone) setHeard((was) => (h.ok ? { answer: h.answer, error: null } : { answer: keeps ? was.answer : null, error: h.error }));
     });
     return () => {
       gone = true;
     };
-  }, [ask, asked, away, n]);
+  }, [ask, asked, away, keeps, n]);
   const again = useCallback(() => {
-    setHeard((was) => ({ ...was, error: null }));
+    setHeard((was) => ({ answer: keeps ? was.answer : null, error: null }));
     setN((was) => was + 1);
-  }, []);
+  }, [keeps]);
   return { ...heard, away, again };
 }
 

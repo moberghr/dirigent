@@ -115,14 +115,18 @@ function runs(pid: number): boolean {
 }
 
 function askLater(pid: number): Promise<string | null> {
-  return new Promise((resolve) =>
-    execFile(
-      programPath('tasklist'),
-      ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'],
-      { encoding: 'utf-8', windowsHide: true, timeout: 20_000 },
-      (err, stdout) => resolve(err ? null : (parseProcessTable(stdout, true).get(pid) ?? null)),
-    ),
-  );
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        programPath('tasklist'),
+        ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'],
+        { encoding: 'utf-8', windowsHide: true, timeout: 20_000 },
+        (err, stdout) => resolve(err ? null : (parseProcessTable(stdout, true).get(pid) ?? null)),
+      );
+    } catch {
+      resolve(null); // it couldn't even be started (access denied): Node throws that here
+    }
+  });
 }
 
 export const pidNames = createPidNames({

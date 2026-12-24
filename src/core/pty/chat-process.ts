@@ -737,7 +737,11 @@ export class ChatProcess {
   private killAfter(ms: number): void {
     this.killTimer ??= setTimeout(() => {
       // Ours for certain: its exit isn't collected yet, so its pid is nobody else's. Without blocking the other sessions.
-      if (!this.childEnded()) void killTreeAsync(this.pty.pid).then((ok) => this.killed(ok));
+      // Caught: it throws where Windows can't start taskkill, and a rejection nobody takes ends the host with every agent.
+      if (!this.childEnded())
+        void killTreeAsync(this.pty.pid)
+          .then((ok) => this.killed(ok))
+          .catch(swallow(`stop ${this.name}`));
     }, ms);
   }
 
