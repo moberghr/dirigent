@@ -8,7 +8,7 @@ import { isGitRepo } from '../core/git/git.js';
 import { KNOWN_TOOLS } from '../core/platform/ai-launcher.js';
 import { setupCompletions, printCompletionResults, printManualInstructions } from './shared/setup-completions.js';
 import { DEFAULT_COPY_FILES, suggestFolders } from '../core/setup/first-run.js';
-import { enrollProblem, scanForRepos, suggestAlias } from '../core/worktree/repo-scan.js';
+import { enrollProblem, samePathKey, scanForRepos, suggestAlias } from '../core/worktree/repo-scan.js';
 import { chooseWorktreesRoot } from '../core/worktree/worktrees-root.js';
 import { editConfig } from '../core/worktree/repo-admin.js';
 
@@ -26,6 +26,7 @@ export const initCommand: CommandModule = {
     const reconfiguring = config !== null;
     // What is answered below, for a config that exists already: only these are written to it.
     const addedRepos: Record<string, string> = {};
+    const reposBefore = { ...config?.repos };
     let scanRoots: string[] | undefined;
 
     if (config) {
@@ -176,12 +177,20 @@ export const initCommand: CommandModule = {
     // Save configuration. The questions take a while: whatever else changed the file meanwhile (the dashboard) is kept.
     if (reconfiguring) {
       const { worktreesRoot, aiCommand } = config;
+      const skipped: string[] = [];
       await editConfig((raw) => {
         raw.worktreesRoot = worktreesRoot;
         raw.aiCommand = aiCommand;
         if (scanRoots) raw.scanRoots = scanRoots;
-        Object.assign(raw.repos!, addedRepos);
+        // A repo enrolled since the questions began keeps its alias, and isn't listed a second time.
+        const since = Object.entries(raw.repos!).filter(([alias, p]) => reposBefore[alias] !== p);
+        for (const [alias, p] of Object.entries(addedRepos)) {
+          const clash = since.find(([a, q]) => a === alias || samePathKey(q) === samePathKey(p));
+          if (clash) skipped.push(`  Skipped ${p}: “${clash[0]}” was added meanwhile, for ${clash[1]}`);
+          else raw.repos![alias] = p;
+        }
       });
+      for (const line of skipped) console.log(chalk.yellow(line));
     } else saveConfig(config);
 
     console.log('');

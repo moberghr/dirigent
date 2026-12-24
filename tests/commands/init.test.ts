@@ -100,4 +100,20 @@ describe('dirigent init', () => {
     expect(raw.keys).toEqual({ newSession: 'n' });
     expect(raw.scanRoots).toEqual([repos]);
   });
+
+  it('leaves a repo the dashboard enrolled meanwhile as it is', async () => {
+    const repos = path.join(home, 'source', 'repos');
+    saveConfig({ worktreesRoot: path.join(home, 'wt'), repos: {}, groups: {}, copyFiles: [] });
+    const meanwhile = { web: path.join(home, 'elsewhere', 'web'), backend: path.join(repos, 'api') };
+    asked.whileAsking = () => {
+      const raw = JSON.parse(fs.readFileSync(getConfigPath(), 'utf8')) as Record<string, unknown>;
+      fs.writeFileSync(getConfigPath(), JSON.stringify({ ...raw, repos: meanwhile }));
+    };
+    // Reconfigure; tick a repo whose alias is taken by now, and one enrolled under another alias; none by path.
+    answers.input = [];
+    answers.checkbox = [[path.join(repos, 'web'), path.join(repos, 'api')]];
+    answers.confirm = [true, false, false];
+    await (initCommand.handler as () => Promise<void>)();
+    expect(loadConfig()!.repos).toEqual(meanwhile);
+  });
 });
