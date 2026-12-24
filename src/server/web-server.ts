@@ -12,6 +12,7 @@ import type { SessionLocalReviewWire, SessionPlanWire } from '../core/api-types.
 import fs from 'node:fs';
 import { mountChatRoutes } from './routes/chat-routes.js';
 import { mountSessionControlRoutes } from './routes/session-control-routes.js';
+import { heldCounts } from '../core/sessions/message-threads.js';
 import { mountChildRoutes } from './routes/child-routes.js';
 import { defaultRunner } from '../core/pr/ship.js';
 import type { NotifyEvent } from '../core/api-types.js';
@@ -484,6 +485,8 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       // Who started whom (session-children.ts): one read for the whole list; the rail nests a child under it.
       const parents = bestEffort('read who started which session', () => allParents(), new Map()) ?? new Map();
       const blocks = allBlocks();
+      // Messages between two sessions' agents held for you (message-threads.ts): both rows say so.
+      const held = bestEffort('read the held messages', () => heldCounts(), new Map<string, number>()) ?? new Map<string, number>();
       const branchRecords = allSessionBranches();
       const live = new Set(history.filter((x) => !x.archivedAt).map((x) => sessionIdFor(x)));
       // Stacked sessions (stack.ts): behind and Update measure against the parent.
@@ -522,6 +525,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
                 prStageFor: (id) => prStageWire(prWatch.state(id), (k) => stageSeen(id).has(k)),
                 branchesFor: (id, s) => sessionBranches.wire(s, branchRecords.get(id), prWatch.state(id)),
                 replyDraftsFor: (id) => drafts.get(id) ?? 0,
+                heldMessagesFor: (id) => held.get(id) ?? 0,
                 hasNote: (id) => noted.has(id),
                 startedByFor: (id) => parents.get(id)?.parentId ?? null,
                 blockedByFor: (id) =>
@@ -627,7 +631,12 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   });
 
   // Driving a session from outside its terminal: send, start, stop, its screen (`dirigent send` …).
-  mountSessionControlRoutes(app, { broadcast, switching: (id) => chats.switching(id) });
+  mountSessionControlRoutes(app, {
+    broadcast,
+    switching: (id) => chats.switching(id),
+    // The status routes own presence once they are mounted (below).
+    notify: (event, name) => (statusNotify ? statusNotify.notify(event, name) : broadcast('notify', event)),
+  });
 
   // A session in Chat: its conversation, messages, answers, stop, model and mode; and the switch between Terminal and Chat.
   const chats = mountChatRoutes(app, {

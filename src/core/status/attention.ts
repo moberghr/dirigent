@@ -66,6 +66,8 @@ export interface InboxSubject {
   localReview?: { status: string; seen?: boolean } | null;
   /** Its plan (the session's Plan tab): where it stands, and whether you have looked since it came in. */
   plan?: { status: 'none' | 'review' | 'changes' | 'approved'; seen?: boolean } | null;
+  /** Messages between it and another session's agent held for you (message-threads.ts): both sessions say so. */
+  heldMessages?: number;
 }
 
 /**
@@ -91,6 +93,7 @@ export function planWantsYou(s: Pick<InboxSubject, 'plan'>): boolean {
  * says only what Claude is doing). Most pressing first:
  *   turn     — its Claude finished a turn you haven't looked at (to review)
  *   plan     — its plan waits for your review (it holds the agent)
+ *   held     — messages between it and another session are held: they went back and forth with no file changed
  *   reply    — replies drafted to its PR's review threads, waiting for your Post
  *   thread   — review threads on its open PRs whose last word isn't yours
  *   conflict — a PR of it conflicts with its base
@@ -100,7 +103,7 @@ export function planWantsYou(s: Pick<InboxSubject, 'plan'>): boolean {
  * Every view reads this one list (the rail's badge, the header's Needs you
  * line, the Sessions table, the Inbox), so they can't disagree.
  */
-export type OwedKind = 'turn' | 'plan' | 'reply' | 'thread' | 'conflict' | 'checks' | 'merge' | 'review';
+export type OwedKind = 'turn' | 'plan' | 'held' | 'reply' | 'thread' | 'conflict' | 'checks' | 'merge' | 'review';
 export interface Owed {
   kind: OwedKind;
   count: number;
@@ -109,13 +112,15 @@ export interface Owed {
 const OPEN_PR = (k: string) => k !== 'merged' && k !== 'closed';
 
 export function owedToYou(
-  s: Pick<InboxSubject, 'attention' | 'openReviewThreads' | 'replyDrafts' | 'prStage' | 'localReview' | 'plan'>,
+  s: Pick<InboxSubject, 'attention' | 'openReviewThreads' | 'replyDrafts' | 'prStage' | 'localReview' | 'plan' | 'heldMessages'>,
 ): Owed[] {
   const out: Owed[] = [];
   // Finished, and you haven't looked: yours to review — not something its Claude is doing (reported: it took the icon).
   if (s.attention?.state === 'idle' && !s.attention.seen) out.push({ kind: 'turn', count: 1 });
   // Its agent waits on it: before anything on its PRs.
   if (planWantsYou(s)) out.push({ kind: 'plan', count: 1 });
+  // Two agents stand still until you release or drop them.
+  if ((s.heldMessages ?? 0) > 0) out.push({ kind: 'held', count: s.heldMessages! });
   if ((s.replyDrafts ?? 0) > 0) out.push({ kind: 'reply', count: s.replyDrafts! });
   if ((s.openReviewThreads ?? 0) > 0) out.push({ kind: 'thread', count: s.openReviewThreads! });
   if (reviewWantsYou(s)) out.push({ kind: 'review', count: 1 });
@@ -134,12 +139,19 @@ export function owedToYou(
 }
 
 /**
- * It wants you in the Inbox for what it owes you: a plan to review, replies
+ * It wants you in the Inbox for what it owes you: a plan to review, messages held between it and another session, replies
  * to post and unanswered threads until they're done; its PR's state (ready,
  * conflict, failing) until you've looked at that stage (`prWantsYou`).
  */
 export function owedInInbox(s: InboxSubject): boolean {
-  return planWantsYou(s) || (s.replyDrafts ?? 0) > 0 || (s.openReviewThreads ?? 0) > 0 || prWantsYou(s) || reviewWantsYou(s);
+  return (
+    planWantsYou(s) ||
+    (s.heldMessages ?? 0) > 0 ||
+    (s.replyDrafts ?? 0) > 0 ||
+    (s.openReviewThreads ?? 0) > 0 ||
+    prWantsYou(s) ||
+    reviewWantsYou(s)
+  );
 }
 
 /**

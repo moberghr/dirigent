@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { installConsoleLogger, debug } from './core/platform/logger.js';
 import { getConfigDir } from './core/platform/config.js';
+import { surviveParseThrow } from './core/pty/parse-guard.js';
 
 // Install debug logging — all console.log/error/warn also write to ~/.work/debug.log
 installConsoleLogger();
@@ -26,6 +27,8 @@ function handleFatalError(err: unknown): void {
     }
     return;
   }
+  // A terminal parse that threw in the PTY host: that screen copy is rebuilt, the agents keep running (parse-guard.ts).
+  if (surviveParseThrow(err)) return;
   try {
     const msg = err instanceof Error ? err.stack || err.message : String(err);
     fs.appendFileSync(path.join(getConfigDir(), 'debug.log'), `${new Date().toISOString()} [FATAL] handleFatalError: ${msg}\n`);

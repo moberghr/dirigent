@@ -49,7 +49,7 @@ export const showCommand: CommandModule = {
       .positional('file', {
         type: 'string',
         describe:
-          "The file to show: in this session's folders, or its agent's scratch folder (Markdown rendered, HTML drawn sandboxed, an image drawn, the rest as text). With --code: where to open, file[:line]",
+          "The file to show: in this session's folders, or its agent's scratch folder (Markdown rendered, HTML drawn sandboxed, an image or a PDF drawn, a CSV or TSV as a table, a video played, the rest as text). With --code: where to open, file[:line]",
       })
       .option('diff', { type: 'boolean', describe: "Show the session's Diff beside the terminal" })
       .option('review', { type: 'boolean', describe: "Show the session's Review beside the terminal" })

@@ -191,6 +191,8 @@ export interface SessionSummary {
   openReviewThreads?: number;
   /** Replies its Claude drafted on those threads, for you to post. */
   replyDrafts?: number;
+  /** Messages between it and another session's agent held for you (message-threads.ts). */
+  heldMessages?: number;
   /** Where its pull request stands (pr-stage.ts); `seen` once you looked at it there. */
   prStage?: import('../../../core/api-types.js').PrStageWire;
   /** Its own review (its Review tab): being prepared, ready or failed, and whether you have looked since. */
@@ -907,6 +909,11 @@ export function fetchSessionHistory(
   }));
 }
 
+/** The Ctrl+K pane opened: `fresh` when the server ended a conversation gone quiet (attach again: a new one starts). */
+export function assistantOpened(): Promise<{ fresh: boolean }> {
+  return postJson('/api/assistant/open', {});
+}
+
 /** What the dashboard shows, for the Ctrl+K assistant's context. */
 export function reportAssistantView(view: AssistantView): Promise<{ ok: true }> {
   return postJson('/api/assistant/context', view);
@@ -1365,6 +1372,29 @@ export async function askClaudeToFixCi(sessionId: string, prUrl: string): Promis
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? `${res.status} ${res.statusText}`);
   }
+}
+
+/** Messages between two sessions' agents held for you (message-threads.ts). */
+export async function fetchMessageHolds(): Promise<import('../../../core/api-types.js').MessageHoldsWire> {
+  const res = await fetch('/api/message-holds');
+  if (!res.ok) throw new Error(`failed (${res.status})`);
+  return (await res.json()) as import('../../../core/api-types.js').MessageHoldsWire;
+}
+
+/** Hand a pair's held messages over (`release`) or forget them (`drop`). */
+export async function actOnMessageHolds(
+  act: 'release' | 'drop',
+  a: string,
+  b: string,
+): Promise<import('../../../core/api-types.js').MessageHoldsActWire> {
+  const res = await fetch(`/api/message-holds/${act}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ a, b }),
+  });
+  const body = (await res.json().catch(() => ({}))) as import('../../../core/api-types.js').MessageHoldsActWire & { error?: string };
+  if (!res.ok) throw new Error(body.error ?? `failed (${res.status})`);
+  return body;
 }
 
 /** Stop a session's background commands (its agent at its prompt): what was stopped. */

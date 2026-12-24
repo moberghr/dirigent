@@ -30,7 +30,13 @@ import { setSessionConversation } from '../core/sessions/history.js';
 import { agentEnded, markAgentEnded, readStatus, recordStatusEvent, type StatusEvent } from '../core/status/session-status.js';
 import { recordCheckedOutBranches } from '../core/sessions/session-branches.js';
 import { bestEffort, bestEffortAsync, logSwallowed } from '../core/platform/best-effort.js';
-import { assistantContextDay, assistantContextMonth, assistantContextReview, readAssistantContext } from '../core/agents/assistant.js';
+import {
+  assistantContextDay,
+  assistantContextMonth,
+  assistantContextReview,
+  noteAssistantPrompt,
+  readAssistantContext,
+} from '../core/agents/assistant.js';
 import { agentById, type AgentAdapter, type TurnEdge } from '../core/agents/index.js';
 
 /**
@@ -605,6 +611,12 @@ async function handleHook(event: HookEvent, agentId = 'claude'): Promise<void> {
     // own folder): stdout becomes context for the prompt — what the user is
     // looking at in the dashboard.
     if (event === 'assistant-context') {
+      // When you last asked it something: an open after a long quiet starts a new conversation (assistant.ts).
+      try {
+        noteAssistantPrompt();
+      } catch (err) {
+        logSwallowed('assistant: note the prompt', err);
+      }
       const text = readAssistantContext(Date.now(), await assistantViewNow());
       if (text) process.stdout.write(text + '\n');
       return;

@@ -131,9 +131,10 @@ export const childCommand: CommandModule = {
       if (!msg?.trim()) return fail('Give the message with -m "…".');
       const r = await callWorkWeb<SendWire>('POST', `/api/sessions/${childId}/send`, {
         text: coordinatorMessage(me.title?.trim() || label(me), msg),
+        from: myId,
       });
       if (!r.ok) return fail(r.error);
-      console.log(`${label(child)}: ${sendHowText(r.body.how, r.body.held, { inChat: inChat(child) })}`);
+      console.log(`${label(child)}: ${sendHowText(r.body.how, r.body.held, { inChat: inChat(child), repeat: r.body.repeat })}`);
       return;
     }
 

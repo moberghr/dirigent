@@ -22,6 +22,8 @@ export function waitingTab(s: InboxSubject): WaitingTab {
   if (rank === 1) return { sub: 'diff', lastTurn: true };
   if (rank !== 2) return { sub: 'term', lastTurn: false };
   if (planWantsYou(s)) return { sub: 'plan', lastTurn: false };
+  // Held messages: the strip under its header has them, whatever tab is open; its terminal is where they would go.
+  if ((s.heldMessages ?? 0) > 0) return { sub: 'term', lastTurn: false };
   const reviewOnly = reviewWantsYou(s) && !s.openReviewThreads && !s.replyDrafts && !prWantsYou(s);
   return { sub: reviewOnly ? 'review' : 'pr', lastTurn: false };
 }

@@ -315,6 +315,8 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
   app.get('/api/sessions/:id/show/image', (c) => c.json({ error: 'it shows no image' }, 404));
   app.get('/api/sessions/:id/show/text', (c) => c.json({ error: 'it shows no scratch file' }, 404));
   app.get('/api/sessions/:id/show/page', (c) => c.json({ error: 'it shows no page' }, 404));
+  app.get('/api/sessions/:id/show/pdf', (c) => c.json({ error: 'it shows no PDF' }, 404));
+  app.get('/api/sessions/:id/show/video', (c) => c.json({ error: 'it shows no video' }, 404));
   // A session's own changes as a review (made up: the demo's PR review, as local changes), prepared on a click.
   // One session's review is ready before you look (no PR yet): what its Needs-you bar says, and where it points.
   const localReviews = new Set<string>(['demo-api-feat-invoice-export']);
@@ -922,6 +924,10 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     broadcast({ event: 'comments-changed', data: { sessionId: id, id: comment.id } });
     return c.json({ how: 'typed', sentAt });
   });
+  // Nothing is ever held in the demo (message-threads.ts): its sessions' agents don't write to each other.
+  app.get('/api/message-holds', (c) => c.json({ holds: [], labels: {} }));
+  app.post('/api/message-holds/release', (c) => c.json({ done: 0, left: 0 }));
+  app.post('/api/message-holds/drop', (c) => c.json({ done: 0, left: 0 }));
   app.post('/api/sessions/:id/agent/start', (c) => (scenario.comments(c.req.param('id')) ? c.json({ how: 'running' }) : notFound(c)));
   app.post('/api/sessions/:id/agent/stop', (c) => (scenario.comments(c.req.param('id')) ? c.json({ how: 'stopped' }) : notFound(c)));
   // Nothing really runs in the demo: Stop on a background command finds none.
@@ -1379,6 +1385,8 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     scenario.setAssistantView(`the ${body.tab} tab${typeof body.sessionId === 'string' ? ` (session ${body.sessionId})` : ''}`);
     return c.json({ ok: true });
   });
+  // The pretend assistant has no conversation to end.
+  app.post('/api/assistant/open', (c) => c.json({ fresh: false }));
   app.get('/api/cleanup', (c) => c.json(scenario.cleanup()));
   app.post('/api/cleanup/scan', (c) => c.json(scenario.cleanupScan()));
   app.post('/api/cleanup/apply', async (c) => {

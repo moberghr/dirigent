@@ -80,6 +80,7 @@ dirigent timesheet set <day> KEY=HOURS… | reset <day> | off <day> [--undo] | g
 dirigent read [target] [branch] [--last N] [--json]    # A session's latest messages — yours, its agent's, its tool calls (agents/: read through the agent interface)
 dirigent screen [target] [branch]                      # Its terminal as plain text, as it is now (PTY host; starts nothing). Refused for a session in Chat, which has none: `dirigent read`
 dirigent send [target] [branch] -m "…"|--file f [--wait] [--timeout 15m]  # A message to its agent now: typed in when idle in the host, its Claude started when not running, its next turn otherwise; --wait prints the reply
+dirigent holds [--json] | --release|--drop <alias> <branch> <alias> <branch>  # Messages between two sessions' agents held because they went back and forth with no file changed; release (delivered in order) or drop them: yours, refused from an agent's shell
 dirigent wait [target] [branch] [--timeout 15m] [--json]  # Until it finishes its turn or asks you something (exit 2 on timeout)
 dirigent start|stop [target] [branch]                  # Start its agent in the PTY host (resuming its conversation; an archived one is restored first) / stop it
 dirigent restart [target] [branch] [--outdated|--all]  # Restart agents in place (conversation resumed, terminals kept): now when idle, when it is done when working or waiting on you (with --outdated or --all also when what it runs in the background has ended); --outdated = the ones running a version from before their tool updated. Never pre-allowed

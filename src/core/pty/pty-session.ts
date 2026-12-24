@@ -154,6 +154,17 @@ export function terminalEnv(env: Record<string, string>, platform: NodeJS.Platfo
 }
 
 /**
+ * What a session's PTY starts with: its environment (the host's own without one) as `cleanEnv` and `terminalEnv` leave
+ * it, plus what the agent needs set to draw its best here (`terminalDefaults`) where the environment doesn't say. Only
+ * for the agent itself: a PTY running another command (a login terminal; no `aiOptions`) isn't one.
+ */
+export function sessionEnv(aiOptions?: { tool: { cmd: string }; env?: Record<string, string | undefined> }): Record<string, string> {
+  const launch = agentById(aiOptions?.tool.cmd ?? 'claude').launch;
+  const own = Object.entries(launch.cleanEnv(aiOptions?.env ?? process.env)).filter((e): e is [string, string] => e[1] != null);
+  return { ...(aiOptions ? launch.terminalDefaults : undefined), ...terminalEnv(Object.fromEntries(own)) };
+}
+
+/**
  * A UTF-8 character encoding for a terminal whose environment names no locale (reported: a table copied from a
  * session pasted as `‚îå‚îÄ Bygg√∞ab√≥l` — the desktop app starts the PTY host from launchd, which sets no `LANG`, and
  * Claude Code copies with `pbcopy`, which then reads its UTF-8 input as Mac Roman; measured: `env -i pbcopy` mangles,
@@ -419,13 +430,7 @@ export class PtySession {
     }
 
     // A session of its own: never another agent's child (its adapter knows what a parent sets).
-    const env: Record<string, string> = terminalEnv(
-      Object.fromEntries(
-        Object.entries(agentById(aiOptions?.tool.cmd ?? 'claude').launch.cleanEnv(aiOptions?.env ?? process.env)).filter(
-          (e): e is [string, string] => e[1] != null,
-        ),
-      ),
-    );
+    const env = sessionEnv(aiOptions);
     if (aiOptions?.port !== undefined) {
       env.PORT = String(aiOptions.port);
     }

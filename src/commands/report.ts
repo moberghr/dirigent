@@ -46,10 +46,18 @@ export const reportCommand: CommandModule = {
     const text = argv.message;
     if (!text.trim()) return fail('The report is empty.');
     const label = me.title?.trim() || `${me.target} · ${me.branch}`;
-    const r = await callWorkWeb<SendWire>('POST', `/api/sessions/${link.parentId}/send`, { text: reportMessage(label, text) });
+    const r = await callWorkWeb<SendWire>('POST', `/api/sessions/${link.parentId}/send`, {
+      text: reportMessage(label, text),
+      from: sessionIdFor(me),
+    });
     if (!r.ok) return fail(r.error);
+    // Held, not delivered: the coordinator has not heard, so the turn's end stays the user's to look at.
+    if (r.body.how === 'loop-held')
+      return void console.log(`NOT reported to ${parent.target} · ${parent.branch}: ${sendHowText(r.body.how)}`);
     // Its turn's end is now the coordinator's to look at, not the user's (the Inbox, a notification).
     await markReported(sessionIdFor(me)).catch(() => {});
-    console.log(`Reported to ${parent.target} · ${parent.branch}: ${sendHowText(r.body.how, r.body.held, { inChat: inChat(parent) })}`);
+    console.log(
+      `Reported to ${parent.target} · ${parent.branch}: ${sendHowText(r.body.how, r.body.held, { inChat: inChat(parent), repeat: r.body.repeat })}`,
+    );
   },
 };

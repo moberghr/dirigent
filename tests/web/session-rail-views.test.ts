@@ -86,8 +86,8 @@ function remount(over: Partial<Parameters<typeof SessionRail>[0]> = {}) {
   root = createRoot(container);
   return render(over);
 }
-/** A heading's name: a group's, or a Project card's (its own button). */
-const HEADING_NAME = '.wd-dash-rail-group-name, .wd-rail-pcard-name';
+/** A heading's name: a group's, or a project's (its own button). */
+const HEADING_NAME = '.wd-dash-rail-group-name, .wd-rail-group-link';
 /** The list as shown: headings as `# name`, rows by branch. */
 const shown = () =>
   [...container.querySelectorAll(`${HEADING_NAME}, .wd-dash-rail-name`)].map((n) =>
@@ -97,6 +97,16 @@ const counts = () =>
   [...container.querySelectorAll('li.wd-dash-rail-group')].map(
     (li) => `${li.querySelector(HEADING_NAME)!.textContent} ${li.querySelector('.wd-dash-rail-group-count')!.textContent}`,
   );
+/** A group's heading `li` and the items under it, up to the next heading. */
+const panelOf = (name: string) => {
+  const head = [...container.querySelectorAll<HTMLElement>('li.wd-dash-rail-group')].find(
+    (li) => li.querySelector(HEADING_NAME)?.textContent === name,
+  )!;
+  const out = [head];
+  for (let n = head.nextElementSibling; n && !n.classList.contains('wd-dash-rail-group'); n = n.nextElementSibling)
+    out.push(n as HTMLElement);
+  return out;
+};
 const tab = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((t) => t.textContent === label)!;
 const choose = (label: string) => act(() => tab(label).click());
 /** A heading's fold button, by its name. */
@@ -182,7 +192,17 @@ describe('the rail’s view switch', () => {
     const before = markup();
     choose('State');
     expect(markup()).toEqual(before);
-    expect(row('feat/d').closest('li')!.className).toContain('wd-dash-rail-colored wd-tag-blue');
+    expect(row('feat/d').closest('li')!.className).toContain('wd-rail-own wd-tag-blue');
+  });
+
+  // Asked for: one drawing in every view — a titled group is a panel (heading, then its rows, the last closing it).
+  it('every titled group is a panel in Mine and State, neutral; Older is none', () => {
+    render();
+    const panel = (name: string) => panelOf(name).map((li) => [...li.classList].filter((c) => c.startsWith('wd-rail-panel')).join(' '));
+    expect(panel('Client X')).toEqual(['wd-rail-panel wd-rail-panel-head', 'wd-rail-panel wd-rail-panel-end']);
+    choose('State');
+    expect(panel('Needs you')).toEqual(['wd-rail-panel wd-rail-panel-head', 'wd-rail-panel', 'wd-rail-panel wd-rail-panel-end']);
+    expect(panelOf('Older')[0].classList.contains('wd-rail-panel')).toBe(false);
   });
 });
 
@@ -647,26 +667,19 @@ describe('the Project view', () => {
     expect(props.onReorder).not.toHaveBeenCalled();
   });
 
-  // Asked for (the mockups' A): each project a card, its own checkout first, its name opening it, its color its edge.
-  it('each project a card: its heading the top, its rows the rest, the last row closing it; Older is no card', () => {
+  // Asked for: each project a panel in its color, like every view's groups; its own checkout first, its name opening it.
+  it('each project a panel: its heading the top, its rows the rest, the last row closing it; Older is none', () => {
     project();
-    const pieces = (name: string) => {
-      const head = [...container.querySelectorAll('li.wd-dash-rail-group')].find(
-        (li) => li.querySelector(HEADING_NAME)?.textContent === name,
-      )!;
-      const out = [head];
-      for (let n = head.nextElementSibling; n && !n.classList.contains('wd-dash-rail-group'); n = n.nextElementSibling) out.push(n);
-      return out.map((li) => [...li.classList].filter((c) => c.startsWith('wd-rail-pcard')).join(' '));
-    };
-    expect(pieces('api')).toEqual(['wd-rail-pcard wd-rail-pcard-head', 'wd-rail-pcard', 'wd-rail-pcard wd-rail-pcard-end']);
+    const pieces = (name: string) => panelOf(name).map((li) => [...li.classList].filter((c) => c.startsWith('wd-rail-panel')).join(' '));
+    expect(pieces('api')).toEqual(['wd-rail-panel wd-rail-panel-head', 'wd-rail-panel', 'wd-rail-panel wd-rail-panel-end']);
     const older = [...container.querySelectorAll('li.wd-dash-rail-group')].find((li) => li.textContent?.includes('Older'))!;
-    expect(older.classList.contains('wd-rail-pcard')).toBe(false);
-    // Folded: the heading closes the card itself.
+    expect(older.classList.contains('wd-rail-panel')).toBe(false);
+    // Folded: the heading closes the panel itself.
     act(() => heading('api').click());
-    expect(pieces('api')).toEqual(['wd-rail-pcard wd-rail-pcard-head wd-rail-pcard-end']);
+    expect(pieces('api')).toEqual(['wd-rail-panel wd-rail-panel-head wd-rail-panel-end']);
   });
 
-  it("its own checkout first, marked; the card's name opens it (no own checkout: the name folds)", () => {
+  it("its own checkout first, marked; the project's name opens it (no own checkout: the name folds)", () => {
     const base = session('main', {
       target: 'api',
       branch: 'main',
@@ -677,7 +690,7 @@ describe('the Project view', () => {
     expect(shown().slice(0, 4)).toEqual(['# api', 'main', 'feat/a', 'feat/b']);
     expect(row('main').querySelector('.wd-rail-home')).not.toBeNull();
     expect(row('feat/a').querySelector('.wd-rail-home')).toBeNull();
-    const name = (n: string) => [...container.querySelectorAll<HTMLButtonElement>('.wd-rail-pcard-name')].find((b) => b.textContent === n)!;
+    const name = (n: string) => [...container.querySelectorAll<HTMLButtonElement>('.wd-rail-group-link')].find((b) => b.textContent === n)!;
     expect(name('api').title).toBe("Open api's own checkout (main)");
     act(() => name('api').click());
     expect(props.onSelect).toHaveBeenLastCalledWith('main');
@@ -685,26 +698,29 @@ describe('the Project view', () => {
     expect(shown()).not.toContain('feat/w');
   });
 
-  it("the project's color is the card's edge; a row draws a bar only for a color of its own", () => {
+  // Asked for: a bar only for a session's own color — the project's is its heading's and, on line 2, its name's.
+  it("the project's color is on its heading only; a session's own color is a bar, the project's included", () => {
     project({
       layout: { sections: [], places: { a: { color: 'purple' }, b: { color: 'orange' } }, projectColors: { api: 'orange' } },
     });
-    const api = [...container.querySelectorAll<HTMLElement>('li.wd-dash-rail-group')].find(
-      (li) => li.querySelector(HEADING_NAME)?.textContent === 'api',
-    )!;
-    expect(api.style.getPropertyValue('--rail-pcard')).toBe('var(--tag-orange)');
-    expect(row('feat/a').closest('li')!.className).toContain('wd-tag-purple');
-    // The project's own color again: the card says it, no bar.
-    expect(row('feat/b').closest('li')!.className).not.toContain('wd-dash-rail-colored');
-    expect(row('feat/b').closest('li')!.style.getPropertyValue('--rail-pcard')).toBe('var(--tag-orange)');
-    // No color: a plain card.
-    const web = [...container.querySelectorAll<HTMLElement>('li.wd-dash-rail-group')].find(
-      (li) => li.querySelector(HEADING_NAME)?.textContent === 'web',
-    )!;
-    expect(web.style.getPropertyValue('--rail-pcard')).toBe('');
-    // Mine keeps a bar per row, the project's color too.
+    const [api, ...apiRows] = panelOf('api');
+    expect(api.style.getPropertyValue('--rail-group')).toBe('var(--tag-orange)');
+    for (const li of apiRows) expect(li.style.getPropertyValue('--rail-group')).toBe('');
+    expect(row('feat/a').closest('li')!.className).toContain('wd-rail-own wd-tag-purple');
+    expect(row('feat/b').closest('li')!.className).toContain('wd-rail-own wd-tag-orange');
+    // No color: a neutral heading.
+    const [web] = panelOf('web');
+    expect(web.style.getPropertyValue('--rail-group')).toBe('');
+    // Mine: no project color on a row of its own; it is line 2's project name's.
     choose('Mine');
-    expect(row('feat/b').closest('li')!.className).toContain('wd-dash-rail-colored');
+    const w = row('feat/w').closest('li')!;
+    expect(w.className).not.toContain('wd-rail-own');
+    const target = row('feat/a').querySelector<HTMLElement>('.wd-rail-project')!;
+    expect(target.textContent).toBe('api');
+    expect(target.style.getPropertyValue('--rail-project')).toBe('var(--tag-orange)');
+    // A project with no color: plain text.
+    expect(row('feat/w').querySelector('.wd-rail-project')).toBeNull();
+    expect(row('feat/w').textContent).toContain('web');
   });
 
   it('Alt+1…9 follows Project’s rows', () => {
