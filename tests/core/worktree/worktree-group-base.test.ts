@@ -128,6 +128,23 @@ describe('setupWorktree — group with per-repo bases', () => {
     expect(loadHistory().find((s) => s.target === 'frontend')?.baseBranch).toBeUndefined();
   });
 
+  it('counts each repo ready out of the group, also when re-entering or finishing a partly made group', async () => {
+    const ready = (r: ReturnType<typeof collectingReporter>) => r.entries.map((e) => e.text).filter((t) => /ready \(/.test(t));
+    const first = collectingReporter();
+    await withReporter(first, () => setupWorktree('grp', 'feature/r', config, parseBaseSpec(undefined)));
+    expect(ready(first)).toEqual(['  backend ready (1 of 2)', '  frontend ready (2 of 2)']);
+
+    const again = collectingReporter(); // everything exists: never "of 0"
+    await withReporter(again, () => setupWorktree('grp', 'feature/r', config, parseBaseSpec(undefined)));
+    expect(ready(again)).toEqual(['  backend ready (1 of 2)', '  frontend ready (2 of 2)']);
+
+    // One repo's worktree gone: the other is counted as it is reused, never "2 of 1".
+    git(['worktree', 'remove', '--force', path.join(config.worktreesRoot, 'grp', 'feature-r', 'frontend')], frontendDir);
+    const partly = collectingReporter();
+    await withReporter(partly, () => setupWorktree('grp', 'feature/r', config, parseBaseSpec(undefined)));
+    expect(ready(partly).every((t) => /of 2\)$/.test(t))).toBe(true);
+  });
+
   it('rejects a base branch missing from one repo', async () => {
     const reports = collectingReporter();
     // `dev` exists in backend but not in frontend.

@@ -120,6 +120,35 @@ describe('oneAtATime and the progress channel', () => {
   });
 });
 
+describe('oneAtATime waiting and shared output', () => {
+  it("says a queued creation waits, and gives a repeated request the running one's output", async () => {
+    const gates: Array<() => void> = [];
+    const fake = vi.fn(async (_req: { target: string }, _cfg: WorkConfig, onOutput?: (c: string) => void) => {
+      onOutput?.('step\n');
+      await new Promise<void>((r) => gates.push(r));
+      return { ok: true, branch: 'b', launchDir: '', paths: [] } as CreateResult;
+    });
+    const create = oneAtATime(fake);
+    const first: string[] = [];
+    const second: string[] = [];
+    const again: string[] = [];
+    const a = create({ target: 'api', branch: 'a' }, {} as WorkConfig, (c) => first.push(c));
+    const b = create({ target: 'api', branch: 'b' }, {} as WorkConfig, (c) => second.push(c));
+    const b2 = create({ target: 'api', branch: 'b' }, {} as WorkConfig, (c) => again.push(c));
+    expect(b2).toBe(b);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(first).toEqual(['step\n']);
+    expect(second).toEqual(['Waiting for another worktree of api…\n']);
+    gates[0]();
+    await a;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(second).toEqual(['Waiting for another worktree of api…\n', 'step\n']);
+    expect(again).toEqual(['step\n']);
+    gates[1]();
+    await b;
+  });
+});
+
 describe('createInChild (a real `dirigent tree --setup-only`, under tsx)', () => {
   let project: string;
   let config: WorkConfig;

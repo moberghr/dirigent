@@ -13,6 +13,8 @@ export type { SetupProgress };
 
 /** A repo starting: core reports `[alias] (folder):` as a step (setupGroupWorktree). */
 const REPO_STEP = /^\[([^\]]+)\] \(/;
+/** A creation queued behind another of the same project (setup-child.ts `oneAtATime`). */
+const WAITING = /^Waiting for another worktree of /;
 const FETCHING = /^Fetching (\d+) repos/;
 /** A repo fetched (or not): core reports `Fetched <alias> (k of N)` as each lands, in any order. */
 const FETCH_LANDED = /^(?:Fetched|Could not fetch) \S+ \((\d+) of (\d+)\)/;
@@ -60,6 +62,11 @@ export class SetupProgressTracker {
 
   private line(line: string): void {
     if (!line || SKIP.test(line)) return;
+    if (WAITING.test(line)) {
+      this.text = line.replace(/…$/, '');
+      this.add('info', this.text);
+      return;
+    }
     const repo = REPO_STEP.exec(line);
     if (repo) {
       this.begun++;

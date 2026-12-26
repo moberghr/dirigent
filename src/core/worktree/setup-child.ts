@@ -155,17 +155,32 @@ export function childArgs(req: CreateRequest): string[] {
  * and a double-clicked create of the same branch gets the first one's answer.
  */
 export function oneAtATime(create: CreateWorktree, queue: KeyedQueue = keyedQueue()): CreateWorktree {
-  const same = new Map<string, Promise<CreateResult>>();
+  const same = new Map<string, { job: Promise<CreateResult>; listeners: Array<(chunk: string) => void> }>();
+  // Creations of a project that are running or waiting: a second one says it waits for the first.
+  const inProject = new Map<string, number>();
   return (req, config, onOutput) => {
     const key = `${req.target}\0${req.branch ?? ''}`;
     const running = same.get(key);
-    if (running) return running;
-    const job = queue(req.target, () => create(req, config, onOutput));
-    same.set(key, job);
+    if (running) {
+      // The same creation already runs: its output goes to this caller too.
+      if (onOutput) running.listeners.push(onOutput);
+      return running.job;
+    }
+    const listeners: Array<(chunk: string) => void> = onOutput ? [onOutput] : [];
+    const fanOut = (chunk: string) => {
+      for (const l of listeners) l(chunk);
+    };
+    if ((inProject.get(req.target) ?? 0) > 0) fanOut(`Waiting for another worktree of ${req.target}…\n`);
+    inProject.set(req.target, (inProject.get(req.target) ?? 0) + 1);
+    const job = queue(req.target, () => create(req, config, fanOut));
+    same.set(key, { job, listeners });
     void job
       .catch(() => undefined)
       .then(() => {
-        if (same.get(key) === job) same.delete(key);
+        if (same.get(key)?.job === job) same.delete(key);
+        const left = (inProject.get(req.target) ?? 1) - 1;
+        if (left > 0) inProject.set(req.target, left);
+        else inProject.delete(req.target);
       });
     return job;
   };
@@ -218,8 +233,9 @@ export function runWorkChild(
     );
     let stdout = '';
     let stderr = '';
-    child.stdout?.on('data', (d: Buffer) => {
-      const text = d.toString();
+    // Decode as a stream: a character split between two chunks is held back until the rest arrives.
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (text: string) => {
       stdout += text;
       opts.onStdout?.(text);
     });

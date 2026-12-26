@@ -11,6 +11,12 @@ describe('SetupProgressTracker', () => {
     expect(new SetupProgressTracker(ALIASES).progress()).toEqual({ text: 'Preparing 3 repos', log: [] });
   });
 
+  it('says a creation waits for another of the same project', () => {
+    const t = new SetupProgressTracker(ALIASES);
+    t.feed('Waiting for another worktree of big…\n');
+    expect(t.progress().text).toBe('Waiting for another worktree of big');
+  });
+
   it('keeps every step in a log, so a quick one is never lost between two asks', () => {
     const t = new SetupProgressTracker(ALIASES);
     t.feed('Creating group worktree: big/feat/x\nDirectory: /w/big\n\nFetching 3 repos…\n');
