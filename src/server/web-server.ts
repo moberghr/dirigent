@@ -1,9 +1,18 @@
-import { lastSkillsRefresh, noteSkillsRefresh, skillsDue, skillsKey } from '../core/agents/skills-refresh.js';
+import {
+  lastSkillsRefresh,
+  noteSessionOnly,
+  noteSkillsRefresh,
+  sessionOnlyDone,
+  skillsDue,
+  skillsKey,
+} from '../core/agents/skills-refresh.js';
 import { agentOf } from '../core/agents/index.js';
 import { createStartupQuestions } from '../core/status/startup-question.js';
 import type { SessionLocalReviewWire, SessionPlanWire } from '../core/api-types.js';
 import fs from 'node:fs';
 import { mountSessionControlRoutes } from './routes/session-control-routes.js';
+import { heldCounts } from '../core/sessions/message-threads.js';
+import { mountChildRoutes } from './routes/child-routes.js';
 import { defaultRunner } from '../core/pr/ship.js';
 import type { NotifyEvent } from '../core/api-types.js';
 import { sessionStacks } from '../core/stacks/stack-sessions.js';
@@ -89,7 +98,7 @@ import { isRestoring, onArchivingChange } from '../core/archive/archiving.js';
 import { defaultArchiveDeps, archiveMergedSession } from '../core/archive/session-archive-deps.js';
 import { agentsBySession, summarizeAgents } from '../core/sessions/live-agents.js';
 import { allParents } from '../core/sessions/session-children.js';
-import { liveAgents, activityRoots, knownAgents } from '../core/agents/index.js';
+import { liveAgents, activityRoots, knownAgents, warmAgents } from '../core/agents/index.js';
 import { branchCheckedOut, shadowedSessions } from '../core/worktree/shared-folders.js';
 import { sessionIdFor } from '../core/sessions/session-id.js';
 import { DiffStatCache, wantsDiffStat } from '../core/diff/diff-stat.js';
@@ -152,6 +161,8 @@ import {
   readPtyScreen,
   ptyPid,
   restartPty,
+  startConnectionLogin,
+  stopConnectionLogin,
   terminalTicketUrl,
 } from '../core/pty/pty-pool.js';
 import {
@@ -164,6 +175,7 @@ import {
 } from '../core/pty/agent-restart.js';
 import { mountAgentRestartRoutes } from './routes/agent-restart-routes.js';
 import { mountAccountRoutes } from './routes/account-routes.js';
+import { mountConnectionRoutes } from './routes/connection-routes.js';
 import { defaultAccountLogins } from '../core/sessions/account-login-deps.js';
 import {
   accountSwitchNote,
@@ -471,6 +483,8 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       // Who started whom (session-children.ts): one read for the whole list; the rail nests a child under it.
       const parents = bestEffort('read who started which session', () => allParents(), new Map()) ?? new Map();
       const blocks = allBlocks();
+      // Messages between two sessions' agents held for you (message-threads.ts): both rows say so.
+      const held = bestEffort('read the held messages', () => heldCounts(), new Map<string, number>()) ?? new Map<string, number>();
       const branchRecords = allSessionBranches();
       const live = new Set(history.filter((x) => !x.archivedAt).map((x) => sessionIdFor(x)));
       // Stacked sessions (stack.ts): behind and Update measure against the parent.
@@ -509,6 +523,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
                 prStageFor: (id) => prStageWire(prWatch.state(id), (k) => stageSeen(id).has(k)),
                 branchesFor: (id, s) => sessionBranches.wire(s, branchRecords.get(id), prWatch.state(id)),
                 replyDraftsFor: (id) => drafts.get(id) ?? 0,
+                heldMessagesFor: (id) => held.get(id) ?? 0,
                 hasNote: (id) => noted.has(id),
                 startedByFor: (id) => parents.get(id)?.parentId ?? null,
                 blockedByFor: (id) =>
@@ -614,7 +629,22 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   });
 
   // Driving a session from outside its terminal: send, start, stop, its screen (`dirigent send` …).
-  mountSessionControlRoutes(app, { broadcast });
+  mountSessionControlRoutes(app, {
+    broadcast,
+    // The status routes own presence once they are mounted (below).
+    notify: (event, name) => (statusNotify ? statusNotify.notify(event, name) : broadcast('notify', event)),
+  });
+
+  // Move a child to the top level (its coordinator lets go; both agents told, Activity says so).
+  mountChildRoutes(app, {
+    broadcast,
+    activity: (text, o) => {
+      const run = activity.start('children', 'A session moved to the top level');
+      run.note(text, o);
+      if (o.level === 'warn') run.fail(text);
+      else run.done(text);
+    },
+  });
 
   // Revert an uncommitted file/hunk and tell Claude (posts via the comment
   // route above, so it's delivered like any review note).
@@ -1344,6 +1374,13 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     note: noteThroughComments(app),
   });
 
+  // Connections (Settings → Connections): what is connected, and Jira's sign-in terminal in the PTY host (not the
+  // dev server's: it starts nothing there).
+  mountConnectionRoutes(app, {
+    broadcast,
+    logins: dev ? undefined : { start: startConnectionLogin, stop: stopConnectionLogin },
+  });
+
   // The Time tab (core/time): each day's hours per ticket, kept current as you go.
   mountTimeRoutes(app, { deps: timeDeps, broadcast, onGraphChanged: () => void timeKeeper?.run() });
 
@@ -1496,6 +1533,23 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   // a child `dirigent install-skills` when work's version or the plugin list changed, else once a day. The install step
   // can't be trusted to have done it (Homebrew runs no install script of ours).
   const refreshSkills = async () => {
+    // Once: what earlier builds turned on for every Claude becomes Dirigent's sessions' alone (skills-refresh.ts). A
+    // failure isn't recorded: the next refresh tries again.
+    if (!sessionOnlyDone()) {
+      const run = activity.start('updates', "Making Dirigent's plugins its sessions' alone");
+      const r = await runWorkChild(getWorkBin(), ['install-skills', '--session-only', '--configured', '--yes'], { timeoutMs: 5 * 60_000 });
+      if (r.code === 0 && !r.spawnError && !r.timedOut) {
+        noteSessionOnly(Date.now());
+        run.done(childText(r.stdout) || 'done');
+      } else
+        run.fail(
+          r.spawnError
+            ? `couldn't start work: ${r.spawnError}`
+            : r.timedOut
+              ? 'it took too long'
+              : childText(r.stdout) || `exited ${r.code}`,
+        );
+    }
     const key = skillsKey(VERSION, loadConfig());
     if (!skillsDue(lastSkillsRefresh(), key, Date.now())) return;
     const run = activity.start('updates', "Installing Dirigent's skills and plugins");
@@ -1509,6 +1563,8 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       run.done(said || 'done');
     }
   };
+  // What a session's start decides at once (agents `launch.warm`), learnt now: the specs dirigent web builds use it.
+  if (jobs) void warmAgents();
   const skillsFirst = !jobs ? null : setTimeout(() => void refreshSkills(), 90_000);
   skillsFirst?.unref?.();
   const skillsTimer = !jobs ? null : setInterval(() => void refreshSkills(), 3 * 3600_000);

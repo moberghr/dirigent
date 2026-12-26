@@ -10,6 +10,14 @@ import { markReported } from '../core/status/session-status.js';
 import type { SendWire } from '../core/api-types.js';
 
 /**
+ * A session no other session coordinates — never started by one, or moved to the top level since (`dirigent coordinate
+ * --detach`, the rail's Move to top level): nothing was sent, and the agent answers the user in its own replies.
+ */
+export const NO_COORDINATOR =
+  'Nothing was sent: no session coordinates this one (it was not started by another, or it was moved to the top level). ' +
+  'Report to the user directly, in your reply.';
+
+/**
  * `dirigent report` — a child session (`dirigent child spawn`) tells the session that started it what it did: a message to
  * that one's agent, typed in when it is idle, marked as the child's words (session-children.ts). Only ever to its own
  * coordinator, so work's session settings allow it without asking.
@@ -31,16 +39,22 @@ export const reportCommand: CommandModule = {
     if (!me) return fail('This folder is not inside a Dirigent session.');
     const link = parentOf(sessionIdFor(me));
     const parent = link ? findSessionById(link.parentId) : null;
-    if (!link) return fail('This session was not started by another one (`dirigent child spawn`): there is no one to report to.');
+    if (!link) return fail(NO_COORDINATOR);
     if (!parent) return fail('The session that started this one is gone.');
     if (typeof argv.message !== 'string') return fail('Give the report with -m "…".');
     const text = argv.message;
     if (!text.trim()) return fail('The report is empty.');
     const label = me.title?.trim() || `${me.target} · ${me.branch}`;
-    const r = await callWorkWeb<SendWire>('POST', `/api/sessions/${link.parentId}/send`, { text: reportMessage(label, text) });
+    const r = await callWorkWeb<SendWire>('POST', `/api/sessions/${link.parentId}/send`, {
+      text: reportMessage(label, text),
+      from: sessionIdFor(me),
+    });
     if (!r.ok) return fail(r.error);
+    // Held, not delivered: the coordinator has not heard, so the turn's end stays the user's to look at.
+    if (r.body.how === 'loop-held')
+      return void console.log(`NOT reported to ${parent.target} · ${parent.branch}: ${sendHowText(r.body.how)}`);
     // Its turn's end is now the coordinator's to look at, not the user's (the Inbox, a notification).
     await markReported(sessionIdFor(me)).catch(() => {});
-    console.log(`Reported to ${parent.target} · ${parent.branch}: ${sendHowText(r.body.how, r.body.held)}`);
+    console.log(`Reported to ${parent.target} · ${parent.branch}: ${sendHowText(r.body.how, r.body.held, r.body.repeat)}`);
   },
 };

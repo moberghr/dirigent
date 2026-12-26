@@ -3,6 +3,7 @@ import { describeView, writeAssistantContext } from '../../core/agents/assistant
 import { findSession } from '../../core/sessions/web-state.js';
 import { sessionWire, type SessionWireOptions } from '../../core/sessions/session-wire.js';
 import type { AssistantView } from '../../core/api-types.js';
+import { freshenAssistant } from '../../core/pty/pty-pool.js';
 
 export interface AssistantRoutesOptions {
   /** The web server's cached stats and overlaps, for the selected session. */
@@ -13,11 +14,15 @@ export interface AssistantRoutesOptions {
 /**
  *   POST /api/assistant/context — {tab, sub?, sessionId?, note?}: what the
  *   dashboard shows. Stored (in words) for the assistant's prompt hook.
+ *   POST /api/assistant/open — the pane opened: a conversation gone quiet is
+ *   ended (`freshenAssistant`); `{fresh: true}` tells the pane to attach again,
+ *   which starts a new one.
  *
  * The assistant's terminal itself is the ordinary terminal WebSocket with the
  * session id `assistant` (pty-pool spawns it in its own folder).
  */
 export function mountAssistantRoutes(app: Hono, opts: AssistantRoutesOptions = {}): void {
+  app.post('/api/assistant/open', async (c) => c.json({ fresh: await freshenAssistant() }));
   app.post('/api/assistant/context', async (c) => {
     const body = (await c.req.json().catch(() => null)) as Partial<AssistantView> | null;
     if (!body || typeof body.tab !== 'string' || !body.tab) return c.json({ error: 'tab required' }, 400);

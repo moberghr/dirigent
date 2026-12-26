@@ -48,6 +48,8 @@ import type {
   TourStartWire,
   TourWire,
 } from '../../core/api-types.js';
+import type { ConnectionsWire } from '../../core/connections/connection-types.js';
+import { DEMO_NO_LOGIN, demoConnections } from './demo-connections.js';
 import { demoUsage } from './demo-usage.js';
 import { dayKey } from '../../core/conversations/work-time-view.js';
 import { parsePoint } from '../../core/diff/diff-points.js';
@@ -307,6 +309,8 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
   app.get('/api/sessions/:id/show/image', (c) => c.json({ error: 'it shows no image' }, 404));
   app.get('/api/sessions/:id/show/text', (c) => c.json({ error: 'it shows no scratch file' }, 404));
   app.get('/api/sessions/:id/show/page', (c) => c.json({ error: 'it shows no page' }, 404));
+  app.get('/api/sessions/:id/show/pdf', (c) => c.json({ error: 'it shows no PDF' }, 404));
+  app.get('/api/sessions/:id/show/video', (c) => c.json({ error: 'it shows no video' }, 404));
   // A session's own changes as a review (made up: the demo's PR review, as local changes), prepared on a click.
   // One session's review is ready before you look (no PR yet): what its Needs-you bar says, and where it points.
   const localReviews = new Set<string>(['demo-api-feat-invoice-export']);
@@ -777,6 +781,12 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     return c.json({ ok: true, keep: body.keep });
   });
 
+  // Move to top level: the demo's sessions were started by nobody, so each is at the top level already (child-detach.ts).
+  app.post('/api/sessions/:id/detach', (c) => {
+    if (!scenario.list().some((w) => w.id === c.req.param('id'))) return c.json({ error: 'unknown session' }, 404);
+    return c.json({ error: 'it was not started by another session: it is at the top level already' }, 409);
+  });
+
   // Naming a session: accepted, not kept (the demo names them after their prompt).
   app.post('/api/sessions/:id/title', (c) => c.json({ ok: true }));
 
@@ -902,6 +912,10 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     broadcast({ event: 'comments-changed', data: { sessionId: id, id: comment.id } });
     return c.json({ how: 'typed', sentAt: new Date(scenario.clockMs()).toISOString() });
   });
+  // Nothing is ever held in the demo (message-threads.ts): its sessions' agents don't write to each other.
+  app.get('/api/message-holds', (c) => c.json({ holds: [], labels: {} }));
+  app.post('/api/message-holds/release', (c) => c.json({ done: 0, left: 0 }));
+  app.post('/api/message-holds/drop', (c) => c.json({ done: 0, left: 0 }));
   app.post('/api/sessions/:id/agent/start', (c) => (scenario.comments(c.req.param('id')) ? c.json({ how: 'running' }) : notFound(c)));
   app.post('/api/sessions/:id/agent/stop', (c) => (scenario.comments(c.req.param('id')) ? c.json({ how: 'stopped' }) : notFound(c)));
   // Nothing really runs in the demo: Stop on a background command finds none.
@@ -1194,6 +1208,10 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     whatsNew: demoSeen === '2.1.0' ? null : '2.1.0',
   });
   app.get('/api/usage', (c) => c.json(demoUsage() satisfies UsageWire));
+  // Connections: everything connected, and no sign-in to open (demo-connections.ts).
+  app.get('/api/connections', (c) => c.json(demoConnections(scenario.clockMs()) satisfies ConnectionsWire));
+  app.post('/api/connections/:id/login', (c) => c.json({ error: DEMO_NO_LOGIN }, 409));
+  app.delete('/api/connections/:id/login', (c) => c.json({ error: DEMO_NO_LOGIN }, 409));
   // Claude accounts: two made-up logins; a switch just records it (demo-accounts.ts).
   app.get('/api/accounts', (c) => c.json(scenario.accounts.wire(scenario.accountUsers()) satisfies AccountsWire));
   // The Accounts page: add, choose the default, remove (sessions on it refuse it, as the real ones do), and a pretend login terminal.
@@ -1331,6 +1349,8 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     scenario.setAssistantView(`the ${body.tab} tab${typeof body.sessionId === 'string' ? ` (session ${body.sessionId})` : ''}`);
     return c.json({ ok: true });
   });
+  // The pretend assistant has no conversation to end.
+  app.post('/api/assistant/open', (c) => c.json({ fresh: false }));
   app.get('/api/cleanup', (c) => c.json(scenario.cleanup()));
   app.post('/api/cleanup/scan', (c) => c.json(scenario.cleanupScan()));
   app.post('/api/cleanup/apply', async (c) => {

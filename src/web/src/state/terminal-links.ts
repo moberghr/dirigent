@@ -235,11 +235,32 @@ export function createPathCache(
 
 export type PathMenuId = 'show' | 'open' | 'editor' | 'reveal' | 'copy' | 'search';
 
-/** What the pane beside the terminal draws (core/sessions/shown-file.ts `shownKind`): Markdown, HTML, an image. A click on
- *  one shows it there; the rest open as before. An SVG isn't one: drawn there it could run a script. */
+/** What the pane beside the terminal draws (core/sessions/shown-file.ts `shownKind`): Markdown, HTML, an image, a PDF, a
+ *  CSV or TSV (a table), a video. A click on one shows it there; the rest open as before. An SVG isn't one: drawn there
+ *  it could run a script. */
 export function showsBeside(file: string | null): boolean {
   const ext = (file ?? '').slice((file ?? '').lastIndexOf('.') + 1).toLowerCase();
-  return ['md', 'markdown', 'mdx', 'html', 'htm', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'].includes(ext);
+  return [
+    'md',
+    'markdown',
+    'mdx',
+    'html',
+    'htm',
+    'png',
+    'jpg',
+    'jpeg',
+    'gif',
+    'webp',
+    'bmp',
+    'avif',
+    'pdf',
+    'csv',
+    'tsv',
+    'mp4',
+    'm4v',
+    'webm',
+    'mov',
+  ].includes(ext);
 }
 export type Platform = 'mac' | 'windows' | 'other';
 
