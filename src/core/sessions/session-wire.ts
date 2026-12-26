@@ -53,6 +53,8 @@ export interface SessionWireOptions {
   reviewThreadsFor?: (id: string) => number;
   /** Reply drafts its Claude wrote for you to post (pr-replies.ts). */
   replyDraftsFor?: (id: string) => number;
+  /** Messages between it and another session held for you (message-threads.ts `heldCounts`). */
+  heldMessagesFor?: (id: string) => number;
   /** Where its own review stands (local-review.ts `row`); null: it has none. */
   localReviewFor?: (id: string) => SessionLocalReviewWire | null;
   /** Where its plan stands (plan-wire.ts `sessionPlanWire` over its stored record); null: it has none. */
@@ -100,6 +102,7 @@ export function sessionWire(s: WorktreeSession, opts: SessionWireOptions = {}): 
   const claudes = shadowed ? null : (opts.claudesFor?.(id) ?? null);
   const reviewThreads = s.archivedAt ? 0 : (opts.reviewThreadsFor?.(id) ?? 0);
   const replyDrafts = s.archivedAt ? 0 : (opts.replyDraftsFor?.(id) ?? 0);
+  const heldMessages = s.archivedAt ? 0 : (opts.heldMessagesFor?.(id) ?? 0);
   const prStage = s.archivedAt ? null : (opts.prStageFor?.(id) ?? null);
   const localReview = s.archivedAt ? null : (opts.localReviewFor?.(id) ?? null);
   const plan = s.archivedAt ? null : (opts.planFor?.(id) ?? null);
@@ -169,6 +172,7 @@ export function sessionWire(s: WorktreeSession, opts: SessionWireOptions = {}): 
     context: s.archivedAt ? null : bestEffort(`context usage for ${s.target}:${s.branch}`, () => readContextUsage(s), null),
     ...(reviewThreads > 0 ? { openReviewThreads: reviewThreads } : {}),
     ...(replyDrafts > 0 ? { replyDrafts } : {}),
+    ...(heldMessages > 0 ? { heldMessages } : {}),
     ...(prStage ? { prStage } : {}),
     ...(localReview ? { localReview } : {}),
     ...(plan ? { plan } : {}),

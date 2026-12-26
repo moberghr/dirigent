@@ -380,6 +380,22 @@ describe('attention ordering', () => {
     expect(inboxRank({ attention: null })).toBe(5);
   });
 
+  it('messages held between two sessions are owed to you, after a plan and before the PR, and rank it in "Needs you"', () => {
+    const quiet = s('idle', true, 10);
+    expect(owedToYou({ attention: quiet, heldMessages: 3 })).toEqual([{ kind: 'held', count: 3 }]);
+    expect(owedToYou({ attention: quiet, heldMessages: 0 })).toEqual([]);
+    expect(owedToYou({ attention: quiet, heldMessages: 1, plan: { status: 'review' }, replyDrafts: 2 }).map((o) => o.kind)).toEqual([
+      'plan',
+      'held',
+      'reply',
+    ]);
+    expect(owedInInbox({ attention: quiet, heldMessages: 1 })).toBe(true);
+    expect(inboxRank({ attention: s('working', true, 10), heldMessages: 1 })).toBe(2);
+    expect(inboxRank({ attention: quiet })).toBe(4);
+    // Its agent asking you something still comes first.
+    expect(inboxRank({ attention: s('needs_input', false, 0), heldMessages: 1 })).toBe(0);
+  });
+
   it('SC8: a plan in review is owed to you until you act on it — first after a finished turn — and ranks the session in "Needs you"', () => {
     const quiet = s('idle', true, 10);
     const plan = { status: 'review' as const, seen: false };

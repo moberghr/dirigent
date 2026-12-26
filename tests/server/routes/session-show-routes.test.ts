@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
-import { mountSessionShowRoutes, SHOWN_PAGE_SANDBOX } from '../../../src/server/routes/session-show-routes.js';
+import {
+  mountSessionShowRoutes,
+  SHOWN_PAGE_SANDBOX,
+  MAX_SHOWN_PDF_BYTES,
+  VIDEO_RANGE_BYTES,
+} from '../../../src/server/routes/session-show-routes.js';
 import { refuseReason } from '../../../src/server/local-origin.js';
 import { saveHistory, type WorktreeSession } from '../../../src/core/sessions/history.js';
 import { sessionIdFor } from '../../../src/core/sessions/web-state.js';
@@ -207,6 +212,120 @@ describe('session show routes', () => {
         port,
       ),
     ).toBeNull();
+  });
+
+  describe('a PDF, a table, a video', () => {
+    beforeEach(() => {
+      fs.writeFileSync(path.join(wt, 'report.pdf'), '%PDF-1.7 made up');
+      fs.writeFileSync(path.join(wt, 'data.csv'), 'a,b\n1,2\n');
+      fs.writeFileSync(path.join(wt, 'clip.mp4'), '0123456789');
+    });
+    const bytes = (a: Hono, what: string, headers: Record<string, string> = {}) =>
+      a.request(`/api/sessions/${id}/show/${what}`, { headers });
+
+    it('each is shown with how it is drawn', async () => {
+      const a = app();
+      for (const [file, kind] of [
+        ['report.pdf', 'pdf'],
+        ['data.csv', 'table'],
+        ['clip.mp4', 'video'],
+      ]) {
+        expect((await post(a, { file: path.join(wt, file) })).status).toBe(200);
+        expect((await get(a)).shown).toMatchObject({ path: file, kind });
+      }
+    });
+
+    it('serves the shown PDF only as a PDF, never sniffed, never kept; nothing while another kind is shown', async () => {
+      const a = app();
+      expect((await bytes(a, 'pdf')).status).toBe(404);
+      await post(a, { file: path.join(wt, 'mock.html') });
+      expect((await bytes(a, 'pdf')).status).toBe(404);
+      await post(a, { file: path.join(wt, 'report.pdf') });
+      const res = await bytes(a, 'pdf');
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Content-Type')).toBe('application/pdf');
+      expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      expect(res.headers.get('Content-Disposition')).toBe('inline');
+      expect(await res.text()).toBe('%PDF-1.7 made up');
+      // The other media routes answer nothing for it.
+      expect((await bytes(a, 'image')).status).toBe(404);
+      expect((await bytes(a, 'video')).status).toBe(404);
+      expect((await bytes(a, 'page')).status).toBe(404);
+    });
+
+    it('a PDF past the size limit is refused; one gone since is not there', async () => {
+      const a = app();
+      const big = path.join(wt, 'big.pdf');
+      fs.writeFileSync(big, '');
+      fs.truncateSync(big, MAX_SHOWN_PDF_BYTES + 1);
+      await post(a, { file: big });
+      expect((await bytes(a, 'pdf')).status).toBe(413);
+      fs.rmSync(big);
+      expect((await bytes(a, 'pdf')).status).toBe(404);
+    });
+
+    it('serves the shown video only, in ranges: 206 with those bytes, 416 past the end, never sniffed or kept', async () => {
+      const a = app();
+      expect((await bytes(a, 'video')).status).toBe(404);
+      await post(a, { file: path.join(wt, 'report.pdf') });
+      expect((await bytes(a, 'video')).status).toBe(404);
+      await post(a, { file: path.join(wt, 'clip.mp4') });
+
+      const part = await bytes(a, 'video', { Range: 'bytes=2-5' });
+      expect(part.status).toBe(206);
+      expect(part.headers.get('Content-Range')).toBe('bytes 2-5/10');
+      expect(part.headers.get('Content-Length')).toBe('4');
+      expect(part.headers.get('Accept-Ranges')).toBe('bytes');
+      expect(part.headers.get('Content-Type')).toBe('video/mp4');
+      expect(part.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(part.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
+      expect(part.headers.get('Cache-Control')).toBe('no-store');
+      expect(await part.text()).toBe('2345');
+
+      const open = await bytes(a, 'video', { Range: 'bytes=0-' });
+      expect([open.status, open.headers.get('Content-Range'), await open.text()]).toEqual([206, 'bytes 0-9/10', '0123456789']);
+      const tail = await bytes(a, 'video', { Range: 'bytes=-3' });
+      expect([tail.status, await tail.text()]).toEqual([206, '789']);
+
+      const past = await bytes(a, 'video', { Range: 'bytes=10-' });
+      expect(past.status).toBe(416);
+      expect(past.headers.get('Content-Range')).toBe('bytes */10');
+
+      const whole = await bytes(a, 'video');
+      expect([whole.status, whole.headers.get('Content-Range'), await whole.text()]).toEqual([200, null, '0123456789']);
+    });
+
+    it('a long video is answered a piece at a time, and not whole without a range', async () => {
+      const a = app();
+      const long = path.join(wt, 'long.webm');
+      fs.writeFileSync(long, '');
+      fs.truncateSync(long, VIDEO_RANGE_BYTES + 100);
+      await post(a, { file: long });
+      const first = await bytes(a, 'video', { Range: 'bytes=0-' });
+      expect(first.status).toBe(206);
+      expect(first.headers.get('Content-Type')).toBe('video/webm');
+      expect(first.headers.get('Content-Range')).toBe(`bytes 0-${VIDEO_RANGE_BYTES - 1}/${VIDEO_RANGE_BYTES + 100}`);
+      expect((await first.arrayBuffer()).byteLength).toBe(VIDEO_RANGE_BYTES);
+      const rest = await bytes(a, 'video', { Range: `bytes=${VIDEO_RANGE_BYTES}-` });
+      expect((await rest.arrayBuffer()).byteLength).toBe(100);
+      expect((await bytes(a, 'video')).status).toBe(413);
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'every read checks again: a shown scratch video swapped for a link out is not served',
+      async () => {
+        const a = app();
+        const clip = path.join(scratch, 'clip.mp4');
+        fs.writeFileSync(clip, '0123456789');
+        fs.writeFileSync(path.join(home, 'secret.mp4'), 'not this session');
+        await post(a, { file: clip });
+        expect((await bytes(a, 'video', { Range: 'bytes=0-' })).status).toBe(206);
+        fs.rmSync(clip);
+        fs.symlinkSync(path.join(home, 'secret.mp4'), clip);
+        expect((await bytes(a, 'video', { Range: 'bytes=0-' })).status).toBe(404);
+      },
+    );
   });
 
   describe('the pane beside the terminal (`dirigent show --diff`, a pane tab)', () => {

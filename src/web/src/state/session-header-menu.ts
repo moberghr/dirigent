@@ -4,6 +4,7 @@ import { sessionKey } from './shortcuts.js';
 import { keyLabel } from './keyboard.js';
 import { canAddRepo } from './add-repo.js';
 import { canSwitchAccount } from './accounts.js';
+import { DETACH_HINT } from './session-menu.js';
 import type { MenuItem } from '../ui/index.js';
 
 /**
@@ -37,6 +38,8 @@ export interface HeaderMenuActions {
   addRepo?: () => void;
   /** Open Claude account… — given only while more than one account exists; offered for a live Claude session. */
   account?: () => void;
+  /** Move to top level (the rail menu's item and handler): offered only on a session another one started. */
+  detach?: () => void;
   /** Focus mode (state/focus-mode.ts): whether it is on, and the switch. */
   focus?: { on: boolean; toggle: () => void };
 }
@@ -61,6 +64,7 @@ export function sessionHeaderItems(session: SessionSummary, dev: DevServerState 
           : []),
         ...(a.account && canSwitchAccount(session) ? [{ label: 'Claude account…', hint: sessionKey('account'), run: a.account }] : []),
         ...(a.addRepo && canAddRepo(session) ? [{ label: 'Add a repo…', hint: sessionKey('add-repo'), run: a.addRepo }] : []),
+        ...(a.detach && session.startedBy ? [{ label: 'Move to top level', hint: DETACH_HINT, run: a.detach }] : []),
       ];
   const devItem: MenuItem[] =
     archived || !dev || dev.port === null || (!dev.command && !dev.running)

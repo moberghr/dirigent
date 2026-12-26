@@ -15,6 +15,11 @@ import {
   assistantContextReview,
   readAssistantContext,
   writeAssistantContext,
+  assistantWentQuiet,
+  assistantLastPromptMs,
+  noteAssistantPrompt,
+  FRESH_AFTER_MS,
+  BUSY_OUTPUT_MS,
 } from '../../../src/core/agents/assistant.js';
 import { mountAssistantRoutes } from '../../../src/server/routes/assistant-routes.js';
 import { upsertSession } from '../../../src/core/sessions/history.js';
@@ -55,7 +60,7 @@ const claudeSettingsAllow = (): string[] =>
 describe('the assistant folder', () => {
   it('Claude’s: a CLAUDE.md, the context hook, and the read-only commands in its rule syntax', () => {
     const dir = prepareAssistantDir(claudeAgent);
-    expect(dir).toBe(path.join(home, '.work', 'assistant'));
+    expect(dir).toBe(path.join(home, '.dirigent', 'assistant'));
     expect(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf-8')).toContain('dirigent sessions --json');
     const settings = JSON.parse(fs.readFileSync(path.join(dir, '.claude', 'settings.json'), 'utf-8'));
     // Run by the work that wrote it, by its path — never whatever `work` PATH finds first.
@@ -112,9 +117,9 @@ describe('the assistant folder', () => {
   it('runs config `assistantAgent`, Claude Code by default — started as that agent, in a folder written for it', async () => {
     expect(assistantAgent(null)).toBe(claudeAgent);
     expect(assistantAgent({ assistantAgent: 'opencode' }).id).toBe('opencode');
-    fs.mkdirSync(path.join(home, '.work'), { recursive: true });
+    fs.mkdirSync(path.join(home, '.dirigent'), { recursive: true });
     fs.writeFileSync(
-      path.join(home, '.work', 'config.json'),
+      path.join(home, '.dirigent', 'config.json'),
       JSON.stringify({ worktreesRoot: path.join(home, 'wt'), repos: {}, groups: {}, copyFiles: [], assistantAgent: 'opencode' }),
     );
     const { assistantSpec } = await import('../../../src/core/pty/pty-pool.js');
@@ -230,6 +235,25 @@ describe('what it sees', () => {
     writeAssistantContext('The user is looking at the cleanup tab.', 1_000_000);
     expect(readAssistantContext(1_000_000 + 60_000)).toBe('[dirigent dashboard] The user is looking at the cleanup tab.');
     expect(readAssistantContext(1_000_000 + CONTEXT_TTL_MS + 1)).toBeNull();
+  });
+});
+
+describe('when its conversation is over', () => {
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  it('quiet: no prompt for half an hour (or none recorded), and no output just now (it may still be answering)', () => {
+    expect(assistantWentQuiet(null, null, now)).toBe(true);
+    expect(assistantWentQuiet(now - FRESH_AFTER_MS + 1, null, now)).toBe(false);
+    expect(assistantWentQuiet(now - FRESH_AFTER_MS, null, now)).toBe(true);
+    expect(assistantWentQuiet(now - FRESH_AFTER_MS, now - BUSY_OUTPUT_MS + 1, now)).toBe(false);
+    expect(assistantWentQuiet(now - FRESH_AFTER_MS, now - BUSY_OUTPUT_MS, now)).toBe(true);
+  });
+
+  it('the last prompt is kept in its folder; none, or one that is not a time, reads as never', () => {
+    expect(assistantLastPromptMs()).toBeNull();
+    noteAssistantPrompt(now);
+    expect(assistantLastPromptMs()).toBe(now);
+    fs.writeFileSync(path.join(assistantDir(), 'last-prompt.json'), '{"at":"soon"}');
+    expect(assistantLastPromptMs()).toBeNull();
   });
 });
 

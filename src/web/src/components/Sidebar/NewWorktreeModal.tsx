@@ -17,6 +17,8 @@ import { onBranchChange } from '../../utils/branch-input.js';
 import { useBackdropClose } from '../../hooks/use-backdrop-close.js';
 import { fetchAccounts } from '../../api/client.js';
 import { accountLabel, accountName } from '../../state/accounts.js';
+import { errorText } from '../../state/api-error.js';
+import type { DraftSummary } from '../../state/session-drafts.js';
 import type { AccountsWire } from '../../../../core/api-types.js';
 import { parsePrRef, workOnPrPrompt, type PrToStart } from '../../../../core/pr/pr-ref.js';
 import { Button, Input, Select, TextArea } from '../../ui/index.js';
@@ -45,6 +47,8 @@ interface Props {
    *  Claude was started with the prompt (open its terminal). */
   onCreated: (sessionId: string, result?: { started?: 'started' | 'queued' | 'after-setup'; warnings?: string[] }) => void;
   onClose: () => void;
+  /** With `page`: what the form says now (project, branch, anything to lose, Create running), for its row in the rail. */
+  onSummary?: (s: DraftSummary) => void;
   /** The Repos page, for a project that isn't in the list yet. */
   onManageRepos?: () => void;
   /** The Accounts page's Add account, from the Claude account pick. */
@@ -60,6 +64,8 @@ interface Props {
    * background and the rail shows it (state/creations.ts). Without it the form creates and waits, as it used to.
    */
   start?: (req: CreateWorktreeRequest) => void;
+  /** With `start`: the creation was refused; the form is as it was, with the reason (a new object each time). */
+  failure?: { message: string };
 }
 
 /** What a branch check means for what you're about to create; null when it's simply new. Pure. */
@@ -129,12 +135,14 @@ export function NewWorktreeModal({
   active = true,
   onCreated,
   onClose,
+  onSummary,
   onManageRepos,
   onAddAccount,
   checkBranch = fetchBranchCheck,
   findPr = lookupPr,
   loadAccounts = fetchAccounts,
   start,
+  failure,
 }: Props) {
   const [projects, setProjects] = useState<{
     singles: ProjectSummary[];
@@ -152,6 +160,13 @@ export function NewWorktreeModal({
   const imagesRef = useRef(images);
   imagesRef.current = images;
   const created = useRef(false);
+  // A page form kept while you were elsewhere (Repos, Accounts): the projects and accounts are read again when it is back.
+  const [reads, setReads] = useState(0);
+  const wasShown = useRef(active);
+  useEffect(() => {
+    if (page && active && !wasShown.current) setReads((n) => n + 1);
+    wasShown.current = active;
+  }, [page, active]);
   // Closed without creating: the kept ones go (and their previews).
   useEffect(
     () => () => {
@@ -201,7 +216,8 @@ export function NewWorktreeModal({
     loadAccounts().then(
       (a) => {
         if (!live) return;
-        if (a.accounts.length < 2) return setOnlyAccount(a.accounts.length === 1);
+        setOnlyAccount(a.accounts.length === 1);
+        if (a.accounts.length < 2) return setAccounts(null);
         setAccounts(a);
         setAccount((cur) => cur || (a.accounts.find((x) => x.isDefault) ?? a.accounts[0]).name);
       },
@@ -212,9 +228,9 @@ export function NewWorktreeModal({
     return () => {
       live = false;
     };
-    // Read once, when the dialog opens.
+    // Read when the dialog opens, and again when a kept page form comes back (`reads`).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [reads]);
   const defaultAccount = accounts?.accounts.find((x) => x.isDefault)?.name ?? '';
   const otherAccount = accounts && account && account !== defaultAccount ? account : '';
   // Starting on someone's PR: its link or number, looked up (gh pr view), then
@@ -284,6 +300,19 @@ export function NewWorktreeModal({
   const [createdNoStart, setCreatedNoStart] = useState<{ id: string; reason: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The background creation was refused: nothing was lost, the form is open again with the reason.
+  useEffect(() => {
+    if (!failure) return;
+    created.current = false;
+    setError(errorText(failure.message));
+    setSubmitting(false);
+  }, [failure]);
+  const dirty = (prompt.trim() !== '' && prompt !== (initial?.prompt ?? '')) || images.length > 0;
+  useEffect(() => {
+    onSummary?.({ project: target.trim(), branch: branch.trim(), dirty, busy: submitting });
+    // The parent's callback is not a reason to report again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target, branch, dirty, submitting]);
   const firstFocusRef = useRef<HTMLSelectElement | HTMLInputElement | HTMLTextAreaElement | null>(null);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -296,9 +325,10 @@ export function NewWorktreeModal({
         const only = p.singles.length + p.groups.length === 1 ? (p.singles[0] ?? p.groups[0]) : undefined;
         if (only) setTarget((t) => t || only.name);
       },
-      () => setProjects({ singles: [], groups: [] }),
+      // A read that fails on a return keeps the list it had.
+      () => setProjects((cur) => cur ?? { singles: [], groups: [] }),
     );
-  }, []);
+  }, [reads]);
 
   // Auto-focus the first non-prefilled field once projects are loaded.
   // The effect body runs after React commits the DOM for the freshly-
@@ -375,8 +405,7 @@ export function NewWorktreeModal({
     // In dirigent web: the creation goes on in the rail, so there is nothing to wait for here. The session takes the kept images.
     if (start) {
       start(req);
-      created.current = true;
-      onClose();
+      created.current = true; // the session takes the kept images — until the server refuses (`failure`)
       return;
     }
     try {
@@ -389,7 +418,7 @@ export function NewWorktreeModal({
       }
       onCreated(res.sessionId, { started: res.started, ...(res.warnings?.length ? { warnings: res.warnings } : {}) });
     } catch (err) {
-      setError((err as Error).message);
+      setError(errorText((err as Error).message));
       setSubmitting(false);
     }
   }

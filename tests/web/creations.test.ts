@@ -3,7 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { SessionSummary } from '../../src/web/src/api/client.js';
-import { creationFraction, creationTitle, logMark, progressLabel, useCreations, type Creation } from '../../src/web/src/state/creations.js';
+import { errorText } from '../../src/web/src/state/api-error.js';
+import {
+  afterCreation,
+  MAX_IN_FLIGHT,
+  visibleCreations,
+  creationFraction,
+  creationTitle,
+  logMark,
+  progressLabel,
+  useCreations,
+  type Creation,
+} from '../../src/web/src/state/creations.js';
 import { SessionRail } from '../../src/web/src/components/Dashboard/SessionRail.js';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -41,6 +52,42 @@ describe('what a creation row says', () => {
 
   it('marks a log line by what it is', () => {
     expect([logMark('done'), logMark('step'), logMark('warn'), logMark('info')]).toEqual(['✓', '▸', '!', '·']);
+  });
+});
+
+describe('the words of a refusal', () => {
+  it("takes the error out of the API's JSON body, and keeps any other text", () => {
+    expect(errorText('{"error":"Base branch not found in: web"}')).toBe('Base branch not found in: web');
+    expect(errorText('404 Not Found for /api/x')).toBe('404 Not Found for /api/x');
+    expect(errorText('{"warnings":["x"]}')).toBe('{"warnings":["x"]}');
+    expect(errorText('{broken')).toBe('{broken');
+  });
+});
+
+describe('where a finished creation leaves you', () => {
+  it('stays put elsewhere with a toast; goes to the terminal where Create was pressed; always when Claude did not start', () => {
+    expect(afterCreation('sessions/', 'sessions/')).toEqual({ open: true, toast: 'none' });
+    expect(afterCreation('sessions/', 'sessions/s2')).toEqual({ open: false, toast: 'rail' });
+    expect(afterCreation('sessions/', 'inbox/')).toEqual({ open: false, toast: 'rail' });
+    expect(afterCreation('sessions/', 'sessions/draft-3')).toEqual({ open: false, toast: 'rail' });
+    expect(afterCreation('sessions/', 'sessions/s2', 'no claude')).toEqual({ open: true, toast: 'none' });
+    expect(afterCreation(undefined, 'sessions/')).toEqual({ open: false, toast: 'rail' });
+  });
+});
+
+describe('the creations drawn', () => {
+  it('hides one whose session has already arrived; keeps one with no branch or no match', () => {
+    const list = [
+      { target: 'web', branch: 'feat/a' },
+      { target: 'web', branch: 'feat/b' },
+      { target: 'api', branch: '' },
+    ];
+    expect(
+      visibleCreations(list, [
+        { target: 'web', branch: 'feat/a' },
+        { target: 'api', branch: 'main' },
+      ]),
+    ).toEqual(list.slice(1));
   });
 });
 
@@ -93,6 +140,38 @@ describe('useCreations', () => {
     load.mockClear();
     await act(async () => void (await vi.advanceTimersByTimeAsync(500)));
     expect(load).not.toHaveBeenCalled(); // nothing left to ask about
+  });
+
+  it('sends at most MAX_IN_FLIGHT at once and queues the rest (they show as waiting); one done lets the next go', async () => {
+    const finishers: ((v: unknown) => void)[] = [];
+    const create = vi.fn(() => new Promise((r) => finishers.push(r)));
+    const { out } = mount({ create: create as never, load: (async () => ({})) as never, pollMs: 100 });
+    await act(async () => {
+      for (const b of ['a', 'b', 'c', 'd']) out.start({ target: 'big', branch: b });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(create).toHaveBeenCalledTimes(MAX_IN_FLIGHT);
+    expect(out.creations.map((c) => !!c.waiting)).toEqual([false, false, true, true]);
+    await act(async () => {
+      finishers[0]({ sessionId: 's', launchDir: 'x', paths: [] });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(create).toHaveBeenCalledTimes(MAX_IN_FLIGHT + 1);
+    expect(out.creations.map((c) => c.branch)).toEqual(['b', 'c', 'd']);
+  });
+
+  it('asks about progress one at a time: a slow answer is waited for, not stacked on', async () => {
+    let answer!: (v: unknown) => void;
+    const load = vi.fn(() => new Promise((r) => (answer = r)));
+    const { out } = mount({ create: (() => new Promise(() => {})) as never, load: load as never, pollMs: 100 });
+    act(() => void out.start({ target: 'big', branch: 'a' }));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
+    expect(load).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      answer({});
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(load).toHaveBeenCalledTimes(2);
   });
 
   it('a creation the server refuses is gone and says why; others keep going', async () => {

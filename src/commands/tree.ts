@@ -18,7 +18,7 @@ import { leftoversOf, openInLeftovers } from '../core/archive/restore-leftovers.
 import { attachSession } from './shared/attach-session.js';
 import { noClaudeBecause } from '../core/archive/archiving.js';
 import { openVSCode, launchAi } from '../core/platform/launch.js';
-import { envArgs } from '../core/platform/env-delta.js';
+import { applyEnvDelta, envArgs } from '../core/platform/env-delta.js';
 import { parseBaseSpec, isEmptyBaseSpec, BaseSpecError } from '../core/git/base-spec.js';
 import { resolvePrToStart } from '../core/pr/pr-start.js';
 import { workOnPrPrompt } from '../core/pr/pr-ref.js';
@@ -189,7 +189,14 @@ export const treeCommand: CommandModule = {
       trustAgentFolder(agent, own ?? null, dir);
       console.log(`Starting ${tool.cmd}...`);
       // With work's hooks for this process (--settings), never the user's settings' (agents/session-hooks.ts).
-      launchAi(dir, sessionToolFor(tool), { initialPrompt, resume }, port, ...envArgs(agent.launch.env?.(own ?? null)));
+      const agentEnv = agent.launch.env?.(own ?? null);
+      launchAi(
+        dir,
+        sessionToolFor(tool, { env: applyEnvDelta(process.env, agentEnv) }),
+        { initialPrompt, resume },
+        port,
+        ...envArgs(agentEnv),
+      );
     };
 
     // --pr: the PR's repo and branch, and a first prompt saying whose branch it is.

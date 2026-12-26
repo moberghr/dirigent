@@ -91,7 +91,8 @@ test('the real dashboard runs on simulated data, and nothing real is touched', a
   await expect(panel).toContainText('✓ merged');
 
   // Nothing but the startup debug log was written into this HOME.
-  const created = fs.existsSync(path.join(home, '.work')) ? fs.readdirSync(path.join(home, '.work')) : [];
+  // (A first install's folder is ~/.dirigent; ~/.work is looked at too, so neither name hides a write.)
+  const created = ['.dirigent', '.work'].flatMap((d) => (fs.existsSync(path.join(home, d)) ? fs.readdirSync(path.join(home, d)) : []));
   expect(created.filter((f) => !f.startsWith('debug.log'))).toEqual([]);
   expect(fs.existsSync(path.join(home, '.claude'))).toBe(false);
 });
@@ -444,6 +445,14 @@ test('keyboard: Ctrl+/ lists the shortcuts, Alt+N opens New worktree, and an ope
   await page.locator('.wd-new-session-form').getByRole('button', { name: 'Discard' }).click();
   await expect(page.locator('.wd-dash-rail-item-draft')).toHaveCount(0);
 
+  // A draft lives in the window's memory: a reload leaves the page it was on, not "Loading…".
+  await page.keyboard.press('Alt+n');
+  await expect(page.locator('.wd-new-session-form')).toBeVisible();
+  await page.reload();
+  await expect(page).not.toHaveURL(/draft-/);
+  await expect(page.locator('.wd-new-session-form')).toHaveCount(0);
+  await expect(page.locator('.wd-dash-rail-item').first()).toBeVisible();
+
   await page.locator('.wd-dash-rail-item', { hasText: 'feat/tax-report' }).click();
   await page.locator('.wd-session-detail-header h1').click(); // out of the terminal
   await page.keyboard.press('Alt+Shift+Digit2');
@@ -690,4 +699,20 @@ test('Plan review (SC15): a plan to review from the Inbox, its defaults accepted
   await tab.locator('.plan-section-result .plan-section-toggle').click();
   await expect(tab.locator('.plan-result-summary')).toHaveText(/\d+ of \d+ planned files touched/);
   await expect(tab.locator('.plan-result-file-dm .plan-result-path')).toHaveText('src/Api/Migrations/AppDbContextModelSnapshot.cs');
+});
+
+test('Settings starts with Connections: a card for each service, and the filter finds one by name', async ({ page }) => {
+  await page.goto(`${url}#/settings`);
+  const section = page.getByRole('region', { name: 'Connections' });
+  await expect(section.getByRole('heading', { name: 'Connections' })).toBeVisible();
+  // Before config.json's settings.
+  await expect(page.locator('.wd-settings-section').first()).toHaveAttribute('aria-label', 'Connections');
+  const jira = section.locator('[data-connection="jira"]');
+  await expect(jira).toContainText('connected');
+  await expect(jira).toContainText('you@acme.example at acme.atlassian.net');
+  await expect(section.locator('[data-connection="tempo"]')).toContainText('set up');
+  // Nothing is down in the demo: no Sign in anywhere.
+  await expect(section.getByRole('button', { name: 'Sign in' })).toHaveCount(0);
+  await page.getByRole('searchbox', { name: 'Find a setting' }).fill('jira');
+  await expect(section.locator('[data-connection]')).toHaveCount(1);
 });

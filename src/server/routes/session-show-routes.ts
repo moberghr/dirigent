@@ -3,14 +3,17 @@ import type { Hono } from 'hono';
 import type { CodeFileWire, SessionShownWire } from '../../core/api-types.js';
 import { agentOf } from '../../core/agents/index.js';
 import {
+  byteRange,
   createShownFiles,
   findTempFile,
   imageType,
   locateInSession,
   PANE_TABS,
   readShownFile,
+  readShownRange,
   shownAbsolute,
   shownKind,
+  videoType,
   type PaneTab,
   type ShownFile,
 } from '../../core/sessions/shown-file.js';
@@ -22,6 +25,12 @@ import { codeFilePath, MAX_CODE_FILE_BYTES } from '../../core/worktree/code-brow
 export const MAX_SHOWN_IMAGE_BYTES = 20 * 1024 * 1024;
 /** An HTML page larger than this isn't drawn (an artifact with its libraries inlined is a few hundred KB). */
 export const MAX_SHOWN_PAGE_BYTES = 5 * 1024 * 1024;
+/** A PDF larger than this isn't served to the pane (it is read whole). */
+export const MAX_SHOWN_PDF_BYTES = 20 * 1024 * 1024;
+/** A video larger than this isn't played in the pane. */
+export const MAX_SHOWN_VIDEO_BYTES = 2 * 1024 * 1024 * 1024;
+/** The most of a video one answer carries: it is read in ranges, never held in memory whole. */
+export const VIDEO_RANGE_BYTES = 4 * 1024 * 1024;
 
 /**
  * The sandbox a shown HTML page runs in — the response's CSP and the frame's attribute alike: its scripts run (an
@@ -44,6 +53,8 @@ export const SHOWN_PAGE_SANDBOX = 'allow-scripts allow-popups allow-forms';
  *   GET    /api/sessions/:id/show/text    a scratch file's text, as the Code tab's read answers (a read)
  *   GET    /api/sessions/:id/show/image   the shown file's bytes, when it is an image (a read)
  *   GET    /api/sessions/:id/show/page    the shown HTML, sandboxed (a read)
+ *   GET    /api/sessions/:id/show/pdf     the shown file's bytes, when it is a PDF (a read)
+ *   GET    /api/sessions/:id/show/video   a range of the shown file's bytes, when it is a video (a read; `Range`)
  *
  * Only a file the Code tab lists (`codeFilePath`: inside the session's folders, not ignored by git, no link out), or
  * one in its agent's own scratch folders (`tempFolders`, `findTempFile`: on the real path). Every read checks again and
@@ -217,6 +228,68 @@ export function mountSessionShowRoutes(app: Hono, deps: SessionShowDeps): { drop
         'Content-Security-Policy': `sandbox ${SHOWN_PAGE_SANDBOX}`,
         'Referrer-Policy': 'no-referrer',
         'Cache-Control': 'no-store',
+      },
+    });
+  });
+
+  // The shown PDF, for the browser's own viewer in a frame. Only ever as a PDF (the type and nosniff: a file named
+  // .pdf that holds HTML is a broken PDF, never a page of ours). No `sandbox` here or on the frame: Chromium draws no
+  // PDF in a sandboxed document. A viewer runs a PDF's scripts, if it runs any, in its own confinement, not as a page
+  // of this origin (security.md §1.5c).
+  app.get('/api/sessions/:id/show/pdf', async (c) => {
+    const id = c.req.param('id');
+    const session = findSession(id);
+    const f = shown.get(id);
+    if (!session || !f || shownKind(f.path) !== 'pdf') return c.json({ error: 'it shows no PDF' }, 404);
+    const found = await where(session, f);
+    if ('error' in found) return c.json({ error: 'not there any more' }, 404);
+    const read = await readShownFile(found.real, MAX_SHOWN_PDF_BYTES);
+    if ('error' in read)
+      return read.error === 'too large' ? c.json({ error: 'too large to show' }, 413) : c.json({ error: 'not there any more' }, 404);
+    return new Response(new Uint8Array(read.bytes), {
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': 'inline',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+        'Cache-Control': 'no-store',
+      },
+    });
+  });
+
+  // The shown video, a range at a time (a <video> asks with Range and seeks with it): at most VIDEO_RANGE_BYTES an
+  // answer, the browser asks for the rest. Only ever as that video.
+  app.get('/api/sessions/:id/show/video', async (c) => {
+    const id = c.req.param('id');
+    const session = findSession(id);
+    const f = shown.get(id);
+    const type = f ? videoType(f.path) : null;
+    if (!session || !f || !type) return c.json({ error: 'it shows no video' }, 404);
+    const found = await where(session, f);
+    if ('error' in found) return c.json({ error: 'not there any more' }, 404);
+    if (found.size > MAX_SHOWN_VIDEO_BYTES) return c.json({ error: 'too large to show' }, 413);
+    const headers = {
+      'Content-Type': type,
+      'Accept-Ranges': 'bytes',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Cache-Control': 'no-store',
+    };
+    const unsatisfiable = () => new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${found.size}` } });
+    const range = byteRange(c.req.header('range'), found.size, VIDEO_RANGE_BYTES);
+    if (range === 'unsatisfiable') return unsatisfiable();
+    // No range asked for: the whole file, when that is no more than one answer carries.
+    if (!range && found.size > VIDEO_RANGE_BYTES) return c.json({ error: 'ask for a range of it' }, 413);
+    if (!range && found.size === 0) return new Response(null, { status: 200, headers: { ...headers, 'Content-Length': '0' } });
+    const { start, end } = range ?? { start: 0, end: found.size - 1 };
+    const read = await readShownRange(found.real, start, end);
+    if ('error' in read) return read.error === 'range' ? unsatisfiable() : c.json({ error: 'not there any more' }, 404);
+    return new Response(new Uint8Array(read.bytes), {
+      status: range ? 206 : 200,
+      headers: {
+        ...headers,
+        'Content-Length': String(read.bytes.length),
+        ...(range ? { 'Content-Range': `bytes ${start}-${end}/${read.size}` } : {}),
       },
     });
   });
