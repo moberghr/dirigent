@@ -125,14 +125,18 @@
   padding: 6px 8px;
   border-radius: 6px;
   cursor: pointer;
-  margin-bottom: 1px;
+  margin-bottom: 2px;
   overflow: hidden;
 }
 .wd-dash-rail-item:hover {
   background: var(--hover);
 }
-.wd-dash-rail-item-active {
-  background: color-mix(in srgb, var(--accent, #0969da) 12%, transparent);
+/* The selected row: a solid surface with an accent ring, under the pointer too. Not a tint,
+   which was lost beside the panel's own. */
+.wd-dash-rail-item-active,
+.wd-dash-rail-item-active:hover {
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
   font-weight: 500;
 }
 .wd-dash-rail-lines {
@@ -250,7 +254,7 @@
 } /* grey */
 /* A selected rail row's background: the glyph cut out of a filled icon matches it. */
 .wd-dash-rail-item-active .wd-status-icon {
-  --status-icon-cut: var(--current);
+  --status-icon-cut: var(--bg);
 }
 /* A rail row's PRs (RailPrMarks): pills when they all fit, else a dot each at the right of its second line, at most five then +N, never squeezed —
    a fixed place, so a long project is cut rather than pushed out. The box is the click target, the dot inside it
@@ -364,21 +368,35 @@
 .wd-dash-rail-backdrop {
   display: none;
 }
-/* Rail: a colored row's bar, down its left edge in the list's gutter (no status is a bar, and the active row is a tint,
-   not a border). It reaches over the 1px between rows, so neighbours of one color read as one block. */
-.wd-dash-rail-colored {
+/* Rail: color never fills a row, so nothing competes with its status. A color you gave a session is a slim bar at its
+   left, only on that row; its project's color is its name on line 2 and, in the Project view, the group's heading. */
+.wd-rail-own {
   position: relative;
 }
-.wd-dash-rail-colored::before {
+.wd-rail-own::before {
   content: '';
   position: absolute;
-  left: -5px;
-  top: 0;
-  bottom: -1px;
+  left: calc(var(--rail-depth, 0) * var(--space-4) + var(--rail-bar-x, -4px));
+  top: 2px;
+  bottom: 4px;
   width: 3px;
-  border-radius: 1.5px;
+  border-radius: 2px;
   background: var(--tag);
   pointer-events: none;
+}
+/* In a panel: in the room its rows stand in by; the first and last row's own padding left out of it. */
+.wd-rail-panel.wd-rail-own {
+  --rail-bar-x: 0px;
+}
+.wd-rail-panel-head + .wd-rail-own::before {
+  top: calc(var(--space-1) + 2px);
+}
+.wd-rail-panel-end.wd-rail-own::before {
+  bottom: calc(var(--space-1) + 4px);
+}
+/* No stronger than this: yellow on the light theme is then 4.5:1 on a panel, hovered too. */
+.wd-rail-project {
+  color: color-mix(in srgb, var(--rail-project) 54%, var(--fg));
 }
 /* Rail: drag to reorder */
 .wd-dash-rail-list li[draggable='true'] {
@@ -407,12 +425,49 @@
   color: var(--muted);
   font-style: italic;
 }
-/* Rail groups: Pinned, your sections, the rest (rail-layout.ts). */
+/* Rail groups: Pinned, your sections, the rest (Mine); a state (State); a project (Project). One drawing for all: a
+   neutral rounded panel, its heading a shade stronger and in the project's color (`--rail-group`). Older and Mine's
+   untitled rest are a label or nothing over plain rows. */
 .wd-dash-rail-group {
   padding: 8px 12px 2px;
 }
 .wd-dash-rail-group + .wd-dash-rail-group {
   padding-top: 2px;
+}
+.wd-dash-rail-list > .wd-rail-panel {
+  background: color-mix(in srgb, var(--muted) 6%, transparent);
+}
+/* A row stands in from its panel's edge, its content where it is outside one (what the margin takes, the padding gives). */
+.wd-rail-panel > .wd-dash-rail-item {
+  width: calc(100% - 2 * var(--space-1));
+  margin-inline: var(--space-1);
+  padding-inline: var(--space-1);
+}
+/* --hover is the neutral panel's own grey: darker here, so the row under the pointer shows. */
+.wd-rail-panel > .wd-dash-rail-item:not(.wd-dash-rail-item-active):hover {
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.wd-dash-rail-list > .wd-rail-panel-head,
+.wd-dash-rail-list > .wd-dash-rail-group + .wd-rail-panel-head {
+  margin-top: var(--space-2);
+  padding: 4px 8px 4px 10px;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: color-mix(in srgb, var(--rail-group, var(--muted)) 14%, transparent);
+}
+.wd-dash-rail-list > .wd-rail-panel-head.wd-rail-panel-end {
+  border-radius: var(--radius-lg);
+}
+.wd-dash-rail-list > .wd-rail-panel-end:not(.wd-rail-panel-head) {
+  padding-bottom: var(--space-1);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+/* The same room under the heading as at the panel's end. */
+.wd-dash-rail-list > .wd-rail-panel-head + .wd-rail-panel:not(.wd-rail-panel-head) {
+  padding-top: var(--space-1);
+}
+/* A row's bottom margin stays inside its item, so a panel has no seam between rows. */
+.wd-dash-rail-list > li:not(.wd-dash-rail-group) {
+  display: flow-root;
 }
 .wd-dash-rail-group-toggle {
   appearance: none;
@@ -424,13 +479,18 @@
   border: 0;
   padding: 2px 0;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--text-md);
   font-weight: 600;
+  color: var(--fg);
+  cursor: pointer;
+  text-align: left;
+}
+/* Older is not a group of the view: the quiet label it always was (:where, so the hover below still wins). */
+:where(.wd-dash-rail-group:not(.wd-rail-panel)) .wd-dash-rail-group-toggle {
+  font-size: 11px;
   letter-spacing: 0.03em;
   text-transform: uppercase;
   color: var(--muted);
-  cursor: pointer;
-  text-align: left;
 }
 .wd-dash-rail-group-toggle:hover {
   color: var(--fg);
@@ -443,6 +503,8 @@
 .wd-dash-rail-group-caret {
   width: 10px;
   flex: none;
+  font-size: 10px;
+  color: var(--muted);
 }
 .wd-dash-rail-group-name {
   flex: 1;
@@ -452,8 +514,10 @@
   white-space: nowrap;
 }
 .wd-dash-rail-group-count {
+  font-size: var(--text-xs);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
+  color: var(--muted);
 }
 .wd-dash-rail-group-drop {
   box-shadow: inset 0 -2px 0 var(--accent);
@@ -467,6 +531,10 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+/* A section renamed in place: its panel's heading, which has the padding. */
+.wd-rail-panel-head > .wd-dash-rail-group-naming {
+  padding: 0;
 }
 .wd-dash-rail-group-error {
   font-size: 11px;
@@ -511,58 +579,18 @@
   }
 }
 
-/* The Project view: a heading per project with a + at its right (New worktree there), one-line rows, and a card beside
-   the rail for the row under the pointer or the focus. */
+/* The Project view: the same heading, its name a button of its own (opens the repo's own checkout) and a + at its
+   right (New worktree there); one-line rows. */
 .wd-dash-rail-group-project {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: 5px;
 }
-.wd-dash-rail-group-project .wd-dash-rail-group-toggle {
-  flex: 1;
-  min-width: 0;
-}
-/* Each project a card (the mockups' A): its heading the card's top, its rows the rest, drawn from the list's own items
-   so keys, drag and Alt+1…9 are as in the other views. The project's color (config `colors`) is the card's left edge
-   (`--rail-pcard`, set on each piece); a row draws its own bar only for a color of its own. */
-.wd-dash-rail-list > .wd-rail-pcard {
-  margin-inline: var(--space-1);
-  border: 1px solid var(--border);
-  border-block: 0;
-  border-left: 3px solid var(--rail-pcard, var(--border));
-  background: color-mix(in srgb, var(--fg) 3%, transparent);
-}
-.wd-dash-rail-list > .wd-rail-pcard-head {
-  margin-top: var(--space-2);
-  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2);
-  border-top: 1px solid var(--border);
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-}
-.wd-dash-rail-list > .wd-rail-pcard-head:not(.wd-rail-pcard-end) {
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-}
-.wd-dash-rail-list > .wd-rail-pcard-end {
-  border-bottom: 1px solid var(--border);
-  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
-  padding-bottom: var(--space-1);
-}
-.wd-dash-rail-list > .wd-rail-pcard-head.wd-rail-pcard-end {
-  border-radius: var(--radius-lg);
-}
-.wd-dash-rail-list > .wd-rail-pcard:not(.wd-rail-pcard-head) {
-  padding-top: 1px;
-}
-/* A row's own color, inside its card's edge. */
-.wd-rail-pcard.wd-dash-rail-colored::before {
-  left: var(--space-1);
-}
-.wd-dash-rail-group-project .wd-rail-pcard-fold {
+.wd-dash-rail-group-project .wd-rail-group-fold {
   flex: none;
   width: auto;
 }
-/* The project's name: what the card is, in its own words (not the small capitals of a heading); a click opens the
-   repo's own checkout. */
-.wd-rail-pcard-name {
+.wd-rail-group-link {
   appearance: none;
   flex: 1;
   min-width: 0;
@@ -579,17 +607,13 @@
   white-space: nowrap;
   cursor: pointer;
 }
-.wd-rail-pcard-name:hover {
+.wd-rail-group-link:hover {
   color: var(--accent);
 }
-.wd-rail-pcard-name:focus-visible {
+.wd-rail-group-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
   border-radius: var(--radius-sm);
-}
-.wd-rail-pcard-head .wd-dash-rail-group-count {
-  color: var(--muted);
-  font-size: var(--text-xs);
 }
 .wd-rail-home {
   flex: none;

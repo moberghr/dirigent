@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { reservedConfigDirs } from '../../platform/config-dir.js';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_ACCOUNT, type WorkConfig } from '../../platform/config.js';
@@ -45,7 +46,7 @@ const sameOrInside = (dirKey: string, rootKey: string): boolean => dirKey === ro
 
 /**
  * Why `name` / `dir` can't be an account (a reason to show), or null. `taken` = the folders other accounts have;
- * `roots` = folders an account's must not be or be inside (the worktrees root, every repo, `~/.work`): Claude writes
+ * `roots` = folders an account's must not be or be inside (the worktrees root, every repo, Dirigent's own folder): Claude writes
  * its login and conversations there, which git would see, a worktree's removal would delete, or work's own state holds.
  */
 export function accountProblem(name: string, dir: string, taken: Iterable<string> = [], roots: Iterable<string> = []): string | null {
@@ -58,14 +59,19 @@ export function accountProblem(name: string, dir: string, taken: Iterable<string
   for (const t of taken) if (accountDirKey(t) === key) return `${dir} is already another account's folder`;
   for (const r of roots) {
     if (!r || !path.isAbsolute(r)) continue;
-    if (sameOrInside(key, accountDirKey(r))) return `${dir} is inside ${r}: an account's folder can't be in a worktree, a repo or ~/.work`;
+    if (sameOrInside(key, accountDirKey(r)))
+      return `${dir} is inside ${r}: an account's folder can't be in a worktree, a repo or Dirigent's own folder`;
   }
   return null;
 }
 
-/** The folders an account's can't be in: the worktrees root, each repo, work's own folder (`~/.work`, not made by asking). */
+/**
+ * The folders an account's can't be in: the worktrees root, each repo, Dirigent's own folder under either name
+ * (`~/.dirigent`, `~/.work`): an account made in the one not in use would make that folder, and Dirigent would
+ * switch to it, away from your sessions and settings.
+ */
 export function accountForbiddenRoots(config: Record<string, unknown> | null | undefined): string[] {
-  const roots: string[] = [path.join(os.homedir(), '.work')];
+  const roots: string[] = reservedConfigDirs();
   if (!config) return roots;
   if (typeof config.worktreesRoot === 'string' && config.worktreesRoot) roots.push(config.worktreesRoot);
   if (config.repos && typeof config.repos === 'object' && !Array.isArray(config.repos))

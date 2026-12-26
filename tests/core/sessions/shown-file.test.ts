@@ -6,6 +6,9 @@ import {
   createShownFiles,
   findTempFile,
   readShownFile,
+  readShownRange,
+  byteRange,
+  videoType,
   imageType,
   insideFolders,
   locateInSession,
@@ -190,5 +193,78 @@ describe('readShownFile', () => {
     expect(await readShownFile(path.join(dir, 'swapped.html'), 100)).toEqual({ error: 'not there' });
     expect(await readShownFile(dir, 100)).toEqual({ error: 'not there' });
     expect(await readShownFile(path.join(dir, 'gone.html'), 100)).toEqual({ error: 'not there' });
+  });
+});
+
+describe('the new kinds: a PDF, a table, a video', () => {
+  it('shownKind and videoType, by the name, upper case too', () => {
+    expect(shownKind('report.pdf')).toBe('pdf');
+    expect(shownKind('docs/Report.PDF')).toBe('pdf');
+    expect(shownKind('data.csv')).toBe('table');
+    expect(shownKind('DATA.TSV')).toBe('table');
+    for (const f of ['clip.mp4', 'clip.M4V', 'run.webm', 'Screen Recording.MOV']) expect(shownKind(f)).toBe('video');
+    expect(videoType('clip.mp4')).toBe('video/mp4');
+    expect(videoType('clip.m4v')).toBe('video/mp4');
+    expect(videoType('run.WEBM')).toBe('video/webm');
+    expect(videoType('a.mov')).toBe('video/quicktime');
+    expect(videoType('song.mp3')).toBeNull();
+    expect(videoType('pdf')).toBeNull();
+    expect(shownKind('notes.txt')).toBe('text');
+  });
+
+  it('byteRange: one range of a file, capped; an answer may be shorter than what was asked', () => {
+    expect(byteRange(undefined, 100, 10)).toBeNull();
+    expect(byteRange('items=0-5', 100, 10)).toBeNull();
+    expect(byteRange('bytes=0-', 100, 1000)).toEqual({ start: 0, end: 99 });
+    expect(byteRange('bytes=0-', 100, 10)).toEqual({ start: 0, end: 9 });
+    expect(byteRange('bytes=20-29', 100, 1000)).toEqual({ start: 20, end: 29 });
+    expect(byteRange('bytes=90-500', 100, 1000)).toEqual({ start: 90, end: 99 });
+    expect(byteRange('bytes=-10', 100, 1000)).toEqual({ start: 90, end: 99 });
+    expect(byteRange('bytes=-500', 100, 1000)).toEqual({ start: 0, end: 99 });
+    expect(byteRange('bytes=5-9, 20-29', 100, 1000)).toEqual({ start: 5, end: 9 });
+    for (const bad of [
+      'bytes=100-',
+      'bytes=100-200',
+      'bytes=9-5',
+      'bytes=-',
+      'bytes=-0',
+      'bytes=a-b',
+      'bytes=0-',
+      'bytes=99999999999999999999-',
+    ])
+      expect(byteRange(bad, bad === 'bytes=0-' ? 0 : 100, 1000)).toBe('unsatisfiable');
+  });
+});
+
+describe('readShownRange', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'shown-range-')));
+    fs.writeFileSync(path.join(dir, 'clip.mp4'), '0123456789');
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('those bytes, both ends included, and the size of the file as it is now', async () => {
+    const f = path.join(dir, 'clip.mp4');
+    expect(await readShownRange(f, 0, 9)).toEqual({ bytes: Buffer.from('0123456789'), size: 10 });
+    expect(await readShownRange(f, 3, 5)).toEqual({ bytes: Buffer.from('345'), size: 10 });
+    expect(await readShownRange(f, 9, 9)).toEqual({ bytes: Buffer.from('9'), size: 10 });
+  });
+
+  it('refuses a range past the end, backwards or not whole numbers', async () => {
+    const f = path.join(dir, 'clip.mp4');
+    expect(await readShownRange(f, 5, 10)).toEqual({ error: 'range' });
+    expect(await readShownRange(f, 10, 12)).toEqual({ error: 'range' });
+    expect(await readShownRange(f, 5, 4)).toEqual({ error: 'range' });
+    expect(await readShownRange(f, -1, 4)).toEqual({ error: 'range' });
+    expect(await readShownRange(f, 0.5, 4)).toEqual({ error: 'range' });
+  });
+
+  it.skipIf(process.platform === 'win32')('never through a link put in its place, nor a folder or a missing file', async () => {
+    fs.writeFileSync(path.join(dir, 'secret'), 'not yours');
+    fs.symlinkSync(path.join(dir, 'secret'), path.join(dir, 'swapped.mp4'));
+    expect(await readShownRange(path.join(dir, 'swapped.mp4'), 0, 2)).toEqual({ error: 'not there' });
+    expect(await readShownRange(dir, 0, 2)).toEqual({ error: 'not there' });
+    expect(await readShownRange(path.join(dir, 'gone.mp4'), 0, 2)).toEqual({ error: 'not there' });
   });
 });

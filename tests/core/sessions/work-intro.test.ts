@@ -14,7 +14,7 @@ describe('what a conversation is told about work when it starts', () => {
   it('which session it is, what work is, and to reach other sessions through work, not its own messaging', () => {
     const t = workSessionIntro({ target: 'warp', branch: 'feat/issue-crunch', title: 'Issue crunch' });
     expect(t).toContain('"warp · feat/issue-crunch" (Issue crunch)');
-    expect(t).toContain('work-sessions skill');
+    expect(t).toContain('dirigent-sessions skill');
     expect(t).toContain('never your own messaging between sessions');
     expect(t).toContain('`dirigent send <repo> <branch> -m "…"`');
     expect(t).toContain('started when it is asleep');
@@ -29,7 +29,7 @@ describe('what a conversation is told about work when it starts', () => {
     expect(await sessionStartNote(path.join(os.homedir(), 'elsewhere'))).toBeNull();
   });
 
-  it('asked for: every session is given the work-sessions skill itself, not just told it exists', async () => {
+  it('asked for: every session is given the dirigent-sessions skill itself, not just told it exists', async () => {
     const skill = workSessionsSkillText();
     expect(skill).toContain('# The user');
     expect(skill).not.toMatch(/^---/); // no frontmatter
@@ -85,11 +85,11 @@ describe('a session that plans before it builds is told so when its conversation
 
   it('the session-start hook says it when a mode holds for the session (its own, its repo’s or the global one), not when off', async () => {
     const config = (plan: object) =>
-      fs.writeFileSync(path.join(os.homedir(), '.work', 'config.json'), JSON.stringify({ worktreesRoot: os.homedir(), plan }));
+      fs.writeFileSync(path.join(os.homedir(), '.dirigent', 'config.json'), JSON.stringify({ worktreesRoot: os.homedir(), plan }));
     const wt = path.join(os.homedir(), 'wt', 'warp', 'plan');
     fs.mkdirSync(wt, { recursive: true });
     await upsertSession('warp', false, 'feat/plan', [wt]);
-    fs.mkdirSync(path.join(os.homedir(), '.work'), { recursive: true });
+    fs.mkdirSync(path.join(os.homedir(), '.dirigent'), { recursive: true });
     const said = async () => (await sessionStartNote(wt)) ?? '';
 
     config({});

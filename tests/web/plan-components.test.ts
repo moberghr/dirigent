@@ -6,7 +6,7 @@ import { examplePlan } from '../../src/core/plan/plan-example.js';
 import { lintPlan } from '../../src/core/plan/plan-lint.js';
 import { DEFAULT_DATA_MODEL_PATTERNS } from '../../src/core/plan/plan-mode.js';
 import { planResult } from '../../src/core/plan/plan-result.js';
-import { addComment, answerDecision, emptyRecord, submitRevision } from '../../src/core/plan/plan-state.js';
+import { addComment, answerDecision, emptyRecord, requestChanges, submitRevision } from '../../src/core/plan/plan-state.js';
 import { planWire } from '../../src/core/plan/plan-wire.js';
 import type { PlanRecord, PlanResult, PlanWire } from '../../src/core/plan/plan-types.js';
 import { CALL_MARKS } from '../../src/web/src/state/plan/code.js';
@@ -210,6 +210,32 @@ describe('PlanResultSection', () => {
     await show(planResult(plan, [], { patterns: DEFAULT_DATA_MODEL_PATTERNS }));
     expect(container.textContent).toContain(RESULT_EMPTY);
     expect($('.plan-result-files')).toBeNull();
+  });
+});
+
+describe('ThreadList', () => {
+  it('marks each row as going with Request changes or sent, and says under To send what becomes of it', () => {
+    const plan = examplePlan();
+    const anchor = `entity:${plan.dataModel.entities[0].name}`;
+    let r = ok(submitRevision(emptyRecord(), plan, lintPlan(plan), AT));
+    r = ok(addComment(r, { anchor, body: 'Sent and answered' }, 'user', AT, 'u1'));
+    r = ok(requestChanges(r, AT));
+    r = ok(addComment(r, { parentId: 'u1', body: 'Done.' }, 'agent', AT, 'a1'));
+    r = ok(addComment(r, { anchor, body: 'Not sent yet' }, 'user', AT, 'u2'));
+    const p = props(r);
+    act(() =>
+      root.render(createElement(PlanThreadsProvider, { sessionId: p.sessionId, wire: p.wire, children: createElement(ThreadList, p) })),
+    );
+    // Folded above the plan in a narrow window (jsdom has no matchMedia): unfold it.
+    act(() => $('.plan-threads-toggle')!.click());
+    const row = (group: string) => $$(`.plan-threads-group-${group} .plan-threads-row`);
+    expect(row('send').map((b) => b.querySelector('.plan-threads-send')?.textContent)).toEqual(['Not sent']);
+    expect(row('send')[0].textContent).toContain('Not sent yet');
+    expect(row('replied').map((b) => b.querySelector('.plan-threads-send')?.textContent)).toEqual(['Sent']);
+    expect($('.plan-threads-group-send .plan-threads-group-note')?.textContent).toBe(
+      'These go to the agent when you click Request changes.',
+    );
+    expect($('.plan-threads-group-replied .plan-threads-group-note')).toBeNull();
   });
 });
 

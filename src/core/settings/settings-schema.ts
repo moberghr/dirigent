@@ -253,7 +253,7 @@ export const SETTINGS: readonly SettingField[] = [
     path: 'claudePlugins',
     section: 'Agents & terminals',
     label: 'Claude plugins installed with Dirigent',
-    help: "From Moberg's plugin marketplace (moberg-plugins), one name a line: installed into every Claude account beside Dirigent's own and kept up to date. mtk is the Moberg toolkit. Empty: only Dirigent's.",
+    help: "From Moberg's plugin marketplace (moberg-plugins), one name a line: installed into every Claude account and kept up to date, but turned on only in the sessions Dirigent starts. mtk is the Moberg toolkit. Empty: none.",
     kind: {
       type: 'list',
       placeholder: 'mtk',

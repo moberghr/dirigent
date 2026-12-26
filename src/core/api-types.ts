@@ -720,6 +720,8 @@ export interface SessionWire {
   openReviewThreads?: number;
   /** Replies its Claude drafted for you to post on those threads (pr-replies.ts). */
   replyDrafts?: number;
+  /** Messages between it and another session's agent held for you (message-threads.ts). Absent: none. */
+  heldMessages?: number;
   /** Its own review (its Review tab, local-review.ts): being prepared, ready or failed; `seen` once you looked. Absent: none. */
   localReview?: SessionLocalReviewWire;
   /** Its plan (its Plan tab, plan-wire.ts `sessionPlanWire`): to review, changes asked or approved; `seen` once you
@@ -1170,9 +1172,32 @@ export interface PresenceReport {
 /** SSE `notify` — a session wants the user and nobody is looking at it. */
 export interface NotifyEvent {
   sessionId: string;
-  kind: 'idle' | 'needs_input' | 'unblocked' | 'pr' | 'review' | 'plan';
+  kind: 'idle' | 'needs_input' | 'unblocked' | 'pr' | 'review' | 'plan' | 'held';
   title: string;
   body?: string;
+}
+
+/** A message between two sessions' agents held for the user (message-threads.ts). `text` is an agent's: shown as text. */
+export interface HeldMessageWire {
+  id: string;
+  /** Session ids. */
+  from: string;
+  to: string;
+  text: string;
+  /** When it was sent (ISO). */
+  at: string;
+}
+/** GET /api/message-holds: every pair of sessions with messages held, each oldest first. */
+export interface MessageHoldsWire {
+  holds: Array<{ a: string; b: string; messages: HeldMessageWire[] }>;
+  /** What each session in `holds` is called (its title, else its branch); one that is gone has none. */
+  labels: Record<string, string>;
+}
+/** POST /api/message-holds/release | drop {a, b}: how many were handed over or forgotten; `error`: why the rest still wait, or what went wrong with one handed over. */
+export interface MessageHoldsActWire {
+  done: number;
+  left: number;
+  error?: string;
 }
 
 /** `review-notify` (SSE): a PR review you asked for (Prepare it now / again) is done, or failed. Click: that review. */
@@ -1550,7 +1575,9 @@ export type ActivityKind =
   | 'accounts'
   | 'processes'
   /** A note for a session's agent that waits (its prompt not free, or not found on screen). */
-  | 'notes';
+  | 'notes'
+  /** A coordinator's sessions: one moved to the top level (child-detach.ts). */
+  | 'children';
 
 /** One thing a run decided or noticed ("archived …", "kept … because …"). */
 export interface ActivityNote {
@@ -1644,9 +1671,10 @@ export interface ConversationHit {
 /**
  * How a message reaches a session: typed in now (idle in the PTY host), on its next turn (busy, or a terminal outside work),
  * held (idle, but its prompt isn't free: `HeldWhy`; typed in once it is, or handed over with the message you send), or by
- * starting its Claude.
+ * starting its Claude. `loop-held`: not delivered at all — it came from another session's agent, and the two have sent
+ * each other messages with no file changed (core/sessions/message-threads.ts); it waits for the user to release or drop.
  */
-export type SendHow = 'typed' | 'next-turn' | 'held' | 'outside' | 'started';
+export type SendHow = 'typed' | 'next-turn' | 'held' | 'outside' | 'started' | 'loop-held';
 
 /**
  * Why a note to an idle agent waits instead of being typed in (core/pty/prompt-gate.ts): you are typing in its terminal;
@@ -1656,11 +1684,21 @@ export type SendHow = 'typed' | 'next-turn' | 'held' | 'outside' | 'started';
 export type HeldWhy = 'typing' | 'draft' | 'unreadable' | 'old-host';
 
 /** POST /api/sessions/:id/send. */
+/** `POST /api/sessions/:id/detach`: it is at the top level now; whose agent was handed a note about it. */
+export interface DetachWire {
+  ok: true;
+  /** The session that coordinated it. */
+  parentId: string;
+  told: { child: boolean; coordinator: boolean };
+}
+
 export interface SendWire {
   how: SendHow;
   /** With `how: 'held'`: why. */
   held?: HeldWhy;
   sentAt: string;
+  /** The same message from the same session moments ago: not sent again; `how` and `sentAt` are the first one's. */
+  repeat?: boolean;
 }
 
 /** POST /api/sessions/:id/agent/start | stop. */

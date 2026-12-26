@@ -101,13 +101,15 @@ describe('the rail shows pills when every PR fits, else dots', () => {
       return this.hasAttribute('data-rail-fill') ? w.fill : 0;
     });
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const width = this.classList.contains('wd-rail-pr-measure')
-        ? w.pills
-        : this.classList.contains('wd-rail-pr-marks')
-          ? this.classList.contains('wd-rail-pr-marks-pills')
-            ? w.pills
-            : w.dots
-          : 0;
+      const width = this.classList.contains('wd-dash-rail-line')
+        ? 300
+        : this.classList.contains('wd-rail-pr-measure')
+          ? w.pills
+          : this.classList.contains('wd-rail-pr-marks')
+            ? this.classList.contains('wd-rail-pr-marks-pills')
+              ? w.pills
+              : w.dots
+            : 0;
       return { width } as DOMRect;
     });
     (Range.prototype as { getBoundingClientRect?: () => DOMRect }).getBoundingClientRect = () => ({ width: w.text }) as DOMRect;
@@ -151,5 +153,43 @@ describe('the rail shows pills when every PR fits, else dots', () => {
     act(() => root.render(row()));
     act(() => (container.querySelector('.wd-rail-pr-marks > .wd-rail-pr-pill') as HTMLElement).click());
     expect(open).toHaveBeenCalledWith(url(3530), '_blank', 'noopener');
+  });
+
+  /**
+   * The 3.0.4 crash (React #185): with dots the pills fit by a fraction of a pixel; with pills the text, clipped to
+   * whole pixels, comes out short. Measured afresh on every render, the row flipped forever.
+   */
+  const flipFlop = (shortBy: number) => {
+    layout({ fill: 0, text: 0, dots: 12.4, pills: 61.4 });
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      if (!this.hasAttribute('data-rail-fill')) return 0;
+      const showingPills = !!this.parentElement?.querySelector('.wd-rail-pr-marks-pills');
+      return showingPills ? 100 : 139.3;
+    });
+    // Text 90 wide: with dots 49.3 to spare (+12.4 = 61.7 ≥ 61.4); with pills short by `shortBy`.
+    (Range.prototype as { getBoundingClientRect?: () => DOMRect }).getBoundingClientRect = function (this: Range) {
+      const fill = this.startContainer as HTMLElement;
+      const showingPills = !!fill.parentElement?.querySelector('.wd-rail-pr-marks-pills');
+      return { width: showingPills ? 100 + shortBy : 90 } as DOMRect;
+    };
+  };
+
+  it('at the boundary, measures that disagree by a rounding settle on pills (no render loop)', () => {
+    flipFlop(0.6);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    act(() => root.render(row()));
+    act(() => root.render(row()));
+    expect(err).not.toHaveBeenCalled();
+    expect(shownPills()).toHaveLength(2);
+  });
+
+  it('at the boundary, pills short by more than a rounding settle on dots (no render loop)', () => {
+    flipFlop(4);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    act(() => root.render(row()));
+    act(() => root.render(row()));
+    expect(err).not.toHaveBeenCalled();
+    expect(shownPills()).toEqual([]);
+    expect(marks()).toHaveLength(2);
   });
 });

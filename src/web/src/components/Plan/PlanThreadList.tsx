@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { PlanThreadWire } from '../../../../core/plan/plan-types.js';
 import type { PlanSectionProps } from '../../state/plan/common.js';
-import { THREADS_SIDE_QUERY, authorName, excerpt, orphanThreads, threadGroups } from '../../state/plan/threads.js';
-import { Button, ListRow, SectionTitle } from '../../ui/index.js';
+import { THREADS_SIDE_QUERY, authorName, excerpt, orphanThreads, threadGroups, threadSendMark } from '../../state/plan/threads.js';
+import { Badge, Button, ListRow, SectionTitle } from '../../ui/index.js';
 import { ThreadView, useThreadsState } from './PlanThreads.js';
 
 /** Whether the window is wide enough for the list to stand beside the plan. */
@@ -19,9 +19,21 @@ function useSideBySide(): boolean {
   return wide;
 }
 
+/** A row's badge: it goes with Request changes (amber), it went, or a critic's doubt was kept back (`threadSendMark`). On the quiet line: the title's is cut with an ellipsis. */
+function SendBadge({ thread }: { thread: PlanThreadWire }) {
+  const mark = threadSendMark(thread);
+  if (!mark) return null;
+  return (
+    <Badge kind="status" tone={mark.tone} dashed={mark.dashed} className="plan-threads-send" title={mark.title}>
+      {mark.text}
+    </Badge>
+  );
+}
+
 /**
- * Every thread, grouped: to send (what Request changes sends, counted as its button counts), waiting on the agent,
- * the agent replied, resolved (folded). A row opens its thread and brings its element into view. Threads on elements
+ * Every thread, grouped: to send (what Request changes sends, counted as its button counts, with what becomes of it
+ * under its title), waiting on the agent, the agent replied, resolved (folded). Each row says whether it goes or went
+ * (`SendBadge`). A row opens its thread and brings its element into view. Threads on elements
  * the plan no longer has are drawn here in full: there is nowhere else for them. Beside the plan in a wide window, a
  * block you unfold above it otherwise.
  */
@@ -89,6 +101,7 @@ export function ThreadList(p: PlanSectionProps) {
                     g.title
                   )}
                 </SectionTitle>
+                {g.note && <p className="plan-threads-group-note">{g.note}</p>}
                 {!folded && (
                   <ul className="plan-threads-rows">
                     {g.threads.map((t) => (
@@ -103,7 +116,7 @@ export function ThreadList(p: PlanSectionProps) {
                           }
                           meta={
                             <>
-                              <span className={`plan-author plan-author-${t.author}`}>{authorName(t.author)}</span>{' '}
+                              <SendBadge thread={t} /> <span className={`plan-author plan-author-${t.author}`}>{authorName(t.author)}</span>{' '}
                               <span className="plan-threads-excerpt">{excerpt(t.body)}</span>
                               {t.replies.length > 0 && (
                                 <span className="plan-threads-replies">

@@ -77,6 +77,6 @@ describe('the tour on the demo world', () => {
     await post('/api/settings', { path: 'claudeStatusLine', value: 'own' });
     await post('/api/tour', { answer: 'done' });
     expect(snapshot(home)).toEqual(before);
-    expect(fs.existsSync(path.join(home, '.work', 'state.db'))).toBe(false);
+    for (const dir of ['.dirigent', '.work']) expect(fs.existsSync(path.join(home, dir, 'state.db'))).toBe(false);
   });
 });

@@ -213,6 +213,24 @@ describe('first open imports the JSON state', () => {
     expect(withDb((d) => d.pragma('user_version', { simple: true }))).toBe(SCHEMA_VERSION);
   });
 
+  it('a version-17 database gets message_threads (v18), and a purged session takes its threads with it, on either side', () => {
+    expect(loadHistory()).toEqual([]);
+    withDb((d) => {
+      d.exec('DROP TABLE message_threads');
+      d.pragma('user_version = 17');
+    });
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(18);
+    withDb((d) => {
+      const add = d.prepare('INSERT INTO message_threads (a, b, data) VALUES (?, ?, ?)');
+      add.run('s1', 's2', '{}');
+      add.run('s0', 's1', '{}');
+      add.run('s2', 's3', '{}');
+      purgeSessionRows(d, 's1');
+    });
+    expect(withDb((d) => d.prepare('SELECT a, b FROM message_threads').all())).toEqual([{ a: 's2', b: 's3' }]);
+    expect(withDb((d) => d.pragma('user_version', { simple: true }))).toBe(SCHEMA_VERSION);
+  });
+
   it('pendingMigration: whether this build would move the database (the dev server must not), read without moving it', () => {
     // None yet: one to make — the installed Dirigent's job, not a checkout's.
     expect(pendingMigration(path.join(os.tmpdir(), 'no-such-state.db'))).toEqual({ from: 0, to: SCHEMA_VERSION });

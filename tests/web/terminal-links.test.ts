@@ -282,6 +282,9 @@ describe('pathMenuItems — the right-click menu of a path', () => {
     for (const f of ['spec.md', 'artifact.html', 'old.HTM', 'shot.png', 'photo.jpeg'])
       expect(pathMenuItems(file(f), 'mac')[0]).toEqual({ id: 'show', label: 'Show beside the terminal' });
     for (const f of ['logo.svg', 'x.ts', 'Makefile']) expect(pathMenuItems(file(f), 'mac').map((i) => i.id)).not.toContain('show');
+    for (const f of ['report.pdf', 'data.csv', 'data.TSV', 'clip.mp4', 'clip.m4v', 'run.webm', 'rec.MOV'])
+      expect(pathMenuItems(file(f), 'mac')[0]).toEqual({ id: 'show', label: 'Show beside the terminal' });
+    expect(showsBeside('song.mp3')).toBe(false);
     expect(showsBeside('/w/a/B.Markdown')).toBe(true);
     expect(showsBeside(null)).toBe(false);
   });

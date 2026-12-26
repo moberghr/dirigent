@@ -142,14 +142,61 @@ export function railPrMarks(
 }
 
 /**
- * Whether a row shows every PR as a numbered pill instead of dots: only when all of them fit and the row's text (its
- * project, or its name on a one-line row) stays whole. `slack` is the room the text has beyond its own width, `current`
- * what the marks take now (dots or pills), `pills` what every pill together would take. Nothing measured (no layout):
- * dots.
+ * What `RailPrMarks` measures on its row: `slack`, the room its text (its project, or its name on a one-line row) has
+ * beyond its own width; `current`, what the marks take now (dots or pills); `pills`, what every pill together would
+ * take (0: nothing measured); `line`, the width of the row's line.
  */
-export function railPillsFit(m: { slack: number; current: number; pills: number }): boolean {
-  if (m.pills <= 0) return false;
-  return m.slack + m.current >= m.pills;
+export interface RailPillsMeasure {
+  slack: number;
+  current: number;
+  pills: number;
+  line: number;
+}
+
+/**
+ * The marks' choice and what it remembers. `failed`: pills were tried and didn't fit at this line width and pills
+ * width; `room` is `slack + current` as first measured with dots after that (null until then).
+ */
+export interface RailPillsState {
+  pills: boolean;
+  failed: { line: number; pills: number; room: number | null } | null;
+}
+
+export const RAIL_PILLS_START: RailPillsState = { pills: false, failed: null };
+
+/** Rounding: the row's text is measured to the whole pixel, the rest to a fraction of one. */
+export const RAIL_PILLS_TOLERANCE = 1;
+
+/**
+ * Whether a row shows every PR as a numbered pill instead of dots: only when all of them fit and the row's text stays
+ * whole (`slack + current >= pills`); nothing measured: dots. The next choice, from the last one and a new measure; the same object when nothing changes, so a state setter
+ * given it doesn't render again. Pills and dots measure the same row slightly differently (at the boundary, dots say
+ * pills fit by a fraction of a pixel and pills, the text clipped to whole pixels, say they don't): so it can never
+ * flip back and forth (React's #185, 3.0.4):
+ * - pills stay unless they are short by more than `RAIL_PILLS_TOLERANCE`;
+ * - pills that didn't fit are not tried again until something real changed since: the line is wider, the pills are
+ *   narrower, or the room measured with dots has grown — each by more than the tolerance. A wider rail brings them
+ *   back; a narrower one drops them.
+ */
+export function railPillsNext(prev: RailPillsState, m: RailPillsMeasure): RailPillsState {
+  if (m.pills <= 0) return prev.pills || prev.failed ? RAIL_PILLS_START : prev;
+  const room = m.slack + m.current;
+  const tol = RAIL_PILLS_TOLERANCE;
+  if (prev.pills) {
+    if (room >= m.pills - tol) return prev;
+    return { pills: false, failed: { line: m.line, pills: m.pills, room: null } };
+  }
+  const f = prev.failed;
+  if (f) {
+    const changed = m.line > f.line + tol || m.pills < f.pills - tol || (f.room !== null && room > f.room + tol);
+    if (!changed) {
+      // The first measure with dots after pills failed: the room to beat.
+      if (f.room === null) return { pills: false, failed: { ...f, room } };
+      return prev;
+    }
+  }
+  if (room >= m.pills) return { pills: true, failed: null };
+  return f ? { pills: false, failed: null } : prev;
 }
 
 /** Every PR of a row for its tooltip, since the row shows dots: "PR api #12 · draft", "PRs api #12 · …, web #3 · …". */

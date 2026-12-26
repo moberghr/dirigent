@@ -19,6 +19,6 @@ export function runByAgent(env: NodeJS.ProcessEnv = process.env): boolean {
 }
 
 /** What a user-only command says when an agent's shell runs it: that nothing was done, and where the user does it. */
-export function userOnlyRefusal(action: string): string {
-  return `"${action}" is the user's to run: it was not done. Ask them to do it in Dirigent's Plan tab or their own terminal.`;
+export function userOnlyRefusal(action: string, where = "Dirigent's Plan tab"): string {
+  return `"${action}" is the user's to run: it was not done. Ask them to do it in ${where} or their own terminal.`;
 }
