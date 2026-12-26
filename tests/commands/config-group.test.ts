@@ -26,12 +26,12 @@ function seedConfig(overrides: Partial<WorkConfig> = {}): WorkConfig {
   return config;
 }
 
-function run(...extra: string[]): void {
+async function run(...extra: string[]): Promise<void> {
   const argv = {
     action: 'group',
     _: ['config', ...extra],
   };
-  (configCommand.handler as (argv: unknown) => unknown)(argv);
+  await (configCommand.handler as (argv: unknown) => Promise<void>)(argv);
 }
 
 beforeEach(() => {
@@ -51,9 +51,9 @@ afterEach(() => {
 // ─── config group add ────────────────────────────────────────────
 
 describe('config group add', () => {
-  it('creates a group with valid aliases', () => {
+  it('creates a group with valid aliases', async () => {
     seedConfig();
-    run('add', 'fullstack', 'api', 'web');
+    await run('add', 'fullstack', 'api', 'web');
 
     const config = loadConfig()!;
     expect(config.groups.fullstack).toEqual(['api', 'web']);
@@ -65,17 +65,17 @@ describe('config group add', () => {
     );
   });
 
-  it('rejects when no group name is given', () => {
+  it('rejects when no group name is given', async () => {
     seedConfig();
-    run('add');
+    await run('add');
 
     expect(process.exitCode).toBe(1);
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Usage:'));
   });
 
-  it('rejects when fewer than 2 aliases are given', () => {
+  it('rejects when fewer than 2 aliases are given', async () => {
     seedConfig();
-    run('add', 'mygroup', 'api');
+    await run('add', 'mygroup', 'api');
 
     expect(process.exitCode).toBe(1);
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('at least 2'));
@@ -83,9 +83,9 @@ describe('config group add', () => {
     expect(config.groups.mygroup).toBeUndefined();
   });
 
-  it('rejects when an alias does not exist', () => {
+  it('rejects when an alias does not exist', async () => {
     seedConfig();
-    run('add', 'mygroup', 'api', 'nonexistent');
+    await run('add', 'mygroup', 'api', 'nonexistent');
 
     expect(process.exitCode).toBe(1);
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('nonexistent'));
@@ -93,25 +93,25 @@ describe('config group add', () => {
     expect(config.groups.mygroup).toBeUndefined();
   });
 
-  it('rejects when group name collides with a repo alias', () => {
+  it('rejects when group name collides with a repo alias', async () => {
     seedConfig();
-    run('add', 'api', 'web', 'shared');
+    await run('add', 'api', 'web', 'shared');
 
     expect(process.exitCode).toBe(1);
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('conflicts with an existing repository alias'));
   });
 
-  it('rejects when group name collides with a repo folder name', () => {
+  it('rejects when group name collides with a repo folder name', async () => {
     seedConfig({ repos: { myalias: '/repos/fullstack' } });
-    run('add', 'fullstack', 'myalias', 'myalias');
+    await run('add', 'fullstack', 'myalias', 'myalias');
 
     expect(process.exitCode).toBe(1);
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('conflicts with a repository folder name'));
   });
 
-  it('overwrites an existing group', () => {
+  it('overwrites an existing group', async () => {
     seedConfig({ groups: { fullstack: ['api', 'web'] } });
-    run('add', 'fullstack', 'api', 'shared');
+    await run('add', 'fullstack', 'api', 'shared');
 
     const config = loadConfig()!;
     expect(config.groups.fullstack).toEqual(['api', 'shared']);
@@ -122,45 +122,45 @@ describe('config group add', () => {
 // ─── config group remove ─────────────────────────────────────────
 
 describe('config group remove', () => {
-  it('removes an existing group', () => {
+  it('removes an existing group', async () => {
     seedConfig({ groups: { fullstack: ['api', 'web'] } });
-    run('remove', 'fullstack');
+    await run('remove', 'fullstack');
 
     const config = loadConfig()!;
     expect(config.groups.fullstack).toBeUndefined();
     expect(process.exitCode).toBeUndefined();
   });
 
-  it('deletes the group claude.md file', () => {
+  it('deletes the group claude.md file', async () => {
     seedConfig({ groups: { fullstack: ['api', 'web'] } });
     const claudeMdPath = path.join(tmpDir, '.dirigent', 'fullstack.claude.md');
     fs.writeFileSync(claudeMdPath, '# test');
 
-    run('remove', 'fullstack');
+    await run('remove', 'fullstack');
 
     expect(fs.existsSync(claudeMdPath)).toBe(false);
   });
 
-  it('succeeds even when no claude.md file exists', () => {
+  it('succeeds even when no claude.md file exists', async () => {
     seedConfig({ groups: { fullstack: ['api', 'web'] } });
-    run('remove', 'fullstack');
+    await run('remove', 'fullstack');
 
     expect(process.exitCode).toBeUndefined();
     const config = loadConfig()!;
     expect(config.groups.fullstack).toBeUndefined();
   });
 
-  it('rejects when no group name is given', () => {
+  it('rejects when no group name is given', async () => {
     seedConfig();
-    run('remove');
+    await run('remove');
 
     expect(process.exitCode).toBe(1);
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Usage:'));
   });
 
-  it('rejects when group does not exist', () => {
+  it('rejects when group does not exist', async () => {
     seedConfig();
-    run('remove', 'nonexistent');
+    await run('remove', 'nonexistent');
 
     expect(process.exitCode).toBe(1);
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Group not found'));
@@ -170,9 +170,9 @@ describe('config group remove', () => {
 // ─── config group regen ──────────────────────────────────────────
 
 describe('config group regen', () => {
-  it('calls generateGroupInstructions for an existing group', () => {
+  it('calls generateGroupInstructions for an existing group', async () => {
     seedConfig({ groups: { fullstack: ['api', 'web'] } });
-    run('regen', 'fullstack');
+    await run('regen', 'fullstack');
 
     expect(process.exitCode).toBeUndefined();
     expect(generateGroupInstructions).toHaveBeenCalledWith(
@@ -182,17 +182,17 @@ describe('config group regen', () => {
     );
   });
 
-  it('rejects when no group name is given', () => {
+  it('rejects when no group name is given', async () => {
     seedConfig();
-    run('regen');
+    await run('regen');
 
     expect(process.exitCode).toBe(1);
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Usage:'));
   });
 
-  it('rejects when group does not exist', () => {
+  it('rejects when group does not exist', async () => {
     seedConfig();
-    run('regen', 'nonexistent');
+    await run('regen', 'nonexistent');
 
     expect(process.exitCode).toBe(1);
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Group not found'));
@@ -202,17 +202,17 @@ describe('config group regen', () => {
 // ─── config group (no sub-action) ────────────────────────────────
 
 describe('config group (dispatcher)', () => {
-  it('shows group help when no sub-action is given', () => {
+  it('shows group help when no sub-action is given', async () => {
     seedConfig();
-    run();
+    await run();
 
     expect(process.exitCode).toBeUndefined();
     expect(console.log).toHaveBeenCalledWith(expect.stringContaining('config group'));
   });
 
-  it('shows group help for an unknown sub-action', () => {
+  it('shows group help for an unknown sub-action', async () => {
     seedConfig();
-    run('bogus');
+    await run('bogus');
 
     expect(console.log).toHaveBeenCalledWith(expect.stringContaining('config group'));
   });
