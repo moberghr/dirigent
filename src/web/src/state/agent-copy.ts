@@ -31,6 +31,40 @@ export function osc52Text(data: string): string | null {
   }
 }
 
+/** The most of an unfinished OSC 52 kept between two pieces of output. */
+const OSC52_MAX = 1024 * 1024;
+const OSC52 = /\x1b\]52;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+
+/** OSC 52 payloads in raw output, for an engine whose parser doesn't tell of them; one split between two pieces is read whole. */
+export class Osc52Reader {
+  private held = '';
+
+  read(output: string): string[] {
+    const text = this.held + output;
+    this.held = '';
+    const found: string[] = [];
+    let end = 0;
+    for (const m of text.matchAll(OSC52)) {
+      found.push(m[1]!);
+      end = m.index + m[0].length;
+    }
+    // The start of one the next piece finishes: from its ESC on.
+    const rest = text.slice(end);
+    const open = rest.lastIndexOf('\x1b]52;');
+    if (open >= 0) {
+      if (rest.length - open <= OSC52_MAX && /^\x1b\]52;[^\x07\x1b]*\x1b?$/.test(rest.slice(open))) this.held = rest.slice(open);
+    } else {
+      const tail = /\x1b(?:\](?:5(?:2)?)?)?$/.exec(rest);
+      if (tail) this.held = tail[0];
+    }
+    return found;
+  }
+
+  clear(): void {
+    this.held = '';
+  }
+}
+
 export class AgentCopy {
   private mouseUpAt = Number.NEGATIVE_INFINITY;
   private kept: { text: string; at: number } | null = null;
@@ -44,9 +78,14 @@ export class AgentCopy {
     this.mouseUpAt = now;
   }
 
+  /** Whether an OSC 52 that came now would be kept: an engine need not look for one otherwise. */
+  listening(now: number): boolean {
+    return now >= this.mouseUpAt && now - this.mouseUpAt <= AFTER_MOUSE_UP_MS;
+  }
+
   /** The agent's OSC 52: kept when it follows your mouse-up closely, else ignored. Returns whether it was kept. */
   received(text: string, now: number): boolean {
-    if (now - this.mouseUpAt > AFTER_MOUSE_UP_MS || now < this.mouseUpAt) return false;
+    if (!this.listening(now)) return false;
     this.kept = { text, at: now };
     return true;
   }

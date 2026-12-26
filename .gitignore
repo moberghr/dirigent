@@ -21,6 +21,7 @@ test-results/
 # Session handoff notes (mtk handoff): local only
 docs/handoffs/
 .claude/observability/
+.bench/
 
 # The Moberg toolkit's local usage counters
 .claude/analytics.json

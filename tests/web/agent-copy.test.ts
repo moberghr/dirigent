@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AFTER_MOUSE_UP_MS, AgentCopy, KEPT_MS, osc52Text } from '../../src/web/src/state/agent-copy.js';
+import { AFTER_MOUSE_UP_MS, AgentCopy, KEPT_MS, Osc52Reader, osc52Text } from '../../src/web/src/state/agent-copy.js';
 import { terminalCopy } from '../../src/web/src/state/terminal-copy.js';
 
 const b64 = (s: string) => Buffer.from(s, 'utf8').toString('base64');
@@ -71,5 +71,28 @@ describe('a box-drawn table Claude Code copied', () => {
     expect(html).toContain('<table');
     expect(html).toMatch(/<td[^>]*>Merchant<\/td>/);
     expect(html).toMatch(/<td[^>]*>POS<\/td>/);
+  });
+});
+
+describe('Osc52Reader: OSC 52 found in raw output', () => {
+  it('finds each payload, ended by BEL or ST, and nothing else', () => {
+    const r = new Osc52Reader();
+    expect(r.read('a\x1b]52;c;QQ==\x07b\x1b]0;title\x07\x1b]52;c;Qg==\x1b\\c')).toEqual(['c;QQ==', 'c;Qg==']);
+    expect(r.read('plain')).toEqual([]);
+  });
+
+  it('reads one split between two pieces, wherever the split falls', () => {
+    const whole = 'x\x1b]52;c;QQ==\x1b\\y';
+    for (let at = 1; at < whole.length; at++) {
+      const r = new Osc52Reader();
+      expect([...r.read(whole.slice(0, at)), ...r.read(whole.slice(at))], `split at ${at}`).toEqual(['c;QQ==']);
+    }
+  });
+
+  it('forgets an unfinished one when cleared', () => {
+    const r = new Osc52Reader();
+    r.read('\x1b]52;c;QQ');
+    r.clear();
+    expect(r.read('==\x07')).toEqual([]);
   });
 });

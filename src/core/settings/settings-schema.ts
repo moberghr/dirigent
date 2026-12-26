@@ -226,6 +226,21 @@ export const SETTINGS: readonly SettingField[] = [
     default: 'own',
     when: 'at the next refresh (on the Claudes Dirigent starts)',
   },
+  {
+    path: 'terminalEngine',
+    section: 'Agents & terminals',
+    label: 'Terminal engine',
+    help: "What reads and draws an agent's terminal: xterm.js, or libghostty-vt (Ghostty's terminal core, experimental; the Terminal tab draws it on a canvas). If libghostty-vt can't be loaded, xterm.js is used and the terminal's corner says so. `?terminalEngine=` on the page's address tries the other in this browser.",
+    kind: {
+      type: 'choice',
+      options: [
+        { value: 'xterm', label: 'xterm.js' },
+        { value: 'ghostty', label: 'libghostty-vt' },
+      ],
+    },
+    default: 'xterm',
+    when: 'at the next terminal start (a tab: when it opens)',
+  },
   bool(
     'useBundledConpty',
     'Agents & terminals',

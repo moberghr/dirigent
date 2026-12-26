@@ -1,5 +1,8 @@
 // Runs in the page before the app (bench.ts adds it as an init script): wraps the socket and the draw calls, and
 // keeps what it saw in window.__bench. Plain JavaScript on purpose: it is given to the browser as it is.
+//
+// window.__benchPage, set by an init script before this one, says what kind of page it is: `bare` leaves the draw
+// calls unwrapped (a page whose CPU time is measured), `noWebgl` refuses WebGL (the tab then uses xterm's DOM renderer).
 (() => {
   const b = {
     sends: [],
@@ -77,15 +80,49 @@
     }
   }
   window.WebSocket = Wrapped;
-  for (const proto of [window.WebGL2RenderingContext?.prototype, window.WebGLRenderingContext?.prototype]) {
-    if (!proto) continue;
-    for (const name of ['drawElementsInstanced', 'drawArraysInstanced', 'drawElements', 'drawArrays']) {
-      const real = proto[name];
-      if (!real) continue;
-      proto[name] = function (...a) {
-        drew();
-        return real.apply(this, a);
-      };
+  const kind = window.__benchPage ?? {};
+  if (kind.noWebgl) {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...a) {
+      return /webgl/.test(type) ? null : getContext.call(this, type, ...a);
+    };
+  }
+  if (!kind.bare) wrapDraws();
+
+  function wrapDraws() {
+    if (kind.noWebgl) {
+      // xterm's DOM renderer draws a row by replacing its spans.
+      new MutationObserver((records) => {
+        if (records.some((r) => r.target.closest?.('.xterm-rows'))) drew();
+      }).observe(document, { childList: true, subtree: true });
+      return;
+    }
+    // libghostty's canvas: every row it draws starts with one fillRect.
+    const ours = new WeakMap();
+    const isTerminal = (canvas) => {
+      let is = ours.get(canvas);
+      if (is === undefined && canvas.isConnected) ours.set(canvas, (is = Boolean(canvas.closest('.wd-ghostty'))));
+      return is;
+    };
+    const fillRect = CanvasRenderingContext2D.prototype.fillRect;
+    CanvasRenderingContext2D.prototype.fillRect = function (x, y, w, h) {
+      if (isTerminal(this.canvas)) drew();
+      return fillRect.call(this, x, y, w, h);
+    };
+    wrapWebgl();
+  }
+
+  function wrapWebgl() {
+    for (const proto of [window.WebGL2RenderingContext?.prototype, window.WebGLRenderingContext?.prototype]) {
+      if (!proto) continue;
+      for (const name of ['drawElementsInstanced', 'drawArraysInstanced', 'drawElements', 'drawArrays']) {
+        const real = proto[name];
+        if (!real) continue;
+        proto[name] = function (...a) {
+          drew();
+          return real.apply(this, a);
+        };
+      }
     }
   }
   // Frames are counted only while asked to (`frames`): a page that draws every frame is handed a key's echo later
