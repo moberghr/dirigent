@@ -444,6 +444,14 @@ test('keyboard: Ctrl+/ lists the shortcuts, Alt+N opens New worktree, and an ope
   await page.locator('.wd-new-session-form').getByRole('button', { name: 'Discard' }).click();
   await expect(page.locator('.wd-dash-rail-item-draft')).toHaveCount(0);
 
+  // A draft lives in the window's memory: a reload leaves the page it was on, not "Loading…".
+  await page.keyboard.press('Alt+n');
+  await expect(page.locator('.wd-new-session-form')).toBeVisible();
+  await page.reload();
+  await expect(page).not.toHaveURL(/draft-/);
+  await expect(page.locator('.wd-new-session-form')).toHaveCount(0);
+  await expect(page.locator('.wd-dash-rail-item').first()).toBeVisible();
+
   await page.locator('.wd-dash-rail-item', { hasText: 'feat/tax-report' }).click();
   await page.locator('.wd-session-detail-header h1').click(); // out of the terminal
   await page.keyboard.press('Alt+Shift+Digit2');

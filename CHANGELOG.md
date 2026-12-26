@@ -3,6 +3,10 @@
 Notable changes per release. Releases up to 1.16.0 are described in the
 [GitHub Releases](https://github.com/moberghr/dirigent/releases).
 
+## Unreleased
+
+- **New worktree is a page, not a dialog.** Alt+N, a project's + or a PR or issue's Start opens a temporary session in the main pane, with a row in the rail named by its branch and project. What you typed and pasted stays while you look at other sessions, and comes back as you left it. Discarding it from the rail asks first when there is something to lose. A repo or account you add meanwhile shows in the picker when you come back. A draft doesn't survive a reload: the page it was on opens instead.
+
 ## 3.0.4 — 2026-12-18
 
 - **A switch carries on a turn the usage limit stopped.** A session whose turn had ended on an API error — the usage limit mostly, also a login or billing error, an overloaded or failing API, a network error — and that nothing happened in since is told to continue after Claude account… or Move all sessions here moves it, the way an interrupted turn is: after the restart and the owner question, held behind a draft in its prompt. One that wasn't running (asleep) is told at its next start, within a day. Activity, the toast and the debug log say so.

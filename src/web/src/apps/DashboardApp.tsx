@@ -96,7 +96,8 @@ import { cycleWantsYou, waitingTab } from '../state/wants-you.js';
 import { lastSession, noteSessionShown } from '../state/recent-sessions.js';
 import { toggleFocusMode, useFocusMode } from '../state/focus-mode.js';
 import { NewWorktreeModal } from '../components/Sidebar/NewWorktreeModal.js';
-import { draftId, isDraftId, type SessionDraft } from '../state/session-drafts.js';
+import { ask } from '../state/ask.js';
+import { draftId, isDraftId, type DraftSummary, type SessionDraft } from '../state/session-drafts.js';
 import { DeleteSessionModal } from '../components/Dashboard/DeleteSessionModal.js';
 import { ForkSessionModal } from '../components/Dashboard/ForkSessionModal.js';
 import { AddRepoDialog } from '../components/Dashboard/AddRepoDialog.js';
@@ -677,6 +678,20 @@ export function DashboardApp({
     },
     [navigate],
   );
+  const setDraftSummary = useCallback(
+    (id: string, summary: DraftSummary) =>
+      setDrafts((cur) => {
+        const d = cur.find((x) => x.id === id);
+        const o = d?.summary;
+        if (
+          !d ||
+          (o && o.project === summary.project && o.branch === summary.branch && o.dirty === summary.dirty && o.busy === summary.busy)
+        )
+          return cur;
+        return cur.map((x) => (x.id === id ? { ...x, summary } : x));
+      }),
+    [],
+  );
   // A draft is over: created (the real session replaces it) or discarded. Leaves the page only if it was on it.
   const endDraft = useCallback(
     (id: string, then?: () => void) => {
@@ -702,15 +717,7 @@ export function DashboardApp({
     [navigate, route.sessionId, route.tab],
   );
 
-  const modalOpen = dashboardDialogOpen({
-    newOpen: false /* New worktree is a page now, not a dialog */,
-    deleting,
-    forking,
-    addingRepo,
-    switchingAccount,
-    snoozingUntil,
-    blocking,
-  });
+  const modalOpen = dashboardDialogOpen({ deleting, forking, addingRepo, switchingAccount, snoozingUntil, blocking });
 
   // The dashboard's keys (core/settings/keymap.ts → state/keyboard.ts): navigation, Go to, the open session's.
   // None while one of the dashboard's own dialogs is up (the dispatcher already stops them over any dialog or menu).
@@ -837,6 +844,15 @@ export function DashboardApp({
   const switcherCurrent = useMemo(() => (switcherArchived === null ? null : { archived: switcherArchived }), [switcherArchived]);
   const routedOff = !!route.sessionId && !isDraftId(route.sessionId) && !sessions.some((s) => s.id === route.sessionId && !isArchived(s));
   useEffect(() => wantArchived('session-page', routedOff), [routedOff, wantArchived]);
+  // A draft's route with no draft behind it (a reload, Back to a discarded one): drafts live in this window's memory only,
+  // so the page it was on takes its place.
+  const orphanDraft = isDraftId(route.sessionId) && !drafts.some((d) => d.id === route.sessionId);
+  useEffect(() => {
+    if (!orphanDraft) return;
+    const next: DashboardRoute = { ...DEFAULT_ROUTE, tab: route.tab };
+    window.history.replaceState(null, '', toHash(next));
+    setRoute(next);
+  }, [orphanDraft, route.tab]);
   const firstWant = useRef(true);
   useEffect(() => {
     if (firstWant.current) {
@@ -858,13 +874,14 @@ export function DashboardApp({
     : `the ${TAB_LABEL[route.tab]} tab`;
   useEffect(() => {
     if (!assistantOpen) return;
-    const view = route.sessionId
-      ? { tab: 'session', sub: route.sessionSubTab, sessionId: route.sessionId }
-      : {
-          tab: route.tab,
-          ...(route.tab === 'time' && timeMonth ? { month: timeMonth } : route.tab === 'time' && timeDay ? { day: timeDay } : {}),
-          ...(route.tab === 'reviews' && reviewShown ? { review: reviewShown } : {}),
-        };
+    const view =
+      route.sessionId && !isDraftId(route.sessionId)
+        ? { tab: 'session', sub: route.sessionSubTab, sessionId: route.sessionId }
+        : {
+            tab: route.tab,
+            ...(route.tab === 'time' && timeMonth ? { month: timeMonth } : route.tab === 'time' && timeDay ? { day: timeDay } : {}),
+            ...(route.tab === 'reviews' && reviewShown ? { review: reviewShown } : {}),
+          };
     void reportAssistantView(view).catch(() => {});
   }, [assistantOpen, route.tab, route.sessionId, route.sessionSubTab, timeDay, timeMonth, reviewShown]);
 
@@ -1087,8 +1104,17 @@ export function DashboardApp({
         onRailShownChange={onRailShownChange}
         onHome={goHome}
         onNewWorktree={(project) => openNew(project ? { target: project } : null)}
-        drafts={drafts.map((d) => d.id)}
-        onDiscardDraft={(id) => endDraft(id)}
+        drafts={drafts}
+        onDiscardDraft={async (id) => {
+          const s = drafts.find((d) => d.id === id)?.summary;
+          if (s?.busy) return; // Create is running: the form owns it until it answers
+          if (
+            s?.dirty &&
+            !(await ask('Discard this new session?\n\nWhat you typed and pasted in it is lost.', { ok: 'Discard', danger: true }))
+          )
+            return;
+          endDraft(id);
+        }}
         inboxCount={inboxCount}
         reviewsCount={reviewsCount}
         prsFor={prsFor}
@@ -1135,6 +1161,7 @@ export function DashboardApp({
                 endDraft(d.id, () => openSession(id, 'term'));
               }}
               onClose={() => endDraft(d.id)}
+              onSummary={(s) => setDraftSummary(d.id, s)}
               onManageRepos={() => goTab('repos')}
               onAddAccount={openAddAccount}
             />

@@ -14,7 +14,6 @@ export function modalOpen(root: ParentNode = document): boolean {
 
 /** The dashboard's own dialogs (DashboardApp's state): each one open while its value is set. */
 export interface DashboardDialogs {
-  newOpen: boolean;
   deleting: unknown;
   forking: unknown;
   addingRepo: unknown;
