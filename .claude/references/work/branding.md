@@ -17,7 +17,7 @@ rebrand; the rename is done in layers.
 - **The Claude Code plugin** is `dirigent` (`plugins/dirigent`, `dirigent@moberg-plugins` in the marketplace), its skills
   `dirigent-plan`, `dirigent-sessions` and `dg-review` — they were `work-tree`, `work-plan`, `work-sessions` and
   `wd-review` (reported: "the plan skill is still called work-tree:work-plan"). Dirigent's sessions
-  get it with `--plugin-dir`; it is no longer installed (`agents.md`). An account that has it user-wide from an
+  get it with `--plugin-dir`; it is no longer installed (`agents-launch-environment.md`). An account that has it user-wide from an
   earlier build, under either name (`agents/claude/session-plugin.ts`, `OWN_PLUGIN_SPECS`), keeps using that one until
   `dirigent install-skills --session-only` removes it. The moberg-plugins marketplace (another repo) lists `dirigent`
   with the path `plugins/dirigent` for a Claude started outside Dirigent.
