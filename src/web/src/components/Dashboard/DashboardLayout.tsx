@@ -8,6 +8,7 @@ import { SessionRail } from './SessionRail.js';
 import type { KnownAccounts } from '../../state/accounts.js';
 import { RAIL_SPEC, ResizeDivider, useResizableSize } from '../Layout/ResizeDivider.js';
 import type { MenuItem } from '../../ui/index.js';
+import type { SessionDraft } from '../../state/session-drafts.js';
 
 interface Props {
   /** Served by the dev server: a DEV badge on the top bar. */
@@ -25,6 +26,9 @@ interface Props {
   onHome: () => void;
   /** Open New worktree; with a project when the rail's Project heading asked. */
   onNewWorktree: (project?: string) => void;
+  /** The temporary sessions New worktree opened (ids), and how one is thrown away from the rail. */
+  drafts?: SessionDraft[];
+  onDiscardDraft?: (id: string) => void;
   /** Badge on the Inbox tab. */
   inboxCount?: number;
   reviewsCount?: number;
@@ -79,6 +83,8 @@ export function DashboardLayout({
   onSelectSession,
   onHome,
   onNewWorktree,
+  drafts,
+  onDiscardDraft,
   inboxCount,
   reviewsCount,
   prsFor,
@@ -154,6 +160,8 @@ export function DashboardLayout({
             setRailOpen(false);
             onNewWorktree(project);
           }}
+          drafts={drafts}
+          onDiscardDraft={onDiscardDraft}
           prsFor={prsFor}
           onRename={renameSession}
           menuFor={sessionMenu}

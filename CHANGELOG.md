@@ -5,6 +5,7 @@ Notable changes per release. Releases up to 1.16.0 are described in the
 
 ## Unreleased
 
+- **New worktree is a page, not a dialog.** Alt+N, a project's + or a PR or issue's Start opens a temporary session in the main pane, with a row in the rail named by its branch and project. What you typed and pasted stays while you look at other sessions, and comes back as you left it. Discarding it from the rail asks first when there is something to lose. A repo or account you add meanwhile shows in the picker when you come back. A draft doesn't survive a reload: the page it was on opens instead.
 - **One terminal's screen can no longer take down every agent.** If the terminal host fails while reading one session's output, it now rebuilds that session's screen and carries on; before, the host stopped and every agent in it with it. It needs a new terminal host: `dirigent pty-host --restart`; sessions come back with their conversations.
 - **Two sessions that only message each other are stopped for you to look.** After five messages back and forth with no ten-minute pause and no file changed by either, the next one is held: both sessions need you in the Inbox, and a strip on their pages lets you release or drop what waits (`dirigent holds` does the same).
 - **`dirigent show` also opens PDFs, CSV and TSV tables, and videos** beside the terminal.

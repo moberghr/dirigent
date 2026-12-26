@@ -34,6 +34,7 @@
  * scope-routes /api/scopes hash) and the SPA branches on
  * `/api/context` returning `{mode:'review'}` to pick `ReviewApp`.
  */
+import { isDraftId } from './session-drafts.js';
 
 export type DashboardTab =
   'inbox' | 'today' | 'sessions' | 'cleanup' | 'start' | 'issues' | 'reviews' | 'time' | 'repos' | 'accounts' | 'settings' | 'welcome';
@@ -186,11 +187,13 @@ export function initialHash(currentHash: string, storage: RouteStorage | null): 
   } catch {
     return currentHash;
   }
-  if (!saved || parseHash(saved) === DEFAULT_ROUTE) return currentHash;
+  if (!saved || parseHash(saved) === DEFAULT_ROUTE || isDraftId(parseHash(saved).sessionId)) return currentHash;
   return saved;
 }
 
 export function saveLastRoute(route: DashboardRoute, storage: RouteStorage | null): void {
+  // A draft lives in one window's memory: resuming on it would find nothing.
+  if (isDraftId(route.sessionId)) return;
   try {
     storage?.setItem(LAST_ROUTE_KEY, toHash(route));
   } catch {

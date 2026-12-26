@@ -36,6 +36,7 @@ import { Badge, Button, Input, Menu, Segmented, type MenuItem } from '../../ui/i
 import { modalOpen } from '../../state/modal-open.js';
 import { CARD_DESCRIBED_BY, RailHoverCard, useRailCard } from './RailHoverCard.js';
 import { usePermissionAnswer, type AnswerPrompt } from './PermissionAnswer.js';
+import type { SessionDraft } from '../../state/session-drafts.js';
 
 interface Props {
   sessions: SessionSummary[];
@@ -47,6 +48,9 @@ interface Props {
   onSelect: (id: string) => void;
   /** Open New worktree; with a project when asked from its heading (the Project view's +). */
   onNewWorktree: (project?: string) => void;
+  /** Temporary sessions (New worktree, not created yet): a row each above the list, `onSelect` opens one, × discards it. */
+  drafts?: SessionDraft[];
+  onDiscardDraft?: (id: string) => void;
   /** Open PRs for a session (from the PRs pane data); optional — rows just
    *  skip the badge without it. */
   prsFor?: PrLookup;
@@ -146,6 +150,8 @@ export function SessionRail({
   accounts,
   onSelect,
   onNewWorktree,
+  drafts = [],
+  onDiscardDraft,
   prsFor,
   order,
   onReorder,
@@ -575,7 +581,48 @@ export function SessionRail({
           </button>
         </span>
       </header>
-      {!anySessions ? (
+      {drafts.length > 0 && (
+        <ul className="wd-dash-rail-drafts" aria-label="New sessions not created yet">
+          {drafts.map((d) => {
+            const id = d.id;
+            const project = d.summary?.project ?? d.initial?.target ?? '';
+            const branch = d.summary?.branch ?? d.initial?.branch ?? '';
+            return (
+              <li key={id} className="wd-dash-rail-draft">
+                <button
+                  type="button"
+                  className={'wd-dash-rail-item wd-dash-rail-item-draft' + (id === activeSessionId ? ' wd-dash-rail-item-active' : '')}
+                  onClick={() => onSelect(id)}
+                  title="New session: not created yet. Its text and settings are kept while you look at other sessions."
+                >
+                  <span className="wd-dash-rail-lines">
+                    <span className="wd-dash-rail-line">
+                      <span className="wd-dash-rail-name">{branch || 'New session'}</span>
+                      <span className="wd-dash-rail-slot">draft</span>
+                    </span>
+                    <span className="wd-dash-rail-line wd-dash-rail-sub">
+                      <span className="wd-dash-rail-summary">{project || 'no project yet'}</span>
+                    </span>
+                  </span>
+                </button>
+                {onDiscardDraft && (
+                  <button
+                    type="button"
+                    className="wd-dash-rail-draft-discard"
+                    onClick={() => onDiscardDraft(id)}
+                    disabled={d.summary?.busy}
+                    title="Discard this new session"
+                    aria-label="Discard this new session"
+                  >
+                    ×
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {!anySessions && drafts.length === 0 ? (
         <p className="wd-dash-rail-empty">No worktrees yet. Click + to create one.</p>
       ) : (
         <ul

@@ -126,7 +126,6 @@ describe('account helpers', () => {
 
   it('the account dialog counts as an open dialog: the shortcuts stop meanwhile (T4)', () => {
     const none = {
-      newOpen: false,
       deleting: null,
       forking: null,
       addingRepo: null,
@@ -136,7 +135,6 @@ describe('account helpers', () => {
     };
     expect(dashboardDialogOpen(none)).toBe(false);
     expect(dashboardDialogOpen({ ...none, switchingAccount: session() })).toBe(true);
-    expect(dashboardDialogOpen({ ...none, newOpen: true })).toBe(true);
   });
 
   it('a session with no account runs on the default one', () => {

@@ -114,6 +114,13 @@ describe('last-route resume', () => {
     expect(initialHash('#/', s)).toBe('#/s/abc/term');
   });
 
+  it('never stores or resumes a draft route (a draft lives in one window only)', () => {
+    const s = store();
+    saveLastRoute({ ...DEFAULT_ROUTE, sessionId: 'draft-2', sessionSubTab: 'term' }, s);
+    expect(s.m.has(LAST_ROUTE_KEY)).toBe(false);
+    expect(initialHash('', store({ [LAST_ROUTE_KEY]: '#/s/draft-2/term' }))).toBe('');
+  });
+
   it('never overrides an explicit hash', () => {
     const s = store({ [LAST_ROUTE_KEY]: '#/s/abc/term' });
     expect(initialHash('#/start', s)).toBe('#/start');
