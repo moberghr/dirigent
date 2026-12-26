@@ -3,11 +3,13 @@ import type { PlacePatch, RailLayout, RailViewId, SectionOp } from '../../../../
 import { renameSession, type SessionSummary } from '../../api/client.js';
 import type { DashboardRoute } from '../../state/dashboard-route.js';
 import type { PrLookup } from '../../state/session-display.js';
+import type { Creation } from '../../state/creations.js';
 import { TopNav } from './TopNav.js';
 import { SessionRail } from './SessionRail.js';
 import type { KnownAccounts } from '../../state/accounts.js';
 import { RAIL_SPEC, ResizeDivider, useResizableSize } from '../Layout/ResizeDivider.js';
 import type { MenuItem } from '../../ui/index.js';
+import type { SessionDraft } from '../../state/session-drafts.js';
 
 interface Props {
   /** Served by the dev server: a DEV badge on the top bar. */
@@ -18,6 +20,8 @@ interface Props {
   /** Focus mode on a session page (state/focus-mode.ts): no top bar, no rail; the main slot takes the window. */
   focus?: boolean;
   sessions: SessionSummary[];
+  /** Worktrees being made in the background (the rail shows each with a bar). */
+  creating?: Creation[];
   /** The agent's accounts, when known (the rail's tooltips name a session's account by them). */
   accounts?: KnownAccounts;
   onSelectTab: (tab: DashboardRoute['tab']) => void;
@@ -25,6 +29,9 @@ interface Props {
   onHome: () => void;
   /** Open New worktree; with a project when the rail's Project heading asked. */
   onNewWorktree: (project?: string) => void;
+  /** The temporary sessions New worktree opened (ids), and how one is thrown away from the rail. */
+  drafts?: SessionDraft[];
+  onDiscardDraft?: (id: string) => void;
   /** Badge on the Inbox tab. */
   inboxCount?: number;
   reviewsCount?: number;
@@ -74,11 +81,14 @@ export function DashboardLayout({
   railFolded = false,
   focus = false,
   sessions,
+  creating,
   accounts,
   onSelectTab,
   onSelectSession,
   onHome,
   onNewWorktree,
+  drafts,
+  onDiscardDraft,
   inboxCount,
   reviewsCount,
   prsFor,
@@ -144,6 +154,7 @@ export function DashboardLayout({
         {railOpen && <div className="wd-dash-rail-backdrop" onClick={() => setRailOpen(false)} aria-hidden />}
         <SessionRail
           sessions={sessions}
+          creating={creating}
           activeSessionId={route.sessionId}
           accounts={accounts}
           onSelect={(id) => {
@@ -154,6 +165,8 @@ export function DashboardLayout({
             setRailOpen(false);
             onNewWorktree(project);
           }}
+          drafts={drafts}
+          onDiscardDraft={onDiscardDraft}
           prsFor={prsFor}
           onRename={renameSession}
           menuFor={sessionMenu}

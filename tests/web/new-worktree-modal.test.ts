@@ -634,3 +634,38 @@ describe('images pasted into "What should Claude do?" (as Claude Code shows them
     root = createRoot(container); // afterEach unmounts again
   });
 });
+
+describe('in work web: Create hands the creation over, and the form is kept until the server answers', () => {
+  it('calls start with the request; it neither waits for the server, creates by itself, nor closes', async () => {
+    const start = vi.fn();
+    const { onClose, onCreated } = await open({ start, initial: { target: 'jobly' } });
+    act(() => type(container.querySelector<HTMLTextAreaElement>('textarea')!, 'Add CSV export'));
+    await flush();
+    await submit();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.calls[0][0]).toMatchObject({ target: 'jobly', prompt: 'Add CSV export' });
+    expect(start.mock.calls[0][0].branch).toBeTruthy();
+    expect(api.createWorktree).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it('a refusal brings the form back as it was: the text kept, the reason said in words, Create usable again', async () => {
+    const start = vi.fn();
+    const props = { start, initial: { target: 'jobly' }, onCreated: vi.fn(), onClose: vi.fn() };
+    await open({ start, initial: { target: 'jobly' } });
+    act(() => type(container.querySelector<HTMLTextAreaElement>('textarea')!, 'A long, carefully written prompt'));
+    await flush();
+    await submit();
+    expect(start).toHaveBeenCalledTimes(1);
+    act(() =>
+      root.render(createElement(NewWorktreeModal, { ...props, failure: { message: '{"error":"Base branch not found in: web"}' } })),
+    );
+    await flush();
+    expect(container.textContent).toContain('Base branch not found in: web');
+    expect(container.textContent).not.toContain('{"error"');
+    expect(container.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('A long, carefully written prompt');
+    await submit();
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+});
