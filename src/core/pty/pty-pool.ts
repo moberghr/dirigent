@@ -246,7 +246,7 @@ export function spawnSpecFor(session: WorktreeSession): SpawnSpec | null {
   // server names the file the installed Dirigent wrote, never its own build (`write: false`).
   // A child session reads and writes its coordinator's scratch folders as its own (the task files are there, and what
   // they hand each other): otherwise every read there stops at "read outside the working directories?", which its
-  // coordinator may not answer (reported: a child of grunnur's main session sat at that question).
+  // coordinator may not answer (reported: a child of a main session sat at that question).
   const shared = coordinatorFolders(session);
   // Trusted too, as its own folder is (reported: children sat at Claude Code's "Adding a new directory: … Is this a
   // directory you trust?", default "No, exit", from 2.1.33x on; measured: a folder trusted on the account skips it). Each

@@ -243,7 +243,7 @@ describe('linesRef: where the lines between hunks are read from', () => {
 
 describe("the Diff toolbar's repo switch", () => {
   it("names a group's repos by folder, in the session's order, whatever the diff has", () => {
-    expect(sessionRepoNames(['C:\\wt\\grp\\straumur-backend-ai', '/wt/grp/frontend/'])).toEqual(['straumur-backend-ai', 'frontend']);
+    expect(sessionRepoNames(['C:\\wt\\grp\\shop-backend-ai', '/wt/grp/frontend/'])).toEqual(['shop-backend-ai', 'frontend']);
     const f = (added: number, deleted: number) => ({ added, deleted });
     expect(repoSwitch(['backend', 'frontend'], [{ name: 'frontend', files: [f(3, 1), f(2, 0)] }])).toEqual([
       { name: 'backend', files: null, added: 0, deleted: 0 }, // not in this pick (a commit of frontend)

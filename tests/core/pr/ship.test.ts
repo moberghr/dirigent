@@ -404,7 +404,7 @@ describe('mergeSelected', () => {
       ...(await shipPreflight(s, run)),
       elsewhere: [
         {
-          repo: 'kvika/docs',
+          repo: 'acme/docs',
           pr: {
             number: 87,
             url: 'u/87',

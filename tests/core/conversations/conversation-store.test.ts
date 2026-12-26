@@ -246,7 +246,7 @@ describe('compressQuietCopies', () => {
 });
 
 describe("the PRs a conversation names go on the session's list (session-prs.ts)", () => {
-  const prLink = (n: number, repo = 'kvika/straumur-backend') =>
+  const prLink = (n: number, repo = 'acme/shop-backend') =>
     line({
       type: 'pr-link',
       prNumber: n,
@@ -263,7 +263,7 @@ describe("the PRs a conversation names go on the session's list (session-prs.ts)
     expect(readSessionPrs(id)?.scanned).toBeTruthy();
     // The new lines, a few MB of other lines first so the link lands across the copy's 4 MB chunks.
     const filler = reply('x'.repeat(4 * 1024 * 1024 - 300));
-    fs.appendFileSync(src, filler + prLink(3644) + prLink(87, 'kvika/straumur-documentation'));
+    fs.appendFileSync(src, filler + prLink(3644) + prLink(87, 'acme/shop-documentation'));
     const r = await syncConversation(s, root, [source(src)]);
     expect(r.prs).toBe(2);
     expect(readSessionPrs(id)?.prs.map((p) => p.number)).toEqual([3592, 3644, 87]);

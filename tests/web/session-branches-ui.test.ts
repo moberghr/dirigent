@@ -54,16 +54,16 @@ const entries = [
   entry(1, 10, { backend: 'feat/webhook-improvements' }),
   entry(2, 30, { backend: 'fix/tests-deterministic-culture' }),
 ];
-const commits = [commit('a31a7f2', 25), commit('9cb78ad', 20, 'fix/SD-3999-probe-recovers-on-2xx')];
+const commits = [commit('a31a7f2', 25), commit('9cb78ad', 20, 'fix/APP-3999-probe-recovers-on-2xx')];
 
 describe('the Diff picker: commits grouped by branch', () => {
   it("the checked-out branch's timeline leaves out the other branch's commits; they come after it, under their branch", () => {
     const own = historyItems(entries, commits, null);
     expect(own.map((i) => i.key)).toEqual(['t:1', `c:${'a31a7f2'.padEnd(40, '0')}`, 't:2', 'u']);
     const groups = branchGroups(commits, null);
-    expect(groups.map((g) => [g.branch, g.items.map((i) => i.tag)])).toEqual([['fix/SD-3999-probe-recovers-on-2xx', ['9cb78ad']]]);
+    expect(groups.map((g) => [g.branch, g.items.map((i) => i.tag)])).toEqual([['fix/APP-3999-probe-recovers-on-2xx', ['9cb78ad']]]);
     const all = allHistoryItems(entries, commits, null);
-    expect(all.at(-1)).toMatchObject({ tag: '9cb78ad', branch: 'fix/SD-3999-probe-recovers-on-2xx' });
+    expect(all.at(-1)).toMatchObject({ tag: '9cb78ad', branch: 'fix/APP-3999-probe-recovers-on-2xx' });
     // "Everything on the branch" is the checked-out one's: the other branch's commit isn't marked.
     expect(inSelection(all, SINCE_BRANCH, all.at(-1)!.key)).toBe(false);
     expect(inSelection(all, SINCE_BRANCH, own[1].key)).toBe(true);
@@ -77,8 +77,8 @@ describe('the Diff picker: commits grouped by branch', () => {
       to: sd.after,
     });
     expect(selectionRange(all, pick(sd.key, 't:1'))).toBeNull(); // across branches: nothing (shows Uncommitted)
-    const sel = branchSelection(all, 'fix/SD-3999-probe-recovers-on-2xx')!;
-    expect(selectionLabel(all, sel)).toBe('fix/SD-3999-probe-recovers-on-2xx');
+    const sel = branchSelection(all, 'fix/APP-3999-probe-recovers-on-2xx')!;
+    expect(selectionLabel(all, sel)).toBe('fix/APP-3999-probe-recovers-on-2xx');
     expect(selectionRange(all, sel)?.to).toEqual(sd.after);
     expect(branchSelection(all, 'no/such')).toBeNull();
     // "Since you looked" stays on this branch's turns and commits.
@@ -257,7 +257,7 @@ const branch = (over: Partial<SessionBranchWire>): SessionBranchWire => ({
 });
 const wires: SessionBranchWire[] = [
   branch({ name: 'fix/tests-deterministic-culture', current: true }),
-  branch({ name: 'fix/SD-3999-probe-recovers-on-2xx' }),
+  branch({ name: 'fix/APP-3999-probe-recovers-on-2xx' }),
   branch({
     name: 'feat/webhook-improvements',
     pushed: true,
@@ -289,7 +289,7 @@ describe('HistoryPicker: other branches', () => {
     act(() => container.querySelector<HTMLButtonElement>('.wd-history-btn')!.click());
     const text = container.textContent ?? '';
     expect(text).toContain('On fix/tests-deterministic-culture (checked out)');
-    expect(text).toContain('fix/SD-3999-probe-recovers-on-2xx · 1 commit · not pushed');
+    expect(text).toContain('fix/APP-3999-probe-recovers-on-2xx · 1 commit · not pushed');
     expect(text).toContain('branch switched: feat/webhook-improvements → fix/tests-deterministic-culture');
     const row = [...container.querySelectorAll<HTMLButtonElement>('.wd-history-row')].find((b) => b.textContent?.includes('9cb78ad'))!;
     act(() => row.click());
@@ -303,7 +303,7 @@ describe('the header: Branches', () => {
   const session = (over: Partial<SessionSummary>): SessionSummary =>
     ({
       id: 's',
-      target: 'straumur',
+      target: 'shop',
       branch: 'feat/webhook-improvements',
       isGroup: false,
       paths: [],
@@ -320,14 +320,14 @@ describe('the header: Branches', () => {
     const text = container.textContent ?? '';
     expect(text).toContain('Branches:');
     expect(text).toContain('fix/tests-deterministic-culture (checked out) 1 commit · not pushed');
-    expect(text).toContain('fix/SD-3999-probe-recovers-on-2xx 1 commit · not pushed');
+    expect(text).toContain('fix/APP-3999-probe-recovers-on-2xx 1 commit · not pushed');
     expect(text).toContain('#3592 · merged');
     // The checked-out one isn't a link (it's what the Diff shows already); the others are.
     const link = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
-      (b) => b.textContent === 'fix/SD-3999-probe-recovers-on-2xx',
+      (b) => b.textContent === 'fix/APP-3999-probe-recovers-on-2xx',
     )!;
     act(() => link.click());
-    expect(onShow).toHaveBeenCalledWith('api', 'fix/SD-3999-probe-recovers-on-2xx');
+    expect(onShow).toHaveBeenCalledWith('api', 'fix/APP-3999-probe-recovers-on-2xx');
     expect(container.querySelectorAll('.wd-branch-unpushed')).toHaveLength(2);
   });
 

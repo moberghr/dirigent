@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { claudePrLinks } from '../../../../src/core/agents/claude/pr-links.js';
 
 const line = (o: Record<string, unknown>) => JSON.stringify(o);
-const link = (n: number, repo = 'kvika/straumur-backend', at = '2026-11-04T10:00:00.000Z') =>
+const link = (n: number, repo = 'acme/shop-backend', at = '2026-11-04T10:00:00.000Z') =>
   line({ type: 'pr-link', sessionId: 's', prNumber: n, prUrl: `https://github.com/${repo}/pull/${n}`, prRepository: repo, timestamp: at });
 
 describe("Claude Code's pr-link lines: the PRs a session made or worked on", () => {
@@ -11,20 +11,20 @@ describe("Claude Code's pr-link lines: the PRs a session made or worked on", () 
       line({ type: 'user', message: { content: 'open a PR for pull/1 please' } }),
       link(3592),
       line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Opened https://github.com/x/y/pull/9' }] } }),
-      link(3592, 'kvika/straumur-backend', '2026-11-05T00:00:00.000Z'),
-      link(87, 'kvika/straumur-documentation'),
+      link(3592, 'acme/shop-backend', '2026-11-05T00:00:00.000Z'),
+      link(87, 'acme/shop-documentation'),
     ].join('\n');
     expect(claudePrLinks(text)).toEqual([
       {
-        url: 'https://github.com/kvika/straumur-backend/pull/3592',
+        url: 'https://github.com/acme/shop-backend/pull/3592',
         number: 3592,
-        repo: 'kvika/straumur-backend',
+        repo: 'acme/shop-backend',
         at: '2026-11-04T10:00:00.000Z',
       },
       {
-        url: 'https://github.com/kvika/straumur-documentation/pull/87',
+        url: 'https://github.com/acme/shop-documentation/pull/87',
         number: 87,
-        repo: 'kvika/straumur-documentation',
+        repo: 'acme/shop-documentation',
         at: '2026-11-04T10:00:00.000Z',
       },
     ]);

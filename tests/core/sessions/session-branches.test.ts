@@ -158,9 +158,9 @@ describe("where a branch's own work begins (its reflog, pure)", () => {
       startFromReflog([
         l('1', 'branch: Created from HEAD'),
         l('2', 'merge origin/dev: Fast-forward (no commit created; -m option ignored)'),
-        l('3', 'commit: feat(SD-3999): webhook delivery log'),
+        l('3', 'commit: feat(APP-3999): webhook delivery log'),
         l('4', `rebase (finish): refs/heads/feat/webhook-improvements onto ${sha('9')}`),
-        l('5', 'commit: fix(SD-3999): blank line before comments'),
+        l('5', 'commit: fix(APP-3999): blank line before comments'),
         l('6', "merge origin/dev: Merge made by the 'ort' strategy."), // its base merged in: no new start
         l('7', 'commit (merge): Merge origin/dev into feat/webhook-improvements'),
       ]),
@@ -408,7 +408,7 @@ describe("a session on a repo's own checkout (reported: 23 branches, 12 of them 
 });
 
 // The user's case, as a real repo: a group session (backend + frontend) on feat/webhook-improvements; the backend's
-// branch merged into dev, then Claude made fix/SD-3999 from origin/dev and committed, then fix/tests from origin/dev and
+// branch merged into dev, then Claude made fix/APP-3999 from origin/dev and committed, then fix/tests from origin/dev and
 // committed (checked out now). Neither pushed, no PRs. Built once (testing.md §4.7); the tests that change it come last.
 let tmp: string;
 let backend: string;
@@ -428,7 +428,7 @@ function makeRepo(name: string): { clone: string; wt: string } {
   git(clone, 'push', '-q', 'origin', 'main:dev');
   git(clone, 'fetch', '-q');
   git(clone, 'remote', 'set-head', 'origin', 'dev');
-  const wt = path.join(tmp, 'worktrees', 'straumur', 'feat-webhook-improvements', name);
+  const wt = path.join(tmp, 'worktrees', 'shop', 'feat-webhook-improvements', name);
   git(clone, 'worktree', 'add', '-q', '-b', 'feat/webhook-improvements', wt, 'origin/dev');
   return { clone, wt };
 }
@@ -442,22 +442,22 @@ beforeAll(() => {
   // The webhook work: committed, pushed, merged into dev (PR #3592).
   fs.writeFileSync(path.join(backend, 'webhook.cs'), 'class Webhook {}\n');
   git(backend, 'add', '.');
-  git(backend, 'commit', '-q', '-m', 'feat(SD-3999): webhook delivery log');
+  git(backend, 'commit', '-q', '-m', 'feat(APP-3999): webhook delivery log');
   git(backend, 'push', '-q', 'origin', 'feat/webhook-improvements');
   git(backend, 'push', '-q', 'origin', 'feat/webhook-improvements:dev');
   git(backend, 'fetch', '-q');
   // Moving on: two new branches from origin/dev, one commit each, not pushed.
-  git(backend, 'checkout', '-q', '-b', 'fix/SD-3999-probe-recovers-on-2xx', 'origin/dev');
+  git(backend, 'checkout', '-q', '-b', 'fix/APP-3999-probe-recovers-on-2xx', 'origin/dev');
   fs.writeFileSync(path.join(backend, 'probe.cs'), 'class Probe {}\n');
   git(backend, 'add', '.');
-  git(backend, 'commit', '-q', '-m', 'fix(SD-3999): webhook recovers only on a 2xx probe');
+  git(backend, 'commit', '-q', '-m', 'fix(APP-3999): webhook recovers only on a 2xx probe');
   sdSha = git(backend, 'rev-parse', 'HEAD');
   git(backend, 'checkout', '-q', '-b', 'fix/tests-deterministic-culture', 'origin/dev');
   fs.writeFileSync(path.join(backend, 'culture.cs'), 'class Culture {}\n');
   git(backend, 'add', '.');
   git(backend, 'commit', '-q', '-m', 'test: run every test project under the invariant culture');
   session = {
-    target: 'straumur',
+    target: 'shop',
     isGroup: true,
     branch: 'feat/webhook-improvements',
     paths: [backend, frontend],
@@ -476,7 +476,7 @@ describe("the user's case: a session that moved on to two new branches after its
     const h = checkoutBranchHistory(backend, session.branch);
     expect(h.map((b) => [b.name, b.from ?? null])).toEqual([
       ['feat/webhook-improvements', 'origin/dev'],
-      ['fix/SD-3999-probe-recovers-on-2xx', 'origin/dev'],
+      ['fix/APP-3999-probe-recovers-on-2xx', 'origin/dev'],
       ['fix/tests-deterministic-culture', 'origin/dev'],
     ]);
   });
@@ -486,7 +486,7 @@ describe("the user's case: a session that moved on to two new branches after its
     expect(rec.backfilled).toBe(T0.toISOString());
     expect(rec.branches.map((b) => `${b.repo}:${b.name}`)).toEqual([
       'backend:feat/webhook-improvements',
-      'backend:fix/SD-3999-probe-recovers-on-2xx',
+      'backend:fix/APP-3999-probe-recovers-on-2xx',
       'backend:fix/tests-deterministic-culture',
       'frontend:feat/webhook-improvements',
     ]);
@@ -494,7 +494,7 @@ describe("the user's case: a session that moved on to two new branches after its
   });
 
   it('the facts: the new branches have a commit each, not pushed; the start branch is merged', async () => {
-    const sd = await branchFacts(backend, 'fix/SD-3999-probe-recovers-on-2xx');
+    const sd = await branchFacts(backend, 'fix/APP-3999-probe-recovers-on-2xx');
     expect(sd).toMatchObject({ exists: true, pushed: false, commits: 1, unpushed: 1, merged: false, sha: sdSha });
     expect(await branchFacts(backend, 'feat/webhook-improvements')).toMatchObject({ exists: true, pushed: true, commits: 0, merged: true });
     expect(await branchFacts(backend, 'no/such')).toMatchObject({ exists: false, sha: null });
@@ -510,38 +510,38 @@ describe("the user's case: a session that moved on to two new branches after its
     ]);
     expect(rows.slice(2).sort()).toEqual([
       ['backend', 'feat/webhook-improvements', false, 0, true],
-      ['backend', 'fix/SD-3999-probe-recovers-on-2xx', false, 1, false],
+      ['backend', 'fix/APP-3999-probe-recovers-on-2xx', false, 1, false],
     ]);
     expect(wire?.find((b) => b.name === 'feat/webhook-improvements' && b.repo === 'backend')?.merged).toBe(true);
   });
 
   it("the Diff picker's commits: the other branch's commit is listed, under its branch", async () => {
     const others = [
-      { path: backend, name: 'fix/SD-3999-probe-recovers-on-2xx', from: 'origin/dev' },
+      { path: backend, name: 'fix/APP-3999-probe-recovers-on-2xx', from: 'origin/dev' },
       { path: backend, name: 'feat/webhook-improvements' },
     ];
     const { commits } = await sessionHistory(session, others);
     const sd = commits.find((c) => c.sha === sdSha);
     expect(sd).toMatchObject({
       repo: 'backend',
-      branch: 'fix/SD-3999-probe-recovers-on-2xx',
-      subject: 'fix(SD-3999): webhook recovers only on a 2xx probe',
+      branch: 'fix/APP-3999-probe-recovers-on-2xx',
+      subject: 'fix(APP-3999): webhook recovers only on a 2xx probe',
     });
     // The merged branch is still the session's work: its commit is listed under it, merged into dev or not
     // (reported: the Diff tab lost every branch once it merged).
     expect(commits.filter((c) => c.branch === 'feat/webhook-improvements').map((c) => c.subject)).toEqual([
-      'feat(SD-3999): webhook delivery log',
+      'feat(APP-3999): webhook delivery log',
     ]);
   });
 
   it("each other branch's whole work is a span: from where it was made to its tip, its own files only, merged too", async () => {
     const others = historyBranchRefs(session, backfillSessionBranches(session, T0), checkedOutBranch);
     // Every recorded branch but the one checked out, in each repo; the frontend has only its checked-out one.
-    expect(others.map((o) => o.name).sort()).toEqual(['feat/webhook-improvements', 'fix/SD-3999-probe-recovers-on-2xx']);
+    expect(others.map((o) => o.name).sort()).toEqual(['feat/webhook-improvements', 'fix/APP-3999-probe-recovers-on-2xx']);
     // The start commit came from each branch's own reflog ("branch: Created from origin/dev").
     expect(others.every((o) => /^[0-9a-f]{40}$/.test(o.start ?? ''))).toBe(true);
     const { spans } = await sessionHistory(session, others);
-    for (const name of ['feat/webhook-improvements', 'fix/SD-3999-probe-recovers-on-2xx']) {
+    for (const name of ['feat/webhook-improvements', 'fix/APP-3999-probe-recovers-on-2xx']) {
       const span = spans.find((s) => s.branch === name)!;
       expect(span).toMatchObject({ repo: 'backend', tip: git(backend, 'rev-parse', name) });
       const diff = computeSessionRange(
@@ -606,7 +606,9 @@ describe("the user's case: a session that moved on to two new branches after its
     )!.start;
     const gone = { path: backend, name: 'no-longer/a-branch', tip, ...(start ? { start } : {}) };
     const { commits, spans } = await sessionHistory(session, [gone]);
-    expect(commits.filter((c) => c.branch === 'no-longer/a-branch').map((c) => c.subject)).toEqual(['feat(SD-3999): webhook delivery log']);
+    expect(commits.filter((c) => c.branch === 'no-longer/a-branch').map((c) => c.subject)).toEqual([
+      'feat(APP-3999): webhook delivery log',
+    ]);
     expect(spans.map((s) => s.branch)).toEqual(['no-longer/a-branch']);
     // A recorded tip the repo no longer has: nothing to list, nothing thrown.
     const none = await sessionHistory(session, [{ path: backend, name: 'no-longer/a-branch', tip: 'f'.repeat(40) }]);
@@ -620,9 +622,9 @@ describe("the user's case: a session that moved on to two new branches after its
     expect(be.branch).toBe('fix/tests-deterministic-culture');
     expect(be.otherBranches?.map((b) => [b.name, b.unpushed]).sort()).toEqual([
       ['feat/webhook-improvements', 0],
-      ['fix/SD-3999-probe-recovers-on-2xx', 1],
+      ['fix/APP-3999-probe-recovers-on-2xx', 1],
     ]);
-    expect(workElsewhere(pre)).toEqual(['backend: fix/SD-3999-probe-recovers-on-2xx — 1 commit not pushed']);
+    expect(workElsewhere(pre)).toEqual(['backend: fix/APP-3999-probe-recovers-on-2xx — 1 commit not pushed']);
   });
 
   it('the turn-end hook records a branch checked out since, reading HEAD files; idempotent', async () => {
@@ -646,8 +648,8 @@ describe("the user's case: a session that moved on to two new branches after its
     const b = readSessionBranches(id)!.branches.find((x) => x.repo === 'backend' && x.name === 'feat/webhook-improvements')!;
     expect(b).toMatchObject({ gone: T0.toISOString(), merged: true, pushed: true });
     // While a branch is there its tip is kept: the Diff tab shows it from that once it is deleted.
-    noteBranchFacts(id, [{ repo: 'backend', name: 'fix/SD-3999-probe-recovers-on-2xx', exists: true, merged: false, sha: sdSha }], T0);
-    const sd = readSessionBranches(id)!.branches.find((x) => x.name === 'fix/SD-3999-probe-recovers-on-2xx')!;
+    noteBranchFacts(id, [{ repo: 'backend', name: 'fix/APP-3999-probe-recovers-on-2xx', exists: true, merged: false, sha: sdSha }], T0);
+    const sd = readSessionBranches(id)!.branches.find((x) => x.name === 'fix/APP-3999-probe-recovers-on-2xx')!;
     expect(sd.tip).toBe(sdSha);
     // Shape-checked like the rest: a tip that isn't a commit's name is dropped, not the branch.
     expect(cleanBranches({ branches: [{ ...sd, tip: 'x; rm -rf', start: 42 }] })?.branches[0]).not.toHaveProperty('tip');

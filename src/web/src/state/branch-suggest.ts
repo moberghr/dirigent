@@ -4,7 +4,7 @@
  * Croatian too — so the name is read from what the prompt says, not from
  * its first three words:
  *
- *   - a Jira key or link (SSD-2493, …/browse/SSD-2493): `feat/SSD-2493`,
+ *   - a Jira key or link (APP-2493, …/browse/APP-2493): `feat/APP-2493`,
  *     the branch Jira's own Start makes, so the session is the issue's;
  *   - a pasted exception: `fix/invalid-operation-exception`;
  *   - a question or an investigation (why…, what…, check…, "provjeri"):
@@ -108,7 +108,7 @@ function wordsOf(line: string): string[] {
     line
       // A URL by its last named part (…/api/authorizations?… → authorizations); a Jira link is read before this.
       .replace(/\bhttps?:\/\/\S+/gi, (url) => ` ${lastPathPart(url)} `)
-      // Code: dotted names, calls, assignments (`ISettlementJobs.TransferSettlementPayment`, `a=b`).
+      // Code: dotted names, calls, assignments (`IReportJobs.SendMonthlyReport`, `a=b`).
       .replace(/\S*[.(=<>{}[\]\\/]\S*/g, (t) => (/^[\w-]+[.,!?:;]?$/.test(t) ? t : ' '))
       .toLowerCase()
       .replace(/[đðßæœøłþı]/g, (c) => LETTERS[c] ?? c)
@@ -153,7 +153,7 @@ export function suggestBranch(prompt: string, now: Date = new Date()): string {
     ...new Set(
       words
         .slice(i)
-        // Not an id or a code (P-496079-31-A, JVRN7KPJD45NXVQ9, 538): a word with digits beyond a short one (v2, s3).
+        // Not an id or a code (P-123456-78-B, QZKT4MPWB27HXRC5, 538): a word with digits beyond a short one (v2, s3).
         .filter((w) => !STOP.has(w) && !FAILURE.test(w) && w.length > 1 && w.length <= 24 && !(/\d/.test(w) && w.length > 3)),
     ),
   ].slice(0, MAX_WORDS);

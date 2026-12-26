@@ -5,7 +5,7 @@ import type { RepoShipState, ShipPr } from '../../../src/core/api-types.js';
 
 const pr = (over: Partial<ShipPr> = {}): ShipPr => ({
   number: 3657,
-  url: 'https://github.com/kvika/straumur-backend/pull/3657',
+  url: 'https://github.com/acme/shop-backend/pull/3657',
   state: 'OPEN',
   isDraft: false,
   mergeStateStatus: 'BLOCKED',
@@ -49,16 +49,16 @@ describe('which failed checks count where the host requires none (prWatch.requir
   });
 
   it("the list by alias, else by the host's owner/name, case-blind", () => {
-    const lists = { 'straumur-backend': ['Test'], 'kvika/straumur-documentation': ['Build'] };
-    expect(requiredChecksFor(lists, 'straumur-backend')).toEqual(['Test']);
-    expect(requiredChecksFor(lists, 'docs', 'Kvika/Straumur-Documentation')).toEqual(['Build']);
+    const lists = { 'shop-backend': ['Test'], 'acme/shop-documentation': ['Build'] };
+    expect(requiredChecksFor(lists, 'shop-backend')).toEqual(['Test']);
+    expect(requiredChecksFor(lists, 'docs', 'Acme/Shop-Documentation')).toEqual(['Build']);
     expect(requiredChecksFor(lists, 'web')).toBeNull();
     expect(requiredChecksFor(undefined, 'web')).toBeNull();
   });
 
   it("every PR of a preflight: the checked-out one, other branches', listed ones and those in other repos", () => {
     const repo = {
-      name: 'straumur-backend',
+      name: 'shop-backend',
       path: '/wt/b',
       branch: 'fix/probe',
       pr: pr({ number: 1 }),
@@ -66,8 +66,8 @@ describe('which failed checks count where the host requires none (prWatch.requir
       listedPrs: [{ branch: 'fix/old', pr: pr({ number: 3 }) }],
     } as unknown as RepoShipState;
     const out = withRequiredChecks(
-      { repos: [repo], elsewhere: [{ repo: 'kvika/straumur-documentation', pr: pr({ number: 4 }) }] },
-      { 'straumur-backend': ['Test'], 'kvika/straumur-documentation': ['Test'] },
+      { repos: [repo], elsewhere: [{ repo: 'acme/shop-documentation', pr: pr({ number: 4 }) }] },
+      { 'shop-backend': ['Test'], 'acme/shop-documentation': ['Test'] },
     );
     const all = [out.repos[0].pr, out.repos[0].otherBranches![0].pr, out.repos[0].listedPrs![0].pr, out.elsewhere![0].pr];
     expect(all.map((p) => p!.checks)).toEqual(['pass', 'pass', 'pass', 'pass']);

@@ -32,7 +32,7 @@ export function headerRepos(s: Pick<SessionSummary, 'folder' | 'isGroup' | 'repo
 }
 
 /**
- * The toast once a repo is in: "Added docs: ./straumur-documentation on feat/x"
+ * The toast once a repo is in: "Added docs: ./shop-documentation on feat/x"
  * (made from main, when its branch is new), and — when something didn't go as
  * it should after it was in (the turns, the instructions file, telling its
  * Claude) — what, as a warning.

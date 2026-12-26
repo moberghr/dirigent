@@ -46,7 +46,7 @@ describe('reading settings for the screen (pure)', () => {
 
   it('#/settings and #/repos/<alias> are pages of their own; g , opens Settings', () => {
     expect(parseHash('#/settings')).toMatchObject({ tab: 'settings', sessionId: null });
-    expect(parseHash('#/repos/straumur-backend')).toMatchObject({ tab: 'repos', repo: 'straumur-backend' });
+    expect(parseHash('#/repos/shop-backend')).toMatchObject({ tab: 'repos', repo: 'shop-backend' });
     expect(parseHash('#/repos')).toMatchObject({ tab: 'repos' });
     expect(parseHash('#/repos').repo).toBeUndefined();
     expect(toHash(parseHash('#/repos/a.b'))).toBe('#/repos/a.b');
@@ -151,9 +151,9 @@ describe('the Settings page', () => {
 
 describe("a repo's settings", () => {
   const repo = (over: Partial<RepoSettingsWire> = {}): RepoSettingsWire => ({
-    alias: 'straumur-backend',
-    path: 'C:/src/straumur-backend',
-    origin: 'https://github.com/kvika/straumur-backend.git',
+    alias: 'shop-backend',
+    path: 'C:/src/shop-backend',
+    origin: 'https://github.com/acme/shop-backend.git',
     host: 'GitHub',
     requiredChecks: null,
     devCommand: null,
@@ -171,16 +171,16 @@ describe("a repo's settings", () => {
     let now = repo();
     const saveRepoSetting = vi.fn(async (_alias: string, key: string, value: unknown) => (now = repo({ [key]: value })));
     await act(async () =>
-      root.render(createElement(RepoSettings, { alias: 'straumur-backend', api: { fetchRepoSettings: async () => now, saveRepoSetting } })),
+      root.render(createElement(RepoSettings, { alias: 'shop-backend', api: { fetchRepoSettings: async () => now, saveRepoSetting } })),
     );
     await flush();
     expect(host.textContent).toContain('every check counts');
-    expect(host.textContent).toContain('https://github.com/kvika/straumur-backend.git');
-    const checks = host.querySelector<HTMLTextAreaElement>('#repo-straumur-backend-checks')!;
+    expect(host.textContent).toContain('https://github.com/acme/shop-backend.git');
+    const checks = host.querySelector<HTMLTextAreaElement>('#repo-shop-backend-checks')!;
     await act(async () => typeInto(checks, 'Test\nWarning Check\n'));
     await act(async () => checks.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
     await flush();
-    expect(saveRepoSetting).toHaveBeenCalledWith('straumur-backend', 'requiredChecks', ['Test', 'Warning Check']);
+    expect(saveRepoSetting).toHaveBeenCalledWith('shop-backend', 'requiredChecks', ['Test', 'Warning Check']);
     expect(host.textContent).toContain('Now: Test, Warning Check.');
   });
 
@@ -188,10 +188,10 @@ describe("a repo's settings", () => {
     let now = repo();
     const saveRepoSetting = vi.fn(async (_alias: string, key: string, value: unknown) => (now = repo({ [key]: value })));
     await act(async () =>
-      root.render(createElement(RepoSettings, { alias: 'straumur-backend', api: { fetchRepoSettings: async () => now, saveRepoSetting } })),
+      root.render(createElement(RepoSettings, { alias: 'shop-backend', api: { fetchRepoSettings: async () => now, saveRepoSetting } })),
     );
     await flush();
-    const select = host.querySelector<HTMLSelectElement>('#repo-straumur-backend-color')!;
+    const select = host.querySelector<HTMLSelectElement>('#repo-shop-backend-color')!;
     expect([...select.options].map((o) => o.textContent)).toEqual(['—', 'Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Purple']);
     expect(select.value).toBe('');
     await act(async () => {
@@ -199,12 +199,12 @@ describe("a repo's settings", () => {
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await flush();
-    expect(saveRepoSetting).toHaveBeenCalledWith('straumur-backend', 'color', 'blue');
+    expect(saveRepoSetting).toHaveBeenCalledWith('shop-backend', 'color', 'blue');
     await act(async () => {
       select.value = '';
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await flush();
-    expect(saveRepoSetting).toHaveBeenLastCalledWith('straumur-backend', 'color', null);
+    expect(saveRepoSetting).toHaveBeenLastCalledWith('shop-backend', 'color', null);
   });
 });

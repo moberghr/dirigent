@@ -129,7 +129,7 @@ describe('ReplyDrafts with nothing to post', () => {
       repo: 'acme-frontend-ai',
       prNumber: 1927,
       url: 'https://gh/1927#r1',
-      where: 'payfac-admin/src/pages/inventory/inventory.mutations.ts:53',
+      where: 'shop-admin/src/pages/inventory/inventory.mutations.ts:53',
       reviewer: 'copilot-pull-request-reviewer',
       excerpt: 'This invalidates the queries only once…',
     };
@@ -157,7 +157,7 @@ describe('ReplyDrafts with nothing to post', () => {
       repo: 'acme-frontend-ai',
       prNumber: 1944,
       url: `https://gh/1944#r${n}`,
-      where: `payfac-admin/src/tab-${n}.tsx:50`,
+      where: `shop-admin/src/tab-${n}.tsx:50`,
       reviewer: 'copilot-pull-request-reviewer',
       excerpt: `This makes opening settlement ${n} mouse-only.`,
       trusted: true,

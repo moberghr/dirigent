@@ -24,21 +24,21 @@ describe('suggestBranch', () => {
       'fix/duplicate-sdr-files',
     );
     expect(suggestBranch('fix failing build for cryptography package')).toBe('fix/build-cryptography-package');
-    expect(suggestBranch('kortalan transactions should be classified as credit, not debit')).toBe('feat/kortalan-transactions-classified');
+    expect(suggestBranch('voucher transactions should be classified as credit, not debit')).toBe('feat/voucher-transactions-classified');
   });
 
   it('a question or an investigation is something to look into: tmp/', () => {
     expect(suggestBranch('What reports do we process from adyen into our own tables')).toBe('tmp/reports-process-adyen');
     expect(suggestBranch('check why queue creates settlements job failed twice over weekend')).toBe('tmp/queue-creates-settlements');
-    expect(suggestBranch('we have payment P-496079-31-A not reported to accounting, why is that?')).toBe('tmp/payment-reported-accounting');
-    expect(suggestBranch('give me numbers about straumur per month')).toBe('tmp/numbers-straumur-month');
+    expect(suggestBranch('we have payment P-123456-78-B not reported to accounting, why is that?')).toBe('tmp/payment-reported-accounting');
+    expect(suggestBranch('give me numbers about shop per month')).toBe('tmp/numbers-shop-month');
     // Croatian too.
-    expect(suggestBranch('mozete provjeriti autorizaciju sa referencom JVRN7KPJD45NXVQ9?')).toBe('tmp/autorizaciju-referencom');
+    expect(suggestBranch('mozete provjeriti autorizaciju sa referencom QZKT4MPWB27HXRC5?')).toBe('tmp/autorizaciju-referencom');
   });
 
   it('a Jira issue is its own branch, as Jira’s Start makes it', () => {
-    expect(suggestBranch('https://kvika.atlassian.net/browse/SSD-2493')).toBe('feat/SSD-2493');
-    expect(suggestBranch('Look at SD-3937 and the note it mentions')).toBe('feat/SD-3937');
+    expect(suggestBranch('https://acme.atlassian.net/browse/APP-2493')).toBe('feat/APP-2493');
+    expect(suggestBranch('Look at APP-3937 and the note it mentions')).toBe('feat/APP-3937');
   });
 
   it('what only looks like an issue key is none: UTF-8, SHA-256, ISO-8601', () => {
@@ -68,12 +68,10 @@ describe('suggestBranch', () => {
     expect(suggestBranch('System.InvalidOperationException: An exception has been raised that is likely due to a transient failure.')).toBe(
       'fix/invalid-operation-exception',
     );
-    expect(suggestBranch('https://admin-api.straumur.is/api/authorizations?contractId=133211&page=0 is slow')).toBe(
+    expect(suggestBranch('https://admin-api.shop.example/api/authorizations?contractId=133211&page=0 is slow')).toBe(
       'feat/authorizations-slow',
     );
-    expect(suggestBranch('check cloudwatch, ISettlementJobs.TransferSettlementPayment take like 1 minute each')).toBe(
-      'tmp/cloudwatch-minute',
-    );
+    expect(suggestBranch('check cloudwatch, IReportJobs.SendMonthlyReport take like 1 minute each')).toBe('tmp/cloudwatch-minute');
   });
 
   it('safe characters: accents folded, đ/ß spelled out, no stray hyphens', () => {

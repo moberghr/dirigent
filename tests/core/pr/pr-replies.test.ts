@@ -398,10 +398,10 @@ describe('postedSince / markPostedAnswered', () => {
 describe('never stuck on a stale check: the thread read from GitHub now (liveOpenThread, draftReply)', () => {
   const T = 'PRRT_kwDOlive789';
   const repos = [
-    { name: 'straumur-backend', path: '/wt/b', github: 'kvika/straumur-backend', branch: 'feat/api-key-origin' },
-    { name: 'straumur-frontend', path: '/wt/f', github: 'kvika/straumur-frontend', branch: 'feat/api-key-origin' },
+    { name: 'shop-backend', path: '/wt/b', github: 'acme/shop-backend', branch: 'feat/api-key-origin' },
+    { name: 'shop-frontend', path: '/wt/f', github: 'acme/shop-frontend', branch: 'feat/api-key-origin' },
   ];
-  /** gh's answer for the thread: on kvika/straumur-frontend #2000, from feat/api-key-origin, its last word the bot's. */
+  /** gh's answer for the thread: on acme/shop-frontend #2000, from feat/api-key-origin, its last word the bot's. */
   const answer = (over: { repo?: string; head?: string; resolved?: boolean; lastBy?: string } = {}) =>
     JSON.stringify({
       data: {
@@ -414,9 +414,9 @@ describe('never stuck on a stale check: the thread read from GitHub now (liveOpe
           last: { nodes: [{ author: { login: over.lastBy ?? 'github-actions' }, url: 'https://x/c2' }] },
           pullRequest: {
             number: 2000,
-            url: 'https://github.com/kvika/straumur-frontend/pull/2000',
+            url: 'https://github.com/acme/shop-frontend/pull/2000',
             headRefName: over.head ?? 'feat/api-key-origin',
-            repository: { nameWithOwner: over.repo ?? 'kvika/Straumur-Frontend' },
+            repository: { nameWithOwner: over.repo ?? 'acme/Shop-Frontend' },
           },
         },
       },
@@ -429,7 +429,7 @@ describe('never stuck on a stale check: the thread read from GitHub now (liveOpe
     expect(r).toMatchObject({
       reply: {
         threadId: T,
-        repo: 'straumur-frontend',
+        repo: 'shop-frontend',
         prNumber: 2000,
         where: 'src/apiKeys.ts:42',
         reviewer: 'github-actions',
@@ -442,7 +442,7 @@ describe('never stuck on a stale check: the thread read from GitHub now (liveOpe
 
   it('refuses one on another repo or branch, resolved, answered by you last, or when gh fails', async () => {
     const err = async (stdout: string, code = 0) => ((await liveOpenThread(T, repos, gh(stdout, code))) as { error: string }).error;
-    expect(await err(answer({ repo: 'kvika/other' }))).toMatch(/not a pull request of this session/);
+    expect(await err(answer({ repo: 'acme/other' }))).toMatch(/not a pull request of this session/);
     expect(await err(answer({ head: 'feat/someone-else' }))).toMatch(/not a pull request of this session/);
     expect(await err(answer({ resolved: true }))).toMatch(/resolved/);
     expect(await err(answer({ lastBy: 'DomagojMedo' }))).toMatch(/already yours/);

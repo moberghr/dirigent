@@ -200,14 +200,14 @@ describe('account helpers', () => {
     const who = { email: 'ana@example.com', organization: 'Acme' };
     const list = [
       { name: 'default', identity: who },
-      { name: 'kvika', identity: { email: 'ANA@example.com', organization: 'acme' } },
+      { name: 'acme', identity: { email: 'ANA@example.com', organization: 'acme' } },
       { name: 'admin', identity: { email: 'adm@example.com', organization: 'Acme' } },
       { name: 'new' },
     ];
     expect(copyNote('default', 'admin', list)).toBe(COPY_NOTE);
     expect(COPY_NOTE).toMatch(/Claude Code asks whether to copy the conversation.*Dirigent answers "Copy … and continue" for you/);
     // The same login, an unknown one, or nothing picked: nothing said.
-    expect(copyNote('default', 'kvika', list)).toBe('');
+    expect(copyNote('default', 'acme', list)).toBe('');
     expect(copyNote('default', 'new', list)).toBe('');
     expect(copyNote('default', null, list)).toBe('');
     const data = (live: Record<string, number>) =>
@@ -215,7 +215,7 @@ describe('account helpers', () => {
         accounts: list.map((a) => ({ ...a, liveSessions: Array.from({ length: live[a.name] ?? 0 }, (_, i) => `s${i}`) })),
       }) as unknown as AccountsWire;
     expect(moveAllCopies(data({ default: 2 }), 'admin')).toBe(true);
-    expect(moveAllCopies(data({ kvika: 2 }), 'default')).toBe(false);
+    expect(moveAllCopies(data({ acme: 2 }), 'default')).toBe(false);
     expect(moveAllCopies(data({ admin: 1 }), 'admin')).toBe(false);
   });
 
@@ -223,13 +223,13 @@ describe('account helpers', () => {
     const who = { email: 'ana@example.com', organization: 'Acme' };
     const list = [
       { name: 'default', identity: who },
-      { name: 'kvika', identity: { ...who } },
+      { name: 'acme', identity: { ...who } },
       { name: 'admin', identity: { email: 'ana@admin.example', organization: 'Admin' } },
       { name: 'new' },
     ];
     expect(whoText(list[0]!)).toBe('ana@example.com · Acme');
     expect(whoText(list[3]!)).toBe('');
-    expect(sameLoginNote(list[0]!, list)).toBe('same login as kvika');
+    expect(sameLoginNote(list[0]!, list)).toBe('same login as acme');
     expect(sameLoginNote(list[1]!, list)).toBe('same login as default');
     expect(sameLoginNote(list[2]!, list)).toBe('');
     expect(sameLoginNote(list[3]!, list)).toBe('');

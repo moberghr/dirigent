@@ -871,7 +871,7 @@ mod tests {
     #[test]
     fn only_pages_off_this_machine_go_to_the_browser() {
         let out = |u: &str| belongs_in_browser(&Url::parse(u).unwrap());
-        assert!(out("https://my.adventures.is/"));
+        assert!(out("https://my.example.com/"));
         assert!(out("http://github.com/org/repo/pull/1"));
         assert!(out("https://10.0.0.5:8080/"));
         // dirigent web, the loading page, a local server: the window.

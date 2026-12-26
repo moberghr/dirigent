@@ -52,7 +52,7 @@ vi.mock('../../../src/core/agents/index.js', async (orig) => {
 const { sessionWire } = await import('../../../src/core/sessions/session-wire.js');
 
 const s = {
-  target: 'straumur-docs',
+  target: 'shop-docs',
   branch: 'feat/stored-card-email',
   isGroup: true,
   paths: ['/wt/feat-stored-card-email/backend', '/wt/feat-stored-card-email/docs'],

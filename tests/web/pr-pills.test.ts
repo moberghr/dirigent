@@ -25,7 +25,7 @@ const url = (n: number) => `https://github.com/acme/acme-backend/pull/${n}`;
 const listed = (n: number, isDraft = false): PrInfo => ({
   number: n,
   title: `PR ${n}`,
-  branch: 'fix/hosted-kortalan-duration',
+  branch: 'fix/hosted-voucher-duration',
   url: url(n),
   isDraft,
   checksStatus: 'PENDING',

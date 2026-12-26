@@ -279,7 +279,7 @@ describe('which code each test covers, and the gaps', () => {
   it("reported: a singular test name, the class only in the hunk's @@ line, an extension method called on a value", () => {
     // The real PR's shape: JsonMaskingExtensions.cs changed inside its class, whose declaration is only git's @@ context.
     const code: DiffFileLines = {
-      path: 'src/Payfac.Shared/Helpers/JsonMaskingExtensions.cs',
+      path: 'src/Shop.Shared/Helpers/JsonMaskingExtensions.cs',
       status: 'modified',
       hunks: [
         {
@@ -292,11 +292,11 @@ describe('which code each test covers, and the gaps', () => {
         },
       ],
     };
-    const path = 'src/Payfac.Tests/UnitTests/Extensions/JsonMaskingExtensionTests.cs';
+    const path = 'src/Shop.Tests/UnitTests/Extensions/JsonMaskingExtensionTests.cs';
     // By its name alone (Extension vs Extensions).
     expect(matchTestsToCode([diffFile(path, '+        result.ShouldBe("x");')], [code.path]).covers[path]).toEqual([code.path]);
     // Under another name: by the class named in the @@ line, and by the extension method it calls.
-    const other = 'src/Payfac.Tests/UnitTests/MaskingTests.cs';
+    const other = 'src/Shop.Tests/UnitTests/MaskingTests.cs';
     expect(
       matchTestsToCode([diffFile(other, '+        result.ShouldBe(JsonMaskingExtensions.InvalidJsonValue);')], [code.path], [code]).covers[
         other

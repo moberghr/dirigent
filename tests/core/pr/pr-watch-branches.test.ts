@@ -383,7 +383,7 @@ describe("every PR the session owns: other branches', listed ones, other repos' 
 
   it('a change only in a repo the session does not have is saved and broadcast (the stage and its notification follow)', async () => {
     const docs = pr({ number: 87, url: 'u/87' });
-    const pre: ShipPreflight = { repos: [repo('fix/probe', open3656, [])], elsewhere: [{ repo: 'kvika/docs', pr: docs }] };
+    const pre: ShipPreflight = { repos: [repo('fix/probe', open3656, [])], elsewhere: [{ repo: 'acme/docs', pr: docs }] };
     const h = harness(pre);
     const saved = { load: () => [], save: vi.fn() };
     const watch = createPrWatch({ ...h.deps, saved } as PrWatchDeps);
@@ -391,7 +391,7 @@ describe("every PR the session owns: other branches', listed ones, other repos' 
     expect(saved.save).toHaveBeenCalledTimes(1);
     await watch.refresh('s1'); // nothing moved
     expect(saved.save).toHaveBeenCalledTimes(1);
-    pre.elsewhere = [{ repo: 'kvika/docs', pr: { ...docs, state: 'MERGED' } }];
+    pre.elsewhere = [{ repo: 'acme/docs', pr: { ...docs, state: 'MERGED' } }];
     h.deps.broadcast.mockClear();
     await watch.refresh('s1');
     expect(saved.save).toHaveBeenCalledTimes(2);
@@ -400,15 +400,15 @@ describe("every PR the session owns: other branches', listed ones, other repos' 
 
   it("a listed PR in a repo the session doesn't have: on the check, in the stage, its failing CI asked about", async () => {
     const docs = pr({ number: 87, url: 'u/87', checks: 'fail', failing: [{ name: 'Build' }] });
-    const h = harness({ repos: [repo('fix/probe', open3656, [])], elsewhere: [{ repo: 'kvika/docs', pr: docs, branch: 'docs/webhooks' }] });
+    const h = harness({ repos: [repo('fix/probe', open3656, [])], elsewhere: [{ repo: 'acme/docs', pr: docs, branch: 'docs/webhooks' }] });
     const ci = await h.watch.refresh('s1');
-    expect(ci?.elsewhere).toEqual([{ repo: 'kvika/docs', pr: docs, branch: 'docs/webhooks' }]);
+    expect(ci?.elsewhere).toEqual([{ repo: 'acme/docs', pr: docs, branch: 'docs/webhooks' }]);
     expect(prStageWire(ci, () => false)?.prs.map((p) => [p.repo, p.number])).toEqual([
       ['api', 3656], // the session's own repos first
-      ['kvika/docs', 87],
+      ['acme/docs', 87],
     ]);
     const body = (h.deps.tell.mock.calls as unknown as Array<[string, string]>).map((c) => c[1]).join('\n');
-    expect(body).toContain("PR #87 (kvika/docs) (not one of this session's repos; branch docs/webhooks): Build");
+    expect(body).toContain("PR #87 (acme/docs) (not one of this session's repos; branch docs/webhooks): Build");
     expect(body).toContain('work in your checkout of that repo');
   });
 
@@ -425,7 +425,7 @@ describe("every PR the session owns: other branches', listed ones, other repos' 
     expect(workElsewhere({ repos: [repo('main', null, [], true, { listedPrs: [{ branch: 'fix/x', pr: open3656 }] })] })).toEqual([
       'api: PR #3656 open (fix/x)',
     ]);
-    expect(workElsewhere({ repos: [], elsewhere: [{ repo: 'kvika/docs', pr: open3656 }] })).toEqual(['kvika/docs: PR #3656 open']);
+    expect(workElsewhere({ repos: [], elsewhere: [{ repo: 'acme/docs', pr: open3656 }] })).toEqual(['acme/docs: PR #3656 open']);
     expect(workElsewhere({ repos: [], unknownPrs: ['api#3644: HTTP 502'] })).toEqual(['api#3644: HTTP 502 (its state unknown)']);
   });
 
@@ -435,20 +435,20 @@ describe("every PR the session owns: other branches', listed ones, other repos' 
     const input = stageInputOf({
       repos: [],
       elsewhere: [
-        { repo: 'kvika/docs', pr: a },
-        { repo: 'kvika/docs', pr: b, branch: 'd' },
+        { repo: 'acme/docs', pr: a },
+        { repo: 'acme/docs', pr: b, branch: 'd' },
       ],
     });
-    expect(input).toEqual([{ name: 'kvika/docs', pr: b, branch: 'd', done: false, elsewhere: true, otherPrs: [{ branch: '', pr: a }] }]);
+    expect(input).toEqual([{ name: 'acme/docs', pr: b, branch: 'd', done: false, elsewhere: true, otherPrs: [{ branch: '', pr: a }] }]);
   });
 });
 
 describe("the watch's preflight with the session's PR list (watchPreflight, withListedPrs)", () => {
   const listed = (prs: Array<Partial<SessionPrRecord> & { url: string; number: number }>): SessionPrs => ({
-    prs: prs.map((p) => ({ repoId: 'kvika/straumur-backend', sources: ['agent'], firstSeen: '2026-11-01T00:00:00Z', ...p })),
+    prs: prs.map((p) => ({ repoId: 'acme/shop-backend', sources: ['agent'], firstSeen: '2026-11-01T00:00:00Z', ...p })),
   });
   const io = (over: Partial<ListedPrsIo> = {}): ListedPrsIo => ({
-    repoIdOf: () => 'kvika/straumur-backend',
+    repoIdOf: () => 'acme/shop-backend',
     hostOfUrl: () => undefined,
     lookup: vi.fn(async (_cwd, _host, ref) => ({
       kind: 'pr' as const,
@@ -464,7 +464,7 @@ describe("the watch's preflight with the session's PR list (watchPreflight, with
       { repos: [backend(open3600)] },
       listed([
         { url: 'u/3600', number: 3600 },
-        { url: 'https://github.com/kvika/straumur-backend/pull/3644', number: 3644 },
+        { url: 'https://github.com/acme/shop-backend/pull/3644', number: 3644 },
       ]),
       lookups,
     );
@@ -472,20 +472,20 @@ describe("the watch's preflight with the session's PR list (watchPreflight, with
     expect(lookups.lookup).toHaveBeenCalledTimes(1); // #3600 came with the branch
     expect(lookups.lookup).toHaveBeenCalledWith('/wt/backend', undefined, {
       number: 3644,
-      url: 'https://github.com/kvika/straumur-backend/pull/3644',
+      url: 'https://github.com/acme/shop-backend/pull/3644',
     });
     expect(out.sightings).toEqual([{ url: 'u/3600', number: 3600, branch: 'fix/probe', source: 'branch' }]);
     expect(out.looks.map((l) => l.pr.number)).toEqual([3644]);
   });
 
   it("a repo the session doesn't have: in elsewhere, asked in a neutral folder", async () => {
-    const lookups = io({ repoIdOf: () => 'kvika/straumur-backend' });
+    const lookups = io({ repoIdOf: () => 'acme/shop-backend' });
     const out = await withListedPrs(
       { repos: [backend()] },
-      listed([{ url: 'https://github.com/kvika/docs/pull/87', number: 87, repoId: 'kvika/docs' }]),
+      listed([{ url: 'https://github.com/acme/docs/pull/87', number: 87, repoId: 'acme/docs' }]),
       lookups,
     );
-    expect(out.pre.elsewhere).toEqual([{ repo: 'kvika/docs', branch: 'fix/nullable', pr: expect.objectContaining({ number: 87 }) }]);
+    expect(out.pre.elsewhere).toEqual([{ repo: 'acme/docs', branch: 'fix/nullable', pr: expect.objectContaining({ number: 87 }) }]);
     expect(lookups.lookup).toHaveBeenCalledWith(undefined, undefined, expect.anything());
   });
 
@@ -517,19 +517,19 @@ describe("the watch's preflight with the session's PR list (watchPreflight, with
 
   it("shipPreflightWithListed (Ship's merge): the session's listed PR in another repo is in what it checks", async () => {
     const s = { ...session, target: 'api', branch: 'feat/ship-listed' };
-    noteSessionPrs(sessionIdFor(s), [{ url: 'https://github.com/kvika/docs/pull/87', number: 87, repoId: 'kvika/docs', source: 'agent' }]);
+    noteSessionPrs(sessionIdFor(s), [{ url: 'https://github.com/acme/docs/pull/87', number: 87, repoId: 'acme/docs', source: 'agent' }]);
     const pre = await shipPreflightWithListed(s, async () => ({ code: 0, stdout: '', stderr: '' }), {
       preflight: async () => ({ repos: [backend()] }),
       listed: io(),
     });
     expect(pre.elsewhere?.map((e) => e.pr.number)).toEqual([87]);
-    expect(workElsewhere(pre)).toEqual(['kvika/docs: PR #87 open']);
+    expect(workElsewhere(pre)).toEqual(['acme/docs: PR #87 open']);
   });
 
   it('watchPreflight: the list read and written, the required-checks list applied to the listed PRs', async () => {
     const s = { ...session, target: 'api', branch: 'feat/webhooks-wp' };
     const id = sessionIdFor(s);
-    noteSessionPrs(id, [{ url: 'https://github.com/kvika/straumur-backend/pull/3644', number: 3644, source: 'agent' }]);
+    noteSessionPrs(id, [{ url: 'https://github.com/acme/shop-backend/pull/3644', number: 3644, source: 'agent' }]);
     const failingLook = io({
       lookup: async (_c, _h, ref) => ({
         kind: 'pr',

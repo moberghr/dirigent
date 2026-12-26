@@ -125,7 +125,7 @@ describe('the Month view (monthWireOf)', () => {
     expect(w.tickets.find((t) => t.key === 'NEW-1')).toMatchObject({ placeholder: true });
   });
 
-  it('reported (SD-434 at 130 h, 0.5 h of leave from Sunday commits): a weekend’s own suggestion is shown, not counted', () => {
+  it('reported (APP-434 at 130 h, 0.5 h of leave from Sunday commits): a weekend’s own suggestion is shown, not counted', () => {
     const sat = w.days.find((d) => d.day === '2026-10-10')!;
     expect(sat.entries.length).toBeGreaterThan(0); // shown in its column
     const counted = (key: string) => w.tickets.find((t) => t.key === key)?.days ?? 0;
@@ -189,7 +189,7 @@ describe("a day's rows say how they got their hours (dayWireOf why)", () => {
   // 51 min on a branch naming no ticket, placed by the AI step; three commits too.
   const day = rec('2026-10-05', {
     evidence: {
-      sessions: [{ sessionId: 's', label: 'straumur · fix/settlement-flow', key: 'APP-1', minutes: 51, guessed: true }],
+      sessions: [{ sessionId: 's', label: 'shop · fix/settlement-flow', key: 'APP-1', minutes: 51, guessed: true }],
       commits: [1, 2, 3].map((n) => ({ repo: 'web', sha: `c${n}`, subject: 'settle', keys: ['APP-1'], guessed: true as const })),
       jira: [],
     },

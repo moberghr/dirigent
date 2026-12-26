@@ -72,7 +72,7 @@ describe('sessionTitle', () => {
 
 describe('titleText', () => {
   it('a name from what you wrote: pasted blocks and tags left out', () => {
-    expect(titleText('<pasted_content id="496a"> using Payfac.Worker; namespace X {} </pasted_content>\nwhy is this slow?')).toBe(
+    expect(titleText('<pasted_content id="496a"> using Shop.Worker; namespace X {} </pasted_content>\nwhy is this slow?')).toBe(
       'why is this slow?',
     );
     expect(titleText('<pasted_content id="1">only the paste</pasted_content>')).toBe('only the paste');

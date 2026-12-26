@@ -37,8 +37,8 @@ const prLink = (n: number) =>
   line({
     type: 'pr-link',
     prNumber: n,
-    prUrl: `https://github.com/kvika/api/pull/${n}`,
-    prRepository: 'kvika/api',
+    prUrl: `https://github.com/acme/api/pull/${n}`,
+    prRepository: 'acme/api',
     timestamp: '2026-11-03T10:00:00Z',
   });
 const source = (file: string): TranscriptFile => {

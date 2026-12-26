@@ -76,12 +76,10 @@ describe('sendToSession', () => {
     expect(await sendToSession('s', '   ', deps())).toMatchObject({ ok: false, status: 400 });
     expect(await sendToSession('s', 'x'.repeat(MAX_SEND_CHARS + 1), deps())).toMatchObject({ ok: false, status: 400 });
     // Saying how to bring it back: there is no `work restore` (an agent tried commands until `dirigent tree` worked; `dirigent start` restores it).
-    expect(
-      await sendToSession('s', 'x', deps({ archived: () => ({ target: 'straumur-backend', branch: 'deploy-monitor' }) })),
-    ).toMatchObject({
+    expect(await sendToSession('s', 'x', deps({ archived: () => ({ target: 'shop-backend', branch: 'deploy-monitor' }) }))).toMatchObject({
       ok: false,
       status: 409,
-      error: expect.stringContaining('`dirigent start straumur-backend deploy-monitor`'),
+      error: expect.stringContaining('`dirigent start shop-backend deploy-monitor`'),
     });
   });
 

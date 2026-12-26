@@ -16,7 +16,7 @@ const file = [
   '',
   '    public static async Task Run(IServiceProvider serviceProvider, int batchSize)',
   '    {',
-  '        var context = serviceProvider.GetRequiredService<PayfacContext>();',
+  '        var context = serviceProvider.GetRequiredService<ShopContext>();',
   '    }',
   '}',
 ];
