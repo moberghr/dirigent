@@ -208,14 +208,16 @@ export function takeCarriedOn(): CarriedOn[] {
   });
 }
 
-/** How Activity says an outcome, and at which level. Pure. */
-export function carriedOnNote(how: CarryOnOutcome): [string, 'action' | 'info' | 'warn'] {
+/** How Activity says an outcome, and at which level. `inChat`: it has no terminal, nor a draft of yours in one. Pure. */
+export function carriedOnNote(how: CarryOnOutcome, inChat = false): [string, 'action' | 'info' | 'warn'] {
   switch (how) {
     case 'told':
       return ['the PTY host restart cut its turn off: told it to continue', 'action'];
     case 'left-to-you':
       return [
-        "the PTY host restart cut its turn off, and you were writing in its terminal: Dirigent didn't type `continue` over it. Sending your message carries the turn on",
+        inChat
+          ? 'the PTY host restart cut its turn off, and it was sent a message before Dirigent could tell it to continue: that carries the turn on'
+          : "the PTY host restart cut its turn off, and you were writing in its terminal: Dirigent didn't type `continue` over it. Sending your message carries the turn on",
         'info',
       ];
     case 'never-ready':
@@ -223,6 +225,9 @@ export function carriedOnNote(how: CarryOnOutcome): [string, 'action' | 'info' |
     case 'failed':
       return ['the PTY host restart cut its turn off, and typing `continue` failed: send it a message to carry on', 'warn'];
     case 'not-restored':
-      return ['the PTY host restart cut its turn off, and its terminal was not restored', 'info'];
+      return [
+        `the PTY host restart cut its turn off, and its ${inChat ? "agent wasn't started again" : 'terminal was not restored'}`,
+        'info',
+      ];
   }
 }

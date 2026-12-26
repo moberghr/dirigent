@@ -1,6 +1,7 @@
 import { splitIssueId } from '../issues/issue-source.js';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isConversationId, storedConversation } from '../platform/ai-launcher.js';
 import type { WorkConfig } from '../platform/config.js';
 import { getConfigDir, loadConfig } from '../platform/config.js';
 import { agentFor, agentToRecord } from '../agents/index.js';
@@ -50,11 +51,23 @@ function valid(s: unknown): s is WorktreeSession {
  * key, Jira's. Read as that, with no migration of the table (an older work still reads its own field); the row is
  * written in today's shape the next time it is saved.
  */
-function upgraded(s: WorktreeSession): WorktreeSession {
+function upgraded(row: WorktreeSession): WorktreeSession {
+  const s = withCheckedChat(row);
   const old = s as WorktreeSession & { jiraKey?: unknown };
   if (old.jiraKey === undefined) return s;
   const { jiraKey, ...rest } = old;
   return typeof jiraKey === 'string' && jiraKey && !rest.issueKey ? { ...rest, issueKey: jiraKey, issueSource: 'jira' } : rest;
+}
+
+/** A row's `runsIn` and `conversation` by their shape: the id goes on to a command line and a file's path, so one that isn't an id is dropped. */
+function withCheckedChat(row: WorktreeSession): WorktreeSession {
+  const { runsIn, conversation, ...rest } = row as Omit<WorktreeSession, 'runsIn' | 'conversation'> & {
+    runsIn?: unknown;
+    conversation?: unknown;
+  };
+  if (runsIn === undefined && conversation === undefined) return row;
+  const checked = storedConversation(conversation);
+  return { ...rest, ...(runsIn === 'chat' ? { runsIn } : {}), ...(checked ? { conversation: checked } : {}) };
 }
 
 /** Record the issue a session is started from: its key, and its system when the text names one (`jira:PAY-12`). */
@@ -112,8 +125,9 @@ export function appendSessionRepo(
 ): { before: string[]; session: WorktreeSession } | null {
   return tx((d) => {
     const r = d.prepare('SELECT data FROM sessions WHERE id = ?').get(id) as { data: string } | undefined;
-    const s = r ? json.parse(r.data) : null;
-    if (!valid(s)) return null;
+    const row = r ? json.parse(r.data) : null;
+    if (!valid(row)) return null;
+    const s = withCheckedChat(row);
     const own = sessionRepos(s, config);
     const unknown = own.filter((x) => x.guessed).map((x) => path.basename(x.path));
     if (unknown.length) throw new Error(`no repo of its group is in ${unknown.join(', ')}, so its repos can't be recorded`);
@@ -140,7 +154,7 @@ export function findSessionById(id: string): WorktreeSession | null {
   return withDb((d) => {
     const r = d.prepare('SELECT data FROM sessions WHERE id = ?').get(id) as { data: string } | undefined;
     const s = r ? json.parse(r.data) : null;
-    return valid(s) ? s : null;
+    return valid(s) ? withCheckedChat(s) : null;
   });
 }
 
@@ -396,6 +410,40 @@ export async function setSessionKeep(target: string, branch: string, keep: boole
     if (!s) return false;
     if (keep) s.keepAfterMerge = true;
     else delete s.keepAfterMerge;
+    putRow(d, s);
+    return true;
+  });
+}
+
+/** Where its agent runs: in Chat, or (null) in the Terminal. Written only when it changes. False for an unknown session. */
+export function setSessionRunsIn(target: string, branch: string, runsIn: 'chat' | null): boolean {
+  return tx((d) => {
+    const s = getRow(d, target, branch);
+    if (!s) return false;
+    if ((s.runsIn ?? null) === runsIn) return true;
+    if (runsIn) s.runsIn = runsIn;
+    else delete s.runsIn;
+    putRow(d, s);
+    return true;
+  });
+}
+
+/**
+ * Record the conversation a session is in now (its agent's hooks: a conversation starts, a turn starts). `chat` is set
+ * when the session runs in Chat, or by `inChat`: the PTY host's word that an agent it runs in Chat says so, which a switch
+ * since doesn't change. It stays while the id does. Written only when it changes: every turn of every session
+ * asks, and each write has the open dashboards read the sessions again. False for an unknown session, or no real id.
+ */
+export function setSessionConversation(target: string, branch: string, id: string, inChat = false): boolean {
+  if (!isConversationId(id)) return false;
+  return tx((d) => {
+    const s = getRow(d, target, branch);
+    if (!s) return false;
+    const same = s.conversation?.id === id;
+    const wasChat = same && s.conversation?.chat === true;
+    const chat = wasChat || inChat || s.runsIn === 'chat';
+    if (same && chat === wasChat) return true;
+    s.conversation = { id, ...(chat ? { chat: true as const } : {}) };
     putRow(d, s);
     return true;
   });

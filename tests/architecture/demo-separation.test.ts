@@ -46,6 +46,7 @@ describe('demo mode is separated from the real machinery', () => {
       'src/core/diff/diff-looks.ts', // pure: your looks at a diff (the mark moving forward)
       'src/core/sessions/saved-prompts.ts', // pure: the default one-click prompts
       'src/core/sessions/process-stop.ts', // pure: may one of a session's processes be stopped
+      'src/core/sessions/image-kind.ts', // pure: what kind of picture its first bytes say
       'src/core/conversations/digest.ts', // pure: the Today digest from given inputs
       'src/core/platform/build-stamp.ts', // one stat of the entry file
       'src/core/cleanup/cleanup-verdict.ts', // pure: what to do with a worktree, given its git facts
@@ -82,6 +83,7 @@ describe('demo mode is separated from the real machinery', () => {
       'src/core/review/review-submit.ts', // pure: submitting a review, adding a draft
       'src/core/review/review-submit-flow.ts', // the submit flow: claim, host call, record — all I/O injected
       'src/core/review/review-fix.ts', // Fix it myself: its rules, instruction and flow — all I/O injected
+      'src/core/chat/chat-live.ts', // pure: what the page and Chat's agent say to each other, and its limits
       'src/core/plan/plan-state.ts', // pure: a plan record's transitions
       'src/core/plan/plan-record.ts', // pure: reading a plan record (its current revision, the answers)
       'src/core/plan/plan-wire.ts', // pure: what the page and the row are given of a plan record

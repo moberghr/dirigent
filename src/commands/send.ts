@@ -11,6 +11,7 @@ import { parseDuration, sendHowText, waitForTurn } from '../core/sessions/sessio
 import type { SendWire } from '../core/api-types.js';
 import { sessionFromArgs, sessionPositionals } from './shared/session-arg.js';
 import { formatConversation, READ_AS_DATA } from './shared/conversation-format.js';
+import { inChat } from './shared/runs-in-chat.js';
 import { cliWaitDeps } from './shared/turn-wait.js';
 
 /**
@@ -56,7 +57,9 @@ export const sendCommand: CommandModule = {
       process.exitCode = 1;
       return;
     }
-    console.error(chalk.gray(`${s.target} · ${s.branch}: ${sendHowText(r.body.how, r.body.held, r.body.repeat)}`));
+    console.error(
+      chalk.gray(`${s.target} · ${s.branch}: ${sendHowText(r.body.how, r.body.held, { inChat: inChat(s), repeat: r.body.repeat })}`),
+    );
     // Held: it was not delivered, so no turn starts — waiting for one would only run out the timeout.
     if (!argv.wait || r.body.how === 'loop-held') return;
 

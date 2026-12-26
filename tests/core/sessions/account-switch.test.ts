@@ -133,6 +133,33 @@ describe('switchAccount refusals', () => {
     expect(w.log).toEqual([]);
   });
 
+  it('a session in Chat, running or not: says what to do instead, and nothing is stopped, moved or recorded', async () => {
+    for (const running of [true, false]) {
+      const { w, sw } = world({ s: session({ runsIn: 'chat' }), running });
+      const r = await sw.switchAccount(ID, 'work');
+      expect(r).toMatchObject({ ok: false, status: 409, error: expect.stringContaining('it is in Chat') });
+      expect(r).toMatchObject({ error: expect.stringContaining('switch it to Terminal') });
+      expect(r).toMatchObject({ error: expect.stringContaining('then switch it back to Chat') });
+      expect(w.log).toEqual([]);
+      expect(w.s?.account).toBeUndefined();
+    }
+    // Back in its terminal it is as before.
+    expect(await world().sw.switchAccount(ID, 'work')).toMatchObject({ ok: true, outcome: 'switched' });
+  });
+
+  it('one being switched between Terminal and Chat right now, whichever way: that stops and starts its agent too', async () => {
+    for (const s of [session(), session({ runsIn: 'chat' })]) {
+      const { w } = world({ s });
+      const sw = createAccountSwitcher({ ...baseDeps(w), formSwitching: (id) => id === ID });
+      expect(await sw.switchAccount(ID, 'work')).toMatchObject({
+        ok: false,
+        status: 409,
+        error: expect.stringContaining('being switched between Terminal and Chat right now'),
+      });
+      expect(w.log).toEqual([]);
+    }
+  });
+
   it('a switch already being done', async () => {
     const { w } = world();
     let release!: () => void;
@@ -429,6 +456,25 @@ describe('restartsAnyway: a switch being done (the agent restarter folds into it
     await going;
     expect(sw.restartsAnyway(ID)).toBeNull();
   });
+
+  it('also while its conversations move and it isn’t running: nothing may start it, or switch its form, in between', async () => {
+    for (const fails of [false, true]) {
+      const { w } = world({ running: false });
+      let release!: () => void;
+      const until = new Promise<void>((r) => (release = r));
+      const switchFiles = async () => {
+        await until;
+        if (fails) throw new Error('a file is held open');
+        return { moved: [] };
+      };
+      const sw = createAccountSwitcher({ ...baseDeps(w), hostRuns: () => false, switchFiles });
+      const going = sw.switchAccount(ID, 'work');
+      await vi.waitFor(() => expect(sw.restartsAnyway(ID)).toBe('work'));
+      release();
+      expect(await going).toMatchObject({ ok: !fails });
+      expect(sw.restartsAnyway(ID)).toBeNull();
+    }
+  });
 });
 
 describe('accountSwitchNote: the Activity panel (review W6)', () => {
@@ -719,6 +765,10 @@ describe('nextStartFollowUp: the follow-up a switch left for a session that was 
     expect(nextStartFollowUp(mark('rate_limit'), t0 + 1000, 'admin', { state: 'idle' }, 'idle')).toEqual({ act: 'follow', failed: null });
     expect(nextStartFollowUp(mark('rate_limit'), t0 + 1000, 'admin', idle, 'working')).toEqual({ act: 'follow', failed: null });
     expect(nextStartFollowUp(mark(), t0 + 1000, 'admin', idle, 'idle')).toEqual({ act: 'follow', failed: null });
+  });
+  it('started in Chat, where no screen shows that question: it waits for the next start in its terminal', () => {
+    expect(nextStartFollowUp(mark('rate_limit'), t0 + 1000, 'admin', idle, 'idle', 'chat')).toEqual({ act: 'wait' });
+    expect(nextStartFollowUp(mark(), t0 + 1000, 'admin', null, null, 'terminal')).toEqual({ act: 'follow', failed: null });
   });
   it('an agent from before the switch: wait; on another account now: dropped; no mark: dropped', () => {
     expect(nextStartFollowUp(mark(), t0 - 1, 'admin', null, null)).toEqual({ act: 'wait' });

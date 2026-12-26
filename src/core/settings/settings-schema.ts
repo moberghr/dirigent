@@ -173,6 +173,22 @@ export const SETTINGS: readonly SettingField[] = [
     default: 'claude',
   },
   {
+    path: 'chat.newSessions',
+    section: 'Agents & terminals',
+    label: 'New sessions start in',
+    help:
+      "Where a session you make here runs first. Terminal: the agent's own screen. Chat: its conversation as messages and an ordinary text box, without a terminal. " +
+      'You can switch each session in its first tab. Existing sessions stay where they are, and `dirigent tree` opens in your terminal.',
+    kind: {
+      type: 'choice',
+      options: [
+        { value: 'terminal', label: 'Terminal' },
+        { value: 'chat', label: 'Chat' },
+      ],
+    },
+    default: 'terminal',
+  },
+  {
     path: 'internalAgent',
     section: 'Agents & terminals',
     label: "Agent for Dirigent's summaries",

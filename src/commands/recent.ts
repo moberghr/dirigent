@@ -5,8 +5,9 @@ import type { CommandModule } from 'yargs';
 import { select } from '@inquirer/prompts';
 import { ensureConfig } from '../core/platform/config.js';
 import { clearLaunchedUnsafeWhenIdle } from '../core/sessions/legacy-unsafe-io.js';
-import { loadHistory, getRecentSessions, touchSession } from '../core/sessions/history.js';
+import { findSession, loadHistory, getRecentSessions, touchSession } from '../core/sessions/history.js';
 import { retiredUnsafeOption, warnRetiredUnsafe } from './shared/retired-unsafe.js';
+import { inChat, sayInChat } from './shared/runs-in-chat.js';
 import { effectiveLastAccessedAt } from '../core/sessions/session-activity.js';
 import { launchAi } from '../core/platform/launch.js';
 import { applyEnvDelta, envArgs } from '../core/platform/env-delta.js';
@@ -74,10 +75,18 @@ export const recentCommand: CommandModule = {
         return;
       }
 
+      // The session as it is now: the conversation it is in, and where it runs, may have changed while the picker waited on you.
+      const now = findSession(loadHistory(), choice.target, choice.branch) ?? choice;
+      if (inChat(now)) {
+        sayInChat(now);
+        process.exitCode = 1;
+        return;
+      }
+
       // Resume where Claude actually has a transcript (group root or the
       // sub-repo the user worked in); start fresh when none exists so
       // `--continue` doesn't error out. Mirrors `dirigent resume`.
-      const { launchPath, hasConversation } = agentFor(config, choice).launch.resumeLaunch(choice);
+      const { launchPath, hasConversation, resumeId } = agentFor(config, choice).launch.resumeLaunch(now);
 
       // Only its last access: the list was read before the picker waited on you, and a repo may have been added since.
       touchSession(choice.target, choice.branch);
@@ -93,7 +102,7 @@ export const recentCommand: CommandModule = {
       launchAi(
         launchPath,
         sessionToolFor(tool, { env: applyEnvDelta(process.env, agentFor(config, choice).launch.env?.(choice)) }),
-        { resume: hasConversation },
+        { resume: hasConversation, ...(resumeId ? { resumeId } : {}) },
         choice.port,
         ...envArgs(agentFor(config, choice).launch.env?.(choice)),
       );

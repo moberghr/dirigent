@@ -449,6 +449,40 @@ describe("a repo's own checkout: only this session's conversation moves (review 
     });
   });
 
+  it('the conversation the session is recorded to be in goes, not a newer one a review or your own Claude wrote there', () => {
+    const mine = '3f0c1a52-6f0e-4b52-9a35-0d6c5a1f7e11';
+    const s = { ...single(), conversation: { id: mine } };
+    write(proj(from, s.paths[0], `${mine}.jsonl`), 'M', 120_000);
+    write(proj(from, s.paths[0], mine, 'subagents', 'agent-b.jsonl'), 'MS', 120_000);
+    write(proj(from, s.paths[0], 'newer.jsonl'), 'N');
+    write(proj(from, s.paths[0], 'newer', 'subagents', 'agent-a.jsonl'), 'NS');
+    moveConversations(s, from, to, 'default', { onlyLatest: true });
+    expect(filesUnder(proj(to, s.paths[0]))).toEqual({ [`${mine}.jsonl`]: 'M', [`${mine}/subagents/agent-b.jsonl`]: 'MS' });
+    expect(filesUnder(proj(from, s.paths[0]))).toEqual({ 'newer.jsonl': 'N', 'newer/subagents/agent-a.jsonl': 'NS' });
+  });
+
+  it('the newest one, when the recorded one has no file in that folder, or its id is no id at all', () => {
+    for (const [i, id] of ['3f0c1a52-6f0e-4b52-9a35-0d6c5a1f7e11', '../other/secret', 'old'].entries()) {
+      const s = { isGroup: false, paths: [path.join(root, 'wt', `api-${i}`)], conversation: { id } };
+      write(proj(from, s.paths[0], 'old.jsonl'), 'O', 120_000);
+      write(proj(from, s.paths[0], 'mine.jsonl'), 'M');
+      write(path.join(from, 'projects', 'other', 'secret.jsonl'), 'S');
+      moveConversations(s, from, to, 'default', { onlyLatest: true });
+      expect(filesUnder(proj(to, s.paths[0])), id).toEqual({ 'mine.jsonl': 'M' });
+      expect(filesUnder(proj(from, s.paths[0])), id).toEqual({ 'old.jsonl': 'O' });
+      expect(filesUnder(path.join(from, 'projects', 'other')), id).toEqual({ 'secret.jsonl': 'S' });
+    }
+  });
+
+  it("a worktree's folder goes whole, whichever conversation is recorded", () => {
+    const mine = '3f0c1a52-6f0e-4b52-9a35-0d6c5a1f7e11';
+    const s = { ...single(), conversation: { id: mine } };
+    write(proj(from, s.paths[0], `${mine}.jsonl`), 'M');
+    write(proj(from, s.paths[0], 'older.jsonl'), 'O', 120_000);
+    moveConversations(s, from, to);
+    expect(filesUnder(proj(to, s.paths[0]))).toEqual({ [`${mine}.jsonl`]: 'M', 'older.jsonl': 'O' });
+  });
+
   it("the adapter's switch on a repo's own folder moves only its conversation; on a worktree, the whole folder", async () => {
     vi.spyOn(os, 'homedir').mockReturnValue(root);
     const own = single().paths[0];

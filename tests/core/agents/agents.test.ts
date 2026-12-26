@@ -2,7 +2,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { agentById, agentFor, agentOf, agentSettings, agentToRecord, agentWire, isKnownAgent } from '../../../src/core/agents/index.js';
+import {
+  agentById,
+  agentFor,
+  agentOf,
+  agentSettings,
+  agentToRecord,
+  agentWire,
+  isKnownAgent,
+  resumeFor,
+} from '../../../src/core/agents/index.js';
 import { claudeAgent, claudeEntries } from '../../../src/core/agents/claude/adapter.js';
 import { claudeContextWindow, LARGE_WINDOW, SMALL_WINDOW } from '../../../src/core/agents/claude/entries.js';
 import { encodeProjectDir } from '../../../src/core/agents/claude/activity.js';
@@ -235,14 +244,14 @@ describe('agentWire: what the dashboard is told an agent can do', () => {
     expect(agentWire(claudeAgent)).toEqual({
       id: 'claude',
       name: 'Claude Code',
-      can: { read: true, hooks: true, live: true, answer: true, accounts: true },
+      can: { read: true, hooks: true, live: true, answer: true, accounts: true, chat: true },
     });
   });
   it('a tool with no adapter: nothing beyond starting it', () => {
     expect(agentWire(agentById('opencode'))).toEqual({
       id: 'opencode',
       name: 'opencode',
-      can: { read: false, hooks: false, live: false, answer: false, accounts: false },
+      can: { read: false, hooks: false, live: false, answer: false, accounts: false, chat: false },
     });
   });
 });
@@ -275,5 +284,15 @@ describe('launch', () => {
     } as WorktreeSession;
     expect(op.launch.resumeLaunch(g)).toEqual({ launchPath: path.dirname('/wt/shop/b/api'), hasConversation: false });
     expect(op.launch.cleanEnv({ CLAUDECODE: '1' })).toEqual({ CLAUDECODE: '1' });
+  });
+
+  it('resumeFor: an agent that can resume by id is asked which; any other picks up what its resume flag finds, whatever is recorded', () => {
+    const id = '0a1b2c3d-1111-4222-8333-444455556666';
+    const via = { session: { conversation: { id, chat: true as const } } };
+    const byId = { ...claudeAgent, launch: { ...claudeAgent.launch, conversationToResume: () => ({ resume: true, resumeId: id }) } };
+    expect(resumeFor(byId, '/x', via)).toEqual({ resume: true, resumeId: id });
+    const { conversationToResume: _none, ...flagOnly } = claudeAgent.launch;
+    expect(resumeFor({ ...claudeAgent, launch: { ...flagOnly, canResume: () => true } }, '/x', via)).toEqual({ resume: true });
+    expect(resumeFor(agentById('opencode'), '/x', via)).toEqual({ resume: false });
   });
 });

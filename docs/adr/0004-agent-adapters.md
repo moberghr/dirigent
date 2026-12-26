@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-10 (recorded 2026-10-03)
 - Note (2026-10-03): the headless chat (`AgentChat`, the Chat tab) was removed; the conversation happens in the Terminal tab. The rest stands.
+- Note (2026-12-23): `AgentAdapter.chat` is back in another form: a session runs its agent either in a terminal or without one (Terminal | Chat), one process in the PTY host either way, on the agent's own conversation file. See `.claude/references/work/chat.md`. One exception: the Chat page picks a tool call's icon, words and card by Claude Code's own tool names and inputs (`src/web/src/state/chat-items.ts`); any other tool is shown plainly. A second agent with Chat needs a neutral kind from its adapter first.
 
 ## Context
 

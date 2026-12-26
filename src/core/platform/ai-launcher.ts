@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import type { SessionConversation } from '../sessions/session-types.js';
 import type { WorkConfig } from './config.js';
 
 /** Resolved AI tool spec ready for spawning. */
@@ -25,6 +26,9 @@ export interface AiToolSpec {
 
 export interface AiLaunchOpts {
   resume?: boolean;
+  /** With `resume`: this conversation, by its id, instead of whichever the resume flag finds — for a tool that takes one
+   *  (`AI_TOOL_PRESETS` `resumeId`). Not a UUID, or another tool: the resume flag, as without it. */
+  resumeId?: string;
   promptFile?: string;
   /** Inline prompt (used by CLI `--prompt`). */
   initialPrompt?: string;
@@ -40,10 +44,13 @@ export const AI_TOOL_PRESETS: Record<
     resume: string;
     promptFile: string;
     prompt: string;
+    /** Flag that resumes one conversation by its id (followed by the id); absent: the tool has none work knows. */
+    resumeId?: string;
   }
 > = {
   claude: {
     resume: '--continue',
+    resumeId: '--resume',
     promptFile: '--prompt-file',
     prompt: '', // positional
   },
@@ -80,10 +87,25 @@ export function getAiTool(config: Pick<WorkConfig, 'aiCommand' | 'aiCommandFlags
   };
 }
 
+const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A conversation's id is a UUID: anything else never reaches a command line or a file's path. */
+export const isConversationId = (x: unknown): x is string => typeof x === 'string' && CONVERSATION_ID.test(x);
+
+/** A stored conversation (`WorktreeSession.conversation`) by its shape; undefined: nothing usable is there. */
+export function storedConversation(x: unknown): SessionConversation | undefined {
+  const c = x && typeof x === 'object' ? (x as { id?: unknown; chat?: unknown }) : {};
+  return isConversationId(c.id) ? { id: c.id, ...(c.chat === true ? { chat: true as const } : {}) } : undefined;
+}
+
 /** Build the final `{ cmd, args }` to spawn for the given launch options. */
 export function buildAiLaunchArgs(tool: AiToolSpec, opts: AiLaunchOpts = {}): { cmd: string; args: string[] } {
   const args = [...tool.baseArgs];
-  if (opts.resume && tool.resumeFlag) args.push(tool.resumeFlag);
+  if (opts.resume && tool.resumeFlag) {
+    const byId = AI_TOOL_PRESETS[tool.cmd]?.resumeId;
+    if (byId && isConversationId(opts.resumeId)) args.push(byId, opts.resumeId);
+    else args.push(tool.resumeFlag);
+  }
 
   let inlinePrompt = opts.initialPrompt;
   if (opts.promptFile) {

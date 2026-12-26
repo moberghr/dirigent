@@ -57,6 +57,10 @@ import { needsYouTab, prNeedsLine, prTabButton } from '../../state/pr-tab.js';
 import { DiffView } from '../Diff/DiffView.js';
 import { PtyView } from '../Terminal/LazyPtyView.js';
 import { FolderGone, showsFolderGone } from '../Terminal/FolderGone.js';
+import { ChatView } from '../Chat/ChatView.js';
+import { RunsInSwitch } from '../Chat/RunsInSwitch.js';
+import { FORM_NAME, itsPlace, useRunsIn } from '../../hooks/use-runs-in.js';
+import type { RunsIn } from '../../../../core/api-types.js';
 import type { SessionSubTab } from '../../state/dashboard-route.js';
 import { contextFooter, sessionHeaderItems } from '../../state/session-header-menu.js';
 import { openInTerminal, restartAgents } from '../../api/panes.js';
@@ -101,7 +105,8 @@ interface Props {
  * with chips only when they say something; a "Needs you" line for what waits
  * on GitHub (it opens the PR tab); then the sub-tabs:
  *
- *   Terminal  — embedded Claude PTY (dirigent web only — wd doesn't have one)
+ *   Terminal  — embedded Claude PTY (dirigent web only — wd doesn't have one),
+ *               or Chat: the same conversation as messages (the switch at the strip's right end)
  *   Diff      — what `wd` shows, comments included
  *   PR        — its pull requests: stage, checks, review threads and drafts
  *               (there while it has a PR, or anything about one)
@@ -132,9 +137,15 @@ export function SessionDetail({
 }: Props) {
   const files = session.diffStat?.files ?? 0;
   const prButton = prTabButton(session, prs);
+  // Its first tab: its agent's terminal, or its Chat.
+  const { form, switching, error: switchError, switchTo, dismiss: dismissSwitchError } = useRunsIn(session);
+  const place = itsPlace(form);
   // The PR tab stays mounted once opened (hidden behind the others), so a draft
   // being edited survives a look at the terminal; per session (keyed below).
   const [prFor, setPrFor] = useState<string | null>(null);
+  // So does its Chat: an answer you were filling in, and where you read, survive a look at the diff.
+  const [chatFor, setChatFor] = useState<string | null>(null);
+  const keepsChat = form === 'chat' && chatFor === session.id;
   // The diff filling the window; another session opens as usual.
   const [diffFull, setDiffFull] = useState(false);
   // A branch the header's Branches line asked the Diff tab to show (once per ask: seq).
@@ -186,6 +197,7 @@ export function SessionDetail({
     onSelectSubTab('code');
   };
   if (subTab === 'pr' && prFor !== session.id) setPrFor(session.id);
+  if (subTab === 'term' && form === 'chat' && !keepsChat) setChatFor(session.id);
   // Another branch it worked on, in the Diff tab (the header's chip, the Branches tab).
   const showBranch = (repo: string, name: string) => {
     setBranchAsk((a) => ({ name, repo, seq: (a?.seq ?? 0) + 1, sessionId: session.id }));
@@ -213,6 +225,7 @@ export function SessionDetail({
       <SessionHeader
         key={session.id}
         session={session}
+        form={form}
         prs={prs}
         onDelete={onDelete}
         onAddRepo={onAddRepo}
@@ -229,7 +242,7 @@ export function SessionDetail({
         onShowBranches={() => onSelectSubTab('branches')}
       />
       <nav className="wd-session-subtabs" role="tablist">
-        <SubTabButton label="Terminal" active={subTab === 'term'} onClick={() => onSelectSubTab('term')} />
+        <SubTabButton label={FORM_NAME[form]} active={subTab === 'term'} onClick={() => onSelectSubTab('term')} />
         <SubTabButton
           label="Diff"
           meta={files ? `${files} file${files === 1 ? '' : 's'}` : undefined}
@@ -274,35 +287,48 @@ export function SessionDetail({
             variant="link"
             tone="muted"
             className="wd-session-beside"
-            title="Show it in the pane beside the terminal"
+            title={`Show it in the pane beside ${place}`}
             onClick={() => void putBeside(besideTab)}
           >
-            Beside the terminal ⇥
+            Beside {place} ⇥
           </Button>
         )}
         {!isArchived(session) && subTab === 'term' && (
-          // Its terminal's dictation box (DictationBox, opened by PtyView): speak, fix, Enter.
-          <Button
-            variant="link"
-            tone="muted"
-            className="wd-session-dictate"
-            data-tour="dictate"
-            title={`Dictate into its terminal (${dictationShortcutText(platformOf(navigator.userAgent) === 'mac')})`}
-            onClick={() => requestDictation(session.id)}
-          >
-            🎤 Dictate
-          </Button>
-        )}
-        {!isArchived(session) && subTab === 'term' && !pane && (
-          <Button
-            variant="link"
-            tone="muted"
-            className="wd-session-beside"
-            title="Open a pane beside the terminal: the Diff, Code or Review"
-            onClick={() => void putBeside('diff')}
-          >
-            Open side pane ⇥
-          </Button>
+          <div className="wd-session-strip-end">
+            {session.agent?.can.chat && (
+              <RunsInSwitch
+                form={form}
+                switching={switching}
+                error={switchError}
+                onSwitch={(to) => void switchTo(to)}
+                onDismiss={dismissSwitchError}
+              />
+            )}
+            {form === 'terminal' && (
+              // Its terminal's dictation box (DictationBox, opened by PtyView): speak, fix, Enter.
+              <Button
+                variant="link"
+                tone="muted"
+                className="wd-session-dictate"
+                data-tour="dictate"
+                title={`Dictate into its terminal (${dictationShortcutText(platformOf(navigator.userAgent) === 'mac')})`}
+                onClick={() => requestDictation(session.id)}
+              >
+                🎤 Dictate
+              </Button>
+            )}
+            {!pane && (
+              <Button
+                variant="link"
+                tone="muted"
+                className="wd-session-beside"
+                title={`Open a pane beside ${place}: the Diff, Code or Review`}
+                onClick={() => void putBeside('diff')}
+              >
+                Open side pane ⇥
+              </Button>
+            )}
+          </div>
         )}
       </nav>
       <div
@@ -319,18 +345,28 @@ export function SessionDetail({
             showBranch={branchAsk?.sessionId === session.id ? branchAsk : null}
           />
         )}
-        {subTab === 'term' && (
-          // With the pane open, the terminal takes the left and the pane the right (its width dragged, remembered):
-          // the deck follows the slot's size.
+        {(subTab === 'term' || keepsChat) && (
+          // With the pane open, the terminal (or the Chat) takes the left and the pane the right (its width dragged,
+          // remembered): the deck follows the slot's size.
           <div
             ref={splitRef}
             data-tour="terminal"
             className={'wd-term-split' + (pane ? ' wd-term-split-shown' : '')}
+            hidden={subTab !== 'term'}
             style={{ [SIDE_PANE_SPEC.cssVar as string]: `${paneWidth}px` }}
           >
             {showsFolderGone(session) ? (
               // Its folder is gone: why, and Forget — no terminal, nothing started (the deck leaves it out).
               <FolderGone session={session} onForget={onDelete} />
+            ) : form === 'chat' ? (
+              // No slot, so no terminal: nothing asks the PTY host for one its agent doesn't have.
+              <ChatView
+                key={session.id}
+                session={session}
+                shown={subTab === 'term'}
+                switching={switching}
+                onSwitch={(to) => void switchTo(to)}
+              />
             ) : onTermSlot ? (
               // The dashboard's terminal deck draws the terminal over this slot,
               // so it stays connected when you switch away and back.
@@ -338,7 +374,7 @@ export function SessionDetail({
             ) : (
               <PtyView sessionId={session.id} target={session.target} branch={session.branch} />
             )}
-            {pane && (
+            {pane && subTab === 'term' && (
               <>
                 <ResizeDivider layoutRef={splitRef} size={paneWidth} onCommit={setPaneWidth} spec={SIDE_PANE_SPEC} />
                 <SidePane
@@ -410,6 +446,8 @@ export function SessionDetail({
 
 interface HeaderProps {
   session: SessionSummary;
+  /** Where its agent runs: in Chat there is no terminal to open or to reconnect. */
+  form: RunsIn;
   prs: PrInfo[];
   onDelete: () => void;
   onAddRepo?: () => void;
@@ -432,9 +470,13 @@ interface HeaderProps {
   onShowBranches?: () => void;
 }
 
+/** What the keys for its terminal say in Chat. */
+const IN_CHAT = 'This session is in Chat, so it has no terminal: switch it to Terminal first.';
+
 /** Title, Archive + ⋯, the status line, and what opens under them. One session's: keyed by its id. */
 function SessionHeader({
   session,
+  form,
   prs,
   onDelete,
   onAddRepo,
@@ -463,6 +505,8 @@ function SessionHeader({
   const [archiveNote, setArchiveNote] = useState<string | null>(null);
   const archivedNow = isArchived(session);
   useEffect(() => setArchiveNote(null), [archivedNow]);
+  // Switched meanwhile: that it is in Chat isn't so any more.
+  useEffect(() => setNote((n) => (n?.text === IN_CHAT ? null : n)), [form]);
   const dev = useDevState(session.id);
   const setup = useSetupState(session.id);
   const catchUp = useCatchUp(session.id);
@@ -525,6 +569,7 @@ function SessionHeader({
     else if (a === 'timeline') onShowTimeline?.();
     else if (a === 'notes') setNotesOpen((o) => !o);
     else if (a === 'ship' && live) setShipOpen(true);
+    else if ((a === 'terminal' || a === 'reconnect') && live && form === 'chat') setNote({ text: IN_CHAT });
     else if (a === 'terminal' && live) openTerminal();
     else if (a === 'reconnect' && live) reconnectTerminal();
     else if (a === 'dev' && live && dev.state?.port != null && (dev.state.command || dev.state.running))
@@ -539,8 +584,7 @@ function SessionHeader({
     return () => window.removeEventListener(SESSION_ACTION_EVENT, on);
   }, [session.id]);
   const items = sessionHeaderItems(session, dev.state, {
-    openTerminal,
-    reconnectTerminal,
+    ...(form === 'terminal' ? { openTerminal, reconnectTerminal } : {}),
     restartAgent,
     ship: () => setShipOpen(true),
     catchUp: catchUp.run,

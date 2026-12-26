@@ -9,12 +9,13 @@ import { sessionFromArgs, sessionPositionals } from './shared/session-arg.js';
 
 /**
  * `dirigent restart` — restart a session's agent in the PTY host (its conversation goes on, its terminals stay attached):
- * after its tool updated, so it runs the new version. One working or waiting on you restarts when its turn ends
+ * after its tool updated, so it runs the new version. One working or waiting on you restarts when its turn ends; with
+ * --all or --outdated, one that still runs something in the background when that has ended
  * (POST /api/agents/restart, core/pty/agent-restart.ts).
  */
 export const restartCommand: CommandModule = {
   command: 'restart [target] [branch]',
-  describe: "Restart a session's agent, resuming its conversation (one at work restarts after its turn)",
+  describe: "Restart a session's agent, resuming its conversation (one at work restarts when it is done)",
   builder: (yargs) =>
     sessionPositionals(yargs)
       .option('outdated', { type: 'boolean', describe: 'Every agent still running a version from before its tool updated' })
@@ -44,7 +45,8 @@ export const restartCommand: CommandModule = {
     }
     const { now, later, failed } = r.body;
     for (const id of now) console.log(`${label(id)}: restarted`);
-    for (const id of later) console.log(`${label(id)}: ${LATER_TEXT} (it is working or waiting on you)`);
+    for (const id of later)
+      console.log(`${label(id)}: ${LATER_TEXT} (it is working, waiting on you, or has something running in the background)`);
     for (const f of failed) console.error(chalk.red(`${label(f.id)}: couldn't restart: ${f.error}`));
     if (!now.length && !later.length && !failed.length)
       console.log(argv.outdated ? 'Every agent runs its newest version.' : 'Nothing to restart.');

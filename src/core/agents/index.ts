@@ -3,14 +3,26 @@ import { isAgentId } from '../platform/config.js';
 import { configView } from '../platform/config-cache.js';
 import { getAiTool, type AiToolSpec } from '../platform/ai-launcher.js';
 import { logSwallowed } from '../platform/best-effort.js';
+import { pidNames, type PidTable } from '../platform/pid-names.js';
+import { recentProcessTable } from '../platform/process.js';
 import type { WorkConfig } from '../platform/config.js';
 import type { WorktreeSession } from '../sessions/session-types.js';
 import type { SessionAgentWire } from '../api-types.js';
 import { claudeAgent } from './claude/adapter.js';
-import type { AgentAdapter, AgentConversation, LiveAgent, SessionToolOptions } from './types.js';
+import type { AgentAdapter, AgentConversation, LiveAgent, ResumeChoice, ResumeVia, SessionToolOptions } from './types.js';
 import { typeThenEnter } from './typing.js';
 
-export type { AgentAdapter, AgentLaunch, AgentUsageSource, ConversationEntry, LiveAgent, ResumeVia, TurnEdge, WorkHook } from './types.js';
+export type {
+  AgentAdapter,
+  AgentLaunch,
+  AgentUsageSource,
+  ConversationEntry,
+  LiveAgent,
+  ResumeChoice,
+  ResumeVia,
+  TurnEdge,
+  WorkHook,
+} from './types.js';
 
 type ToolConfig = Pick<WorkConfig, 'aiCommand' | 'aiCommandFlags'> | null;
 export type AgentSettings = Pick<WorkConfig, 'aiCommand' | 'aiCommandFlags' | 'internalAgent' | 'assistantAgent'>;
@@ -125,8 +137,37 @@ export function lineTimeOf(conv: Pick<AgentConversation, 'entries'>): (line: unk
 }
 
 /** Every known agent's running processes, wherever they were started (each agent's `live`). */
-export function liveAgents(table?: ReadonlyMap<number, string>): LiveAgent[] {
+export function liveAgents(table?: PidTable): LiveAgent[] {
   return knownAgents().flatMap((a) => a.live?.running(table) ?? []);
+}
+
+/**
+ * The same for a view built every few seconds (the session list), which never waits to be told what runs, and whether that
+ * is known yet: of the agents' own pids on Windows (pid-names.ts), of every process elsewhere.
+ */
+export function liveAgentsSoon(): { agents: LiveAgent[]; known: boolean } {
+  if (process.platform === 'win32') {
+    const names = pidNames.soon();
+    const agents = liveAgents(names);
+    return { agents, known: !names.pending() };
+  }
+  const table = recentProcessTable(5_000) ?? undefined;
+  return { agents: liveAgents(table), known: !!table && table.size > 0 };
+}
+
+/**
+ * The agent in a process of Dirigent's own PTY host, running since `sinceMs`, as it says itself; null: it says nothing.
+ * The host started that process and lists it, so which program runs under the pid isn't looked up. Reported: a Claude with
+ * a workflow at work was restarted onto a new version. On a busy Windows the list of programs had been cut short, and one
+ * missing from it read as saying nothing, so nothing told that it was at work. A file from before the process is one that a
+ * killed agent left under the same pid (§1.6).
+ */
+export function hostedAgent(pid: number, sinceMs: number): LiveAgent | null {
+  for (const a of knownAgents()) {
+    const own = a.live?.running({ get: (p) => (p === pid ? a.id : undefined) }).find((l) => l.pid === pid);
+    if (own && (own.startedAt === null || own.startedAt >= sinceMs - 2_000)) return own;
+  }
+  return null;
 }
 
 /** The agent the Ctrl+K assistant runs (config `assistantAgent`; Claude Code by default). */
@@ -150,6 +191,7 @@ export function agentWire(a: AgentAdapter): SessionAgentWire {
       live: !!a.live,
       answer: !!a.input.permissionDialog,
       accounts: !!a.accounts,
+      chat: !!a.chat,
     },
   };
 }
@@ -173,6 +215,14 @@ export function sessionToolFor(tool: AiToolSpec, o: SessionToolOptions = {}): Ai
     logSwallowed(`prepare ${tool.cmd}'s hooks`, e);
     return tool;
   }
+}
+
+/**
+ * What a start of this agent in `cwd` picks up: every start asks here. An agent that can't resume by id picks up what its
+ * resume flag finds, when it finds anything.
+ */
+export function resumeFor(agent: AgentAdapter, cwd: string, via?: ResumeVia): ResumeChoice {
+  return agent.launch.conversationToResume?.(cwd, via) ?? { resume: agent.launch.canResume(cwd, via) };
 }
 
 /**

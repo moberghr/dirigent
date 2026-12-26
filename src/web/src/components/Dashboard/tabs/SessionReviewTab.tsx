@@ -15,6 +15,7 @@ import {
 import { draftsAsComments } from '../../../api/review-drafts-api.js';
 import type { ReviewApi } from '../../../api/review-api.js';
 import { useSse } from '../../../api/events.js';
+import { formOf } from '../../../hooks/use-runs-in.js';
 import { timeAgo } from '../../../utils/time.js';
 import { ReviewProvider } from '../../../state/ReviewProvider.js';
 import { HostThreadsProvider } from '../../../state/HostThreads.js';
@@ -388,7 +389,7 @@ export function SessionReviewTab({
             {sent}{' '}
             {onShowTerminal && (
               <button type="button" className="wd-link-button" onClick={onShowTerminal}>
-                Open its terminal →
+                Open its {formOf(session) === 'chat' ? 'Chat' : 'terminal'} →
               </button>
             )}
           </p>

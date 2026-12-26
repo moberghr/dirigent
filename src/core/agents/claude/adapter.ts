@@ -4,23 +4,21 @@ import { claudeStartupQuestion } from './startup-question.js';
 import { claudeOwnerQuestion } from './owner-question.js';
 import { claudePromptState } from './prompt-state.js';
 import { sessionTempFolders } from './temp-folders.js';
-import { trustSessionFolder } from './folder-trust.js';
+import { folderTrusted, folderTrustedWith, trustSessionFolder } from './folder-trust.js';
 import { claudeToolShell } from './tool-shell.js';
 import path from 'node:path';
 import { backgroundWorkSince, listTranscripts, listUsageFiles } from './files.js';
 import { backgroundCommandNames, backgroundCommandsRunning } from './background-commands.js';
 import { claudePrLinks } from './pr-links.js';
 import { getAiTool } from '../../platform/ai-launcher.js';
-import {
-  claudeProjectsRoots,
-  encodeProjectDir,
-  getClaudeActivityMs,
-  hasClaudeConversation,
-  projectsRootOf,
-  resolveResumeLaunch,
-} from './activity.js';
+import { claudeProjectsRoots, encodeProjectDir, getClaudeActivityMs, hasClaudeConversation, projectsRootOf } from './activity.js';
+import { claudeConversationToResume, claudeResumeLaunch, configDirVia, conversationToShow } from './conversation.js';
+import { claudeChatRecords, claudeLineTime, claudeSentId, claudeSubagentRecords } from './chat.js';
+import { conversationsOf, subagentConversation } from './chat-files.js';
+import { keepChatLimits } from './chat-limits.js';
+import { claudeChatProtocol } from './chat-protocol.js';
 import { withoutParentSession } from './env.js';
-import { accountDir, accountEnv, configDirEnv, defaultAccountName, sessionAccount } from './accounts.js';
+import { accountDir, accountEnv, defaultAccountName, sessionAccount } from './accounts.js';
 import { readTranscriptTail } from './transcript.js';
 import { claudeContextWindow, claudeEntries } from './entries.js';
 import { claudeEvents } from './hooks.js';
@@ -69,9 +67,10 @@ export const claudeAgent: AgentAdapter = {
   launch: {
     // The configured command when it is Claude (`claude --model opus`); plain `claude` otherwise.
     tool: (config) => getAiTool(config && getAiTool(config).cmd === 'claude' ? config : {}),
-    canResume: (cwd, via) =>
-      hasClaudeConversation(cwd, via?.env ? via.env.CLAUDE_CONFIG_DIR : configDirEnv(sessionAccount(via?.session)).CLAUDE_CONFIG_DIR),
-    resumeLaunch: (s) => resolveResumeLaunch(s),
+    canResume: (cwd, via) => hasClaudeConversation(cwd, configDirVia(via)),
+    // `--continue`, or `--resume <id>` for a conversation that was in Chat, which `--continue` passes over.
+    conversationToResume: claudeConversationToResume,
+    resumeLaunch: claudeResumeLaunch,
     cleanEnv: (env) => withoutParentSession(env),
     // Whole frames (DEC 2026): Claude Code writes them only to terminals it knows, and ours isn't one by itself
     // (terminal-rendering.md, "Synchronized output"). A documented setting of Claude Code's.
@@ -115,6 +114,23 @@ export const claudeAgent: AgentAdapter = {
       const cwd = s.isGroup && s.paths[0] ? path.dirname(s.paths[0]) : s.paths[0];
       return cwd ? path.join(projectsRootOf(accountDir(sessionAccount(s)) ?? undefined), encodeProjectDir(cwd)) : null;
     },
+  },
+  chat: {
+    conversation: conversationToShow,
+    records: claudeChatRecords,
+    sentId: claudeSentId,
+    time: claudeLineTime,
+    subagent: subagentConversation,
+    subagentRecords: claudeSubagentRecords,
+    conversations: conversationsOf,
+    // Loaded when a start in Chat asks, as the read-only run's below.
+    available: async () => (await import('./version.js')).claudeChatAvailable(),
+    trusted: (s, cwd) => folderTrusted(s, cwd),
+    trustedWith: (env, cwd) => folderTrustedWith(env, cwd),
+    // So it keeps each file as it was before a message of yours, for "Rewind files to here". Its terminal does so by itself.
+    env: { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' },
+    heardLimits: keepChatLimits,
+    protocol: claudeChatProtocol,
   },
   events: claudeEvents,
   // Its transcripts, and the per-process state files (a Claude opened or closed in a terminal tab shows at once), of every account.

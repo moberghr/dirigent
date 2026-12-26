@@ -124,9 +124,37 @@ textarea {
 /* One glyph, no words (a dialog's ×): a square the height of the control, the glyph at a title's size. After the kinds, so it wins over
    their text size. */
 .wd-btn-icon {
+  flex: none;
   width: var(--control-h);
   padding: 0;
   font-size: var(--text-title);
+}
+.wd-btn-icon-sm {
+  width: var(--control-h-sm);
+  min-height: var(--control-h-sm);
+}
+
+/* Words that can be wider than their place (a prompt's answers beside the side pane) go on in a second line. */
+.wd-btn-wrap {
+  max-width: 100%;
+  padding-block: var(--space-1);
+  text-align: start;
+  white-space: normal;
+}
+
+/* ── Icon: a line drawing the size of a line of text, in its colour (ui/Icon.tsx) ───────────────────────── */
+.wd-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.wd-icon-full {
+  fill: currentColor;
 }
 
 /* A button that reads as a link (Review all, Clean up, Show 1 older…). A panel that wants it in its own
@@ -203,6 +231,183 @@ textarea {
   cursor: not-allowed;
 }
 
+/* ── PillMenu: a setting among a message box's tools, with a list to pick from (ui/PillMenu.tsx) ────────── */
+.wd-pill {
+  appearance: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: var(--control-h);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wd-pill:hover:not(:disabled),
+.wd-pill[aria-expanded='true'] {
+  background: var(--hover);
+  color: var(--fg);
+}
+.wd-pill:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.wd-pill:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+/* Taller than its line: an ellipsis box cuts what hangs below it. */
+.wd-pill-text {
+  min-width: 0;
+  overflow: hidden;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+}
+.wd-pill-mark {
+  width: 12px;
+  height: 12px;
+}
+
+/* ── Ring: how full something is, the size of an icon (ui/Ring.tsx) ─────────────────────────────────────── */
+.wd-ring {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  color: var(--muted);
+  stroke-width: 2.5;
+}
+.wd-ring-warn {
+  color: var(--warn-fg);
+}
+.wd-ring-whole {
+  stroke: var(--border);
+}
+.wd-ring-used {
+  stroke: currentColor;
+  stroke-linecap: round;
+}
+
+/* ── Popover: a panel over what it belongs to, as wide as that (ui/Popover.tsx) ─────────────────────────── */
+.wd-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + var(--space-1));
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  max-height: min(440px, 60vh, var(--wd-popover-room, 60vh));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.2);
+  font-size: var(--text-md);
+  line-height: 1.5;
+  outline: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wd-popover {
+    animation: wd-modal-in 120ms ease-out;
+  }
+}
+.wd-popover-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) 0 var(--space-4);
+}
+.wd-popover-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.wd-popover-body {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+.wd-popover-foot {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: 0 var(--space-4) var(--space-3);
+}
+
+/* ── FoldCard: a card with a head that folds it (ui/FoldCard.tsx) ───────────────────────────────────────── */
+.wd-card {
+  min-width: 0;
+  /* A step from the page in every theme, light or dark, without a colour of its own. */
+  border: 1px solid color-mix(in srgb, var(--fg) 14%, var(--bg));
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--fg) 4%, var(--bg));
+  color: var(--fg);
+  font-size: var(--text-md);
+}
+.wd-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-h-lg);
+  padding: 0 var(--space-2) 0 0;
+}
+.wd-card-fold {
+  appearance: none;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  align-self: stretch;
+  min-width: 0;
+  padding: 0 0 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-xl);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wd-card-fold:hover {
+  color: var(--fg);
+}
+.wd-card-fold:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.wd-card-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wd-card-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+.wd-card-body {
+  padding: 0 var(--space-3) var(--space-3);
+}
+
 /* ── Input, TextArea: a text box ────────────────────────────────────────────────────────────────────── */
 .wd-input {
   box-sizing: border-box;
@@ -236,6 +441,14 @@ textarea {
 /* One line (a summary beside buttons): a button's height until it is pulled taller. */
 .wd-textarea[rows='1'] {
   padding-block: var(--space-1);
+}
+/* The text of a card that has more in it (a message box with its tools): no frame, the card has one and shows the focus. */
+.wd-textarea.wd-textarea-bare {
+  padding: var(--space-3) var(--space-4) var(--space-1);
+  border: 0;
+  background: none;
+  box-shadow: none;
+  font-size: var(--text-lg);
 }
 /* The search field across the top of a palette (Ctrl+P, code search): no frame, a line under it. */
 .wd-input-bare {
@@ -445,6 +658,18 @@ a.wd-badge:hover {
   border-top: 1px solid var(--border);
   margin-top: var(--space-1);
   padding-top: var(--space-2);
+}
+/* What picking it means, under its label. */
+.wd-row-menu-words {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.wd-row-menu-about {
+  max-width: 38ch;
+  color: var(--muted);
+  font-size: var(--text-xs);
 }
 /* Its shortcut, after the label. */
 .wd-row-menu-hint {
@@ -657,6 +882,10 @@ label.wd-chip {
 }
 .wd-list-row:hover {
   background: var(--hover);
+}
+.wd-list-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .wd-list-row-active {
   background: var(--current);

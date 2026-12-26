@@ -149,6 +149,22 @@ describe('TerminalDeck', () => {
     expect(life.mounts).toContain('c');
   });
 
+  it('a session in Chat has no terminal: none is mounted, a hidden one is let go, and one switched back mounts again', () => {
+    const inChat = (...ids: string[]) => sessions.map((s) => (ids.includes(s.id) ? { ...s, runsIn: 'chat' as const } : s));
+    render('a', inChat('a'), null);
+    expect(life.mounts).toEqual([]);
+    render('a', sessions);
+    render('b', sessions);
+    render('b', inChat('a')); // switched from elsewhere, while its terminal was hidden here
+    expect(life.unmounts).toEqual(['a']);
+    render('b', inChat('a', 'b'), null);
+    expect(life.unmounts).toEqual(['a', 'b']);
+    expect(container.querySelector('[data-pty]')).toBeNull();
+    render('b', inChat('a'));
+    expect(life.mounts).toEqual(['a', 'b', 'b']);
+    expect(shown()).toEqual(['b']);
+  });
+
   it('only the shown terminal is active (the others must not resize the shared PTY)', () => {
     render('a', sessions);
     render('b', sessions);

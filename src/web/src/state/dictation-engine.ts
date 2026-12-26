@@ -10,7 +10,7 @@ export type Recognizer = 'apple' | 'google' | 'microsoft' | 'device';
 
 export interface AudioDestination {
   who: Recognizer;
-  /** The audio may leave this computer (said once in the box, the first time: `DictationBox`). */
+  /** The audio may leave this computer (said once, the first time: `firstNotice`). */
   leaves: boolean;
   /** The box's short line: where it is recognized. */
   label: string;
@@ -40,6 +40,19 @@ export const DESTINATIONS: Record<Recognizer, AudioDestination> = {
   },
   device: { who: 'device', leaves: false, label: 'Recognized on this computer', notice: null },
 };
+
+/** Its `notice`, if this browser wasn't told so before; from then on it was. */
+export function firstNotice({ who, leaves, notice }: AudioDestination): string | null {
+  if (!leaves || !notice) return null;
+  const key = `work.dictation.told.${who}`;
+  try {
+    if (localStorage.getItem(key) === '1') return null;
+    localStorage.setItem(key, '1');
+  } catch {
+    /* storage blocked: said again next time */
+  }
+  return notice;
+}
 
 /** Why an engine stopped. `fatal`: it can't recognize here (no permission, no service): the box falls back to typing. */
 export interface DictationError {

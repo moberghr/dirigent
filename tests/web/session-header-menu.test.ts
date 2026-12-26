@@ -64,6 +64,14 @@ describe('session header ⋯ menu', () => {
     expect(labels(session({ archivedAt: '2026-10-01T00:00:00Z' }), null).some((l) => l.startsWith('Reconnect'))).toBe(false);
   });
 
+  it('a session in Chat has no terminal to open or to reconnect: neither is there, the rest is as ever', () => {
+    const { openTerminal: _open, reconnectTerminal: _reconnect, ...rest } = actions();
+    const inChat = sessionHeaderItems(session(), null, rest).map((i) => i.label);
+    const all = sessionHeaderItems(session(), null, actions()).map((i) => i.label);
+    expect(inChat).toEqual(all.filter((l) => l !== 'Reconnect terminal' && l !== 'Open in terminal'));
+    expect(inChat).toHaveLength(all.length - 2);
+  });
+
   it('a running dev server is stopped from it; one with no command and nothing running is left out', () => {
     expect(labels(session(), dev({ running: { pid: 1, startedAt: '' } }))).toContain('Stop dev server:3028 · Ctrl+Space then D');
     expect(labels(session(), dev({ command: null })).some((l) => l.includes('dev server'))).toBe(false);
@@ -193,7 +201,7 @@ describe('Restart Claude (asked for: a way to restart a session from the app, to
   it('says what happened: restarted now, after its turn, refused, or not running', async () => {
     const { restartNote } = await import('../../src/web/src/state/agent-restart-view.js');
     expect(restartNote({ now: ['s1'], later: [], failed: [] }, 's1').text).toContain('Its Claude restarted');
-    expect(restartNote({ now: [], later: ['s1'], failed: [] }, 's1').text).toContain('restarts when this turn ends');
+    expect(restartNote({ now: [], later: ['s1'], failed: [] }, 's1').text).toContain('restarts when it is done');
     expect(restartNote({ now: [], later: [], failed: [{ id: 's1', error: 'no host' }] }, 's1')).toEqual({
       text: 'Couldn’t restart its Claude: no host',
       error: true,

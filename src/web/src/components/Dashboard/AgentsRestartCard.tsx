@@ -15,7 +15,7 @@ function laterFor(): string | null {
 /**
  * Sessions whose agent still runs a version from before its tool updated (Claude Code replaced itself; a
  * running Claude keeps the old one until it starts again), in the update card's place at the bottom right:
- * Restart them — each picks up its conversation, one at work after its turn. Later hides it until the tool
+ * Restart them — each picks up its conversation, one at work when it is done. Later hides it until the tool
  * updates again (per browser).
  */
 export function AgentsRestartCard({
@@ -64,7 +64,7 @@ export function AgentsRestartCard({
         )}
       </span>
       <span className="wd-update-sub">
-        {note ?? waiting ?? 'Each picks up its conversation where it was; one at work restarts when its turn ends.'}
+        {note ?? waiting ?? 'Each picks up its conversation where it was; one at work restarts when it is done.'}
       </span>
     </div>
   );
@@ -73,7 +73,7 @@ export function AgentsRestartCard({
 /** Shown before the rest are folded. */
 const NAMES_SHOWN = 4;
 
-/** The outdated sessions by name, each a link to it; one that waits for its turn says so. */
+/** The outdated sessions by name, each a link to it; one that waits until it is done says so. */
 export function OutdatedList({ names, onOpen }: { names: OutdatedName[]; onOpen?: (id: string) => void }) {
   const [all, setAll] = useState(false);
   if (names.length === 0) return null;
@@ -89,7 +89,7 @@ export function OutdatedList({ names, onOpen }: { names: OutdatedName[]; onOpen?
           ) : (
             <span>{n.name}</span>
           )}
-          {n.waits && <span className="wd-outdated-waits"> · after its turn</span>}
+          {n.waits && <span className="wd-outdated-waits"> · when it is done</span>}
         </li>
       ))}
       {!all && names.length > NAMES_SHOWN && (

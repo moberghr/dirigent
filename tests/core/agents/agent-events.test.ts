@@ -45,6 +45,33 @@ describe('Claude’s events', () => {
     expect(ev.read('turn-start', 'garbage')).toEqual({ cwd: undefined, status: { kind: 'prompt', prompt: undefined } });
   });
 
+  it('says which conversation a hook fired in: Claude Code’s `session_id`, when it sends one', async () => {
+    const { claudeAgent } = await import('../../../src/core/agents/claude/adapter.js');
+    const ev = claudeAgent.events!;
+    expect(ev.read('turn-start', { cwd: '/wt/x', session_id: 'conv-1' }).conversation).toBe('conv-1');
+    expect(ev.read('turn-start', { cwd: '/wt/x', session_id: 7 })).not.toHaveProperty('conversation');
+    expect(ev.read('turn-start', { cwd: '/wt/x' })).not.toHaveProperty('conversation');
+  });
+
+  it('says whether that conversation is a session’s own: its file is kept for a folder the session’s agent runs in', async () => {
+    const { claudeAgent } = await import('../../../src/core/agents/claude/adapter.js');
+    const { encodeProjectDir } = await import('../../../src/core/agents/claude/activity.js');
+    const own = (session: { paths: string[]; isGroup: boolean }, transcript_path?: unknown) =>
+      claudeAgent.events!.ownConversation!({ cwd: '/wt/shop/api', transcript_path }, session);
+    const kept = (dir: string) => path.join(tmp, '.claude', 'projects', encodeProjectDir(dir), 'x.jsonl');
+    const api = { paths: ['/wt/shop/api'], isGroup: false };
+    expect(own(api, kept('/wt/shop/api'))).toBe(true);
+    expect(own(api, kept('/wt/shop/api').toLowerCase())).toBe(true); // `c:\` where the session has `C:\`
+    expect(own(api, kept('/wt/shop/web'))).toBe(false);
+    expect(own(api, kept('/wt/shop/api/src'))).toBe(false); // no start looks there
+    // A group: its own folder, and each of its repos.
+    const shop = { paths: ['/wt/shop/api', '/wt/shop/web'], isGroup: true };
+    expect(['/wt/shop', '/wt/shop/web', '/wt/other'].map((d) => own(shop, kept(d)))).toEqual([true, true, false]);
+    // It doesn't say where its file is: taken as the session's its folder says.
+    expect(own(api)).toBe(true);
+    expect(own(api, 7)).toBe(true);
+  });
+
   it('hands notes over as Claude Code takes them: added to the prompt; at Stop, `decision: block`', async () => {
     const { claudeAgent } = await import('../../../src/core/agents/claude/adapter.js');
     expect(claudeAgent.events!.handOver('turn-start', 'note')).toBe('note\n');
@@ -237,6 +264,23 @@ describe('which agents run now (agents/: `live`)', () => {
       { pid: 4242, conversationId: 'conv-4242', cwd: '/wt/api', busy: true, state: 'busy', stateAt: 1, waitingFor: null, startedAt: null },
     ]);
   });
+
+  it('reported: a Claude at work was restarted, missing from a list of programs cut short — the PTY host’s own is read by its pid alone', async () => {
+    fs.mkdirSync(path.join(tmp, '.claude', 'sessions'), { recursive: true });
+    const started = Date.now();
+    const file = (pid: number, startedAt: number) =>
+      fs.writeFileSync(
+        path.join(tmp, '.claude', 'sessions', `${pid}.json`),
+        JSON.stringify({ pid, sessionId: `conv-${pid}`, cwd: '/wt/api', status: 'busy', statusUpdatedAt: 1, startedAt }),
+      );
+    file(6161, started + 300);
+    file(7171, started - 60_000); // left by a Claude killed before this process got its pid
+    const { hostedAgent, liveAgents } = await import('../../../src/core/agents/index.js');
+    expect(liveAgents(new Map())).toEqual([]); // the list that was cut short
+    expect(hostedAgent(6161, started)?.state).toBe('busy');
+    expect(hostedAgent(7171, started)).toBeNull();
+    expect(hostedAgent(8181, started)).toBeNull(); // it says nothing
+  });
 });
 
 describe('typing into an agent (agents/: `input`)', () => {
@@ -300,6 +344,7 @@ describe('work’s own summaries (agents/: `oneShot`, config internalAgent)', ()
         '--strict-mcp-config',
         '--permission-mode',
         'dontAsk',
+        '--no-session-persistence',
       ],
       cwd: dir,
       env: expect.objectContaining({ WORK_INTERNAL_CLAUDE: '1', CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' }) as unknown,

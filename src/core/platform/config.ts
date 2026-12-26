@@ -5,7 +5,7 @@ import { atomicWriteFile } from './fs-safe.js';
 import { validatePrompts } from '../sessions/saved-prompts.js';
 import { isIssueKey } from '../time/allocate.js';
 import { getConfigDir } from './config-dir.js';
-import type { SavedPrompt } from '../api-types.js';
+import type { RunsIn, SavedPrompt } from '../api-types.js';
 import type { PlanMode } from '../plan/plan-types.js';
 
 /**
@@ -104,6 +104,8 @@ export interface WorkConfig {
     modes?: Record<string, PlanMode>;
     paths?: Record<string, string[]>;
   };
+  /** Chat (core/chat/): where a session made in the dashboard runs first (`newSessions`, default `terminal`). */
+  chat?: { newSessions?: RunsIn };
   /**
    * The git host of an origin whose URL no adapter claims (core/hosts/index.ts): its hostname (lower case) → a host
    * id. Only a host that can work with such a server needs it (one registered at run time); GitHub Enterprise needs
@@ -464,6 +466,10 @@ export function loadConfig(): WorkConfig | null {
             }
           : undefined,
       plan: cleanPlan(parsed.plan),
+      chat:
+        parsed.chat?.newSessions === 'chat' || parsed.chat?.newSessions === 'terminal'
+          ? { newSessions: parsed.chat.newSessions }
+          : undefined,
       gitHosts:
         parsed.gitHosts && typeof parsed.gitHosts === 'object' && !Array.isArray(parsed.gitHosts)
           ? Object.fromEntries(

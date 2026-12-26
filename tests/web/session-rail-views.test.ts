@@ -878,6 +878,14 @@ describe('the card in every view', () => {
     expect(card()).toBeNull();
   });
 
+  it('a character that turns the direction of the text is shown on it, not obeyed: you allow the command you see', () => {
+    const request = { tool: 'Bash', detail: 'echo \u202e;reboot' };
+    render({ sessions: [waiting({ attention: { ...waiting().attention!, request } })] });
+    expect(document.getElementById(row('feat/p').getAttribute('aria-describedby')!)!.textContent).toContain('Bash echo <U+202E>;reboot');
+    hover('feat/p');
+    expect(card()!.querySelector('.wd-rail-card-request')!.textContent).toBe('Bash echo <U+202E>;reboot');
+  });
+
   it('a refused answer stays on the card, saying why', async () => {
     const onAnswer = vi.fn(async () => {
       throw new Error('The prompt on screen changed');

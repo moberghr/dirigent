@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import { answerPermission, type AnswerRequest, type SessionSummary } from '../../api/client.js';
+import { formOf } from '../../hooks/use-runs-in.js';
 import { agentName } from '../../state/session-display.js';
 import { Button } from '../../ui/index.js';
 
@@ -36,7 +37,7 @@ export function usePermissionAnswer(onAnswer: AnswerPrompt = answerPermission) {
   return { answering, answerError, answer };
 }
 
-/** The two buttons: Allow presses Yes in its terminal, Deny says No. */
+/** The two buttons: Allow presses Yes in its terminal (in Chat it answers what is asked: nothing is pressed), Deny says No. */
 export function AllowDenyButtons({
   session,
   answering,
@@ -53,7 +54,11 @@ export function AllowDenyButtons({
         className="wd-row-action-allow"
         disabled={!!answering}
         onClick={() => void onAnswer(session, 'allow')}
-        title="Press Yes in its terminal — only if the prompt on screen is still this one"
+        title={
+          formOf(session) === 'chat'
+            ? 'Say Yes — only if it still asks exactly this'
+            : 'Press Yes in its terminal — only if the prompt on screen is still this one'
+        }
       >
         {answering === 'allow' ? 'Allowing…' : 'Allow'}
       </Button>

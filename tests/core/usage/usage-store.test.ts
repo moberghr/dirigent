@@ -62,6 +62,16 @@ describe('recordReading / readReadings', () => {
     expect(readReadings('claude')[0]!.windows).toEqual(next);
   });
 
+  it('a reading of some of the windows leaves the others as they were', () => {
+    const week: UsageWindow = { id: 'seven_day', label: 'Weekly limit', usedPercent: 60, resetsAt: '2027-01-20T15:00:00.000Z' };
+    recordReading('claude', 'default', [...windows(40), week], T0);
+    expect(recordReading('claude', 'default', windows(45), T0 + 1000, { some: true })).toBe(true);
+    expect(readReadings('claude')[0]!.windows).toEqual([...windows(45), week]);
+    // A whole one doesn't: a window it no longer names is gone.
+    recordReading('claude', 'default', windows(46), T0 + 2000);
+    expect(readReadings('claude')[0]!.windows).toEqual(windows(46));
+  });
+
   it('a window with no reset time takes the new figure', () => {
     const w = (p: number): UsageWindow[] => [{ id: 'spend_limit', label: 'Spend limit', usedPercent: p, resetsAt: null }];
     recordReading('claude', 'default', w(50), T0);

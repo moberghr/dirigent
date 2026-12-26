@@ -49,6 +49,18 @@ export interface SessionQuestion {
 /** One question's answer: an option (1-based) or your own words (the menu's "Type something"). */
 export type QuestionAnswer = { option: number } | { text: string };
 
+/**
+ * One question's answer for a session in Chat: the options picked (1-based; more than one only where `multiSelect`), your
+ * own words, or both.
+ */
+export interface ChatQuestionAnswer {
+  picks?: number[];
+  text?: string;
+}
+
+/** Where a session's agent runs: in a terminal, or in Chat, without one. */
+export type RunsIn = 'terminal' | 'chat';
+
 /** POST /api/sessions/:id/answer — answer the permission prompt shown. */
 export type AnswerRequest =
   | {
@@ -57,8 +69,8 @@ export type AnswerRequest =
       request: PermissionRequest;
     }
   | {
-      /** Its question menu: one answer per question, in order. */
-      answers: QuestionAnswer[];
+      /** Its question menu: one answer per question, in order. For a session in Chat also the options and the words together (`ChatQuestionAnswer`), several options where the question takes them. */
+      answers: Array<QuestionAnswer | ChatQuestionAnswer>;
       /** The questions the user was shown; refused if the menu moved on. */
       questions: SessionQuestion[];
     };
@@ -80,6 +92,8 @@ export interface SessionAgentWire {
     answer: boolean;
     /** It runs on one of several logins, and a session can be moved between them (absent: a server from before accounts). */
     accounts?: boolean;
+    /** It can run without a terminal, so a session can be in Chat (absent: a server from before Chat). */
+    chat?: boolean;
   };
 }
 
@@ -687,6 +701,8 @@ export interface SessionWire {
   commentCount: number;
   claudeCount: number;
   ptyStatus: PtyStatus;
+  /** Its agent runs in Chat, without a terminal (or will, once it starts); absent: in a terminal. */
+  runsIn?: 'chat';
   lastActivity: number | null;
   activityState: ActivityState;
   pendingForClaudeCount: number;
@@ -1801,13 +1817,13 @@ export interface AgentsWire {
     id: string;
     tool: string;
     startedAt: string;
-    /** Working or waiting on you: restarts after its turn. */ busy: boolean;
+    /** Working, waiting on you, or something it started still runs in the background: restarts when it is done. */ busy: boolean;
   }>;
-  /** Asked to restart, waiting for their turn to end. */
+  /** Asked to restart, waiting until they are done. */
   queued: string[];
 }
 
-/** POST /api/agents/restart {ids} | {outdated: true} | {all: true}: restarted now, after their turn, or not (why). */
+/** POST /api/agents/restart {ids} | {outdated: true} | {all: true}: restarted now, when they are done, or not (why). */
 export interface RestartWire {
   now: string[];
   later: string[];

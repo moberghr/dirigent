@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 
@@ -8,17 +9,44 @@ vi.mock('../../../src/core/agents/index.js', async (orig) => ({
   liveAgents: () =>
     live.agents.map((a) => ({ ...a, conversationId: 'c', busy: false, state: 'idle', stateAt: null, waitingFor: null, startedAt: null })),
 }));
+const pool = vi.hoisted(() => ({
+  ensure: vi.fn<(id: string, extra?: object) => Promise<string | null>>(),
+  isUp: vi.fn(async (_id: string) => {}),
+  runs: false,
+  dispose: vi.fn(async (_id: string) => {}),
+}));
 vi.mock('../../../src/core/pty/pty-pool.js', async (orig) => ({
   ...(await orig<typeof import('../../../src/core/pty/pty-pool.js')>()),
   ptyPids: () => live.hostPids,
+  ensurePty: pool.ensure,
+  chatIsUp: pool.isUp,
+  peekPty: () => pool.runs,
+  disposePty: pool.dispose,
 }));
-import { mountSessionControlRoutes, type ControlDeps } from '../../../src/server/routes/session-control-routes.js';
+const internal = vi.hoisted(() => ({ pids: new Set<number>() }));
+vi.mock('../../../src/core/diff/checkpoint-summary.js', async (orig) => ({
+  ...(await orig<typeof import('../../../src/core/diff/checkpoint-summary.js')>()),
+  internalRunPids: () => internal.pids,
+}));
+const marks = vi.hoisted(() => ({ fail: false }));
+vi.mock('../../../src/core/status/session-status.js', async (orig) => {
+  const own = await orig<typeof import('../../../src/core/status/session-status.js')>();
+  const failing = <A extends unknown[], R>(what: string, real: (...a: A) => Promise<R>) =>
+    (async (...a: A) => {
+      if (marks.fail) throw new Error(`no room for ${what}`);
+      return real(...a);
+    }) as typeof real;
+  return { ...own, markTurnStopped: failing('the turn', own.markTurnStopped), markAgentStopped: failing('the stop', own.markAgentStopped) };
+});
+import { mountSessionControlRoutes, runsOutside, type ControlDeps } from '../../../src/server/routes/session-control-routes.js';
 import { saveHistory, type WorktreeSession } from '../../../src/core/sessions/history.js';
 import { sessionIdFor } from '../../../src/core/sessions/session-id.js';
 import { dbPtySessions } from '../../../src/core/pty/pty-sessions-file.js';
+import { readStatus, recordStatusEvent, turnInProgress } from '../../../src/core/status/session-status.js';
 import { stillUnsafeMessage } from '../../../src/core/sessions/legacy-unsafe.js';
 import { LOOP_AFTER } from '../../../src/core/sessions/message-threads.js';
 import { purgeSessionRows, withDb } from '../../../src/core/platform/db.js';
+import { getLogPath } from '../../../src/core/platform/logger.js';
 import type { MessageHoldsWire, SendWire } from '../../../src/core/api-types.js';
 
 /** POST …/send, …/agent/start, …/agent/stop and GET …/screen, with the PTY host and comment route faked. */
@@ -147,7 +175,102 @@ describe('POST /api/sessions/:id/agent/start | stop', () => {
     expect(await (await post(running.a, `/api/sessions/${id}/agent/stop`)).json()).toEqual({ how: 'stopped' });
     expect(running.deps.stop).toHaveBeenCalledWith(id);
     expect(await (await post(app().a, `/api/sessions/${id}/agent/stop`)).json()).toEqual({ how: 'not-running' });
-    expect((await post(app({ runningOutside: () => true }).a, `/api/sessions/${id}/agent/stop`)).status).toBe(409);
+    const outside = app({ runningOutside: () => true });
+    expect((await post(outside.a, `/api/sessions/${id}/agent/stop`)).status).toBe(409);
+    expect(outside.deps.stop).not.toHaveBeenCalled();
+  });
+
+  it('stop: also reaches a start that still waits in the host, which counts as nothing running: its agent would start after it', async () => {
+    saveHistory([s]);
+    const waiting = app({ hostRuns: () => false });
+    expect(await (await post(waiting.a, `/api/sessions/${id}/agent/stop`)).json()).toEqual({ how: 'not-running' });
+    expect(waiting.deps.stop).toHaveBeenCalledExactlyOnceWith(id);
+  });
+
+  it('stop: a PTY host that runs and does not answer is said in words, whether something ran or not', async () => {
+    saveHistory([s]);
+    for (const runs of [true, false]) {
+      const stop = async () => {
+        throw new Error('The PTY host is running but not answering (busy?). Try again in a moment.');
+      };
+      const { a, events } = app({ hostRuns: () => runs, stop });
+      const res = await post(a, `/api/sessions/${id}/agent/stop`);
+      expect(res.status).toBe(502);
+      expect(await res.json()).toEqual({ error: 'The PTY host is running but not answering (busy?). Try again in a moment.' });
+      expect(events).toEqual([]);
+    }
+  });
+
+  it('stop: recorded as stopped by Dirigent only where it stopped something: else the signs of an agent open elsewhere would count for nothing', async () => {
+    saveHistory([s]);
+    await recordStatusEvent(id, { kind: 'prompt' });
+    const a = new Hono();
+    mountSessionControlRoutes(a, { broadcast: () => {}, deps: { runningOutside: () => false } });
+    try {
+      expect(await (await post(a, `/api/sessions/${id}/agent/stop`)).json()).toEqual({ how: 'not-running' });
+      expect(pool.dispose).toHaveBeenCalledExactlyOnceWith(id); // what waits to start is dropped all the same
+      expect(readStatus(id)?.stoppedAt).toBeUndefined();
+      pool.runs = true;
+      expect(await (await post(a, `/api/sessions/${id}/agent/stop`)).json()).toEqual({ how: 'stopped' });
+      expect(readStatus(id)?.stoppedAt).toEqual(expect.any(String));
+    } finally {
+      pool.runs = false;
+    }
+  });
+
+  it('stop: in the middle of a turn, the turn is over too: its agent is gone and says no more', async () => {
+    saveHistory([s]);
+    await recordStatusEvent(id, { kind: 'prompt' });
+    expect(turnInProgress(readStatus(id))).toBe(true);
+    const a = new Hono();
+    mountSessionControlRoutes(a, { broadcast: () => {}, deps: { runningOutside: () => false } });
+    pool.runs = true;
+    try {
+      expect(await (await post(a, `/api/sessions/${id}/agent/stop`)).json()).toEqual({ how: 'stopped' });
+      expect(turnInProgress(readStatus(id))).toBe(false);
+      expect(readStatus(id)?.stoppedAt).toEqual(expect.any(String));
+    } finally {
+      pool.runs = false;
+    }
+  });
+
+  it('stop: one that couldn’t be recorded has stopped all the same, and is in the debug log', async () => {
+    saveHistory([s]);
+    const a = new Hono();
+    mountSessionControlRoutes(a, { broadcast: () => {}, deps: { runningOutside: () => false } });
+    pool.runs = marks.fail = true;
+    try {
+      expect(await (await post(a, `/api/sessions/${id}/agent/stop`)).json()).toEqual({ how: 'stopped' });
+      const log = fs.readFileSync(getLogPath(), 'utf-8');
+      expect(log).toMatch(/the turn a stop cut off.*no room for the turn/);
+      expect(log).toMatch(/record a stop.*no room for the stop/);
+    } finally {
+      pool.runs = marks.fail = false;
+    }
+  });
+
+  it('stop: not while it is being switched between Terminal and Chat, which would start its agent all the same', async () => {
+    saveHistory([s]);
+    const stop = vi.fn(async () => {});
+    let runs = true;
+    let switching = true;
+    const a = new Hono();
+    mountSessionControlRoutes(a, {
+      broadcast: () => {},
+      switching: (one) => one === id && switching,
+      deps: { stop, hostRuns: () => runs, runningOutside: () => false },
+    });
+    // Before the switch's own stop something runs, after it nothing does.
+    for (const now of [true, false]) {
+      runs = now;
+      const res = await post(a, `/api/sessions/${id}/agent/stop`);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: 'it is being switched right now: try again in a moment' });
+    }
+    expect(stop).not.toHaveBeenCalled();
+    switching = false;
+    runs = true;
+    expect(await (await post(a, `/api/sessions/${id}/agent/stop`)).json()).toEqual({ how: 'stopped' });
   });
 });
 
@@ -160,6 +283,171 @@ describe('GET /api/sessions/:id/screen', () => {
     expect(idle.deps.screen).not.toHaveBeenCalled();
     expect(idle.deps.resume).not.toHaveBeenCalled();
     expect((await idle.a.request('/api/sessions/nope/screen')).status).toBe(404);
+  });
+});
+
+describe('a session in Chat', () => {
+  const chat: WorktreeSession = { ...s, runsIn: 'chat' };
+  const errorOf = async (res: Response) => ((await res.json()) as { error: string }).error;
+
+  it('has no screen, running or asleep: said, with what shows its conversation; nothing read or started', async () => {
+    saveHistory([chat]);
+    for (const over of [
+      { form: () => 'chat' as const, hostRuns: () => true },
+      { form: () => null, hostRuns: () => false },
+    ]) {
+      const { a, deps } = app(over);
+      const res = await a.request(`/api/sessions/${id}/screen`);
+      expect(res.status).toBe(409);
+      expect(await errorOf(res)).toBe('it runs in Chat, without a terminal, so it has no screen: `dirigent read` shows its conversation');
+      expect(deps.screen).not.toHaveBeenCalled();
+      expect(deps.resume).not.toHaveBeenCalled();
+    }
+  });
+
+  it('what runs goes before what is recorded, for its screen', async () => {
+    saveHistory([chat]);
+    const terminal = app({ form: () => 'terminal', hostRuns: () => true });
+    expect(await (await terminal.a.request(`/api/sessions/${id}/screen`)).json()).toEqual({ text: '❯ Done.' });
+    saveHistory([s]);
+    expect((await app({ form: () => 'chat', hostRuns: () => true }).a.request(`/api/sessions/${id}/screen`)).status).toBe(409);
+  });
+
+  it('start: why it could not be started is said in its own words', async () => {
+    saveHistory([chat]);
+    const { a, events } = app({ resume: async () => ({ error: 'this PTY host is from before Chat: restart it' }) });
+    const res = await post(a, `/api/sessions/${id}/agent/start`);
+    expect(res.status).toBe(502);
+    expect(await errorOf(res)).toBe('this PTY host is from before Chat: restart it');
+    expect(events).toEqual([]);
+  });
+
+  it('send: a message it takes is typed, one asleep is started for it, and a start that fails says why', async () => {
+    saveHistory([chat]);
+    const running = app({ form: () => 'chat', hostRuns: () => true, post: vi.fn(async () => ({ delivery: 'typed' as const })) });
+    expect(await (await post(running.a, `/api/sessions/${id}/send`, { text: 'Run the tests' })).json()).toMatchObject({ how: 'typed' });
+    expect(running.deps.start).not.toHaveBeenCalled();
+
+    const asleep = app();
+    expect(await (await post(asleep.a, `/api/sessions/${id}/send`, { text: 'Run the tests' })).json()).toMatchObject({ how: 'started' });
+    expect(asleep.deps.start).toHaveBeenCalledWith(id);
+
+    const refused = await post(app({ start: async () => ({ error: 'Claude Code is too old for Chat' }) }).a, `/api/sessions/${id}/send`, {
+      text: 'Run the tests',
+    });
+    expect(refused.status).toBe(502);
+    expect(await errorOf(refused)).toContain('Claude Code is too old for Chat');
+  });
+
+  it('send: one after the other in Chat; in Terminal each is a note at once', async () => {
+    for (const session of [chat, s]) {
+      saveHistory([session]);
+      const notes: string[] = [];
+      const queued: Array<() => void> = [];
+      const { a } = app({
+        hostRuns: () => true,
+        post: async (_id, body) => {
+          notes.push(body);
+          await new Promise<void>((resolve) => queued.push(resolve));
+          return { delivery: 'typed' };
+        },
+      });
+      const both = ['one', 'two'].map((text) => post(a, `/api/sessions/${id}/send`, { text }));
+      await vi.waitFor(() => expect(queued.length).toBeGreaterThan(0));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(notes).toEqual(session === chat ? ['one'] : ['one', 'two']);
+      queued.shift()!();
+      await vi.waitFor(() => expect(notes).toEqual(['one', 'two']));
+      await vi.waitFor(() => expect(queued).toHaveLength(1));
+      queued.shift()!();
+      for (const res of await Promise.all(both)) expect(await res.json()).toMatchObject({ how: 'typed' });
+    }
+  });
+
+  it('stop and its background commands work as for one in its terminal', async () => {
+    saveHistory([chat]);
+    const { a, deps } = app({
+      form: () => 'chat',
+      hostRuns: () => true,
+      stopBackground: async () => ({ stopped: [{ pid: 30, what: 'dotnet run' }] }),
+    });
+    expect(await (await post(a, `/api/sessions/${id}/agent/stop`)).json()).toEqual({ how: 'stopped' });
+    expect(deps.stop).toHaveBeenCalledWith(id);
+    expect(await (await post(a, `/api/sessions/${id}/background/stop`)).json()).toEqual({ stopped: [{ pid: 30, what: 'dotnet run' }] });
+  });
+});
+
+describe('the real start and resume: what the pool says when it starts nothing', () => {
+  // `start` and `resume` are the routes' own here, over a faked `ensurePty`.
+  const real = () => {
+    const a = new Hono();
+    const deps: Partial<ControlDeps> = {
+      post: async () => ({ delivery: null }),
+      hostRuns: () => false,
+      runningOutside: () => false,
+      state: () => 'idle',
+    };
+    mountSessionControlRoutes(a, { broadcast: () => {}, deps });
+    return { a };
+  };
+  const errorOf = async (res: Response) => ((await res.json()) as { error: string }).error;
+
+  it('its reason reaches `dirigent start` and `dirigent send`; an agent that starts is a yes', async () => {
+    saveHistory([{ ...s, runsIn: 'chat' }]);
+    pool.ensure.mockRejectedValue(new Error('Claude Code 2.1.0 is too old for Chat. Update Claude Code, or use this session in Terminal'));
+    expect(await errorOf(await post(real().a, `/api/sessions/${id}/agent/start`))).toMatch(/too old for Chat/);
+    expect(await errorOf(await post(real().a, `/api/sessions/${id}/send`, { text: 'x' }))).toMatch(/too old for Chat/);
+    pool.ensure.mockResolvedValue(null); // no folder to start it in
+    expect(await errorOf(await post(real().a, `/api/sessions/${id}/agent/start`))).toBe('its Claude could not be started');
+    pool.ensure.mockResolvedValue('ws://127.0.0.1:1/ptys/x/chat?token=t');
+    expect(await (await post(real().a, `/api/sessions/${id}/agent/start`)).json()).toEqual({ how: 'started' });
+    // Either form: it is started in the one the session has, never asked for as a terminal.
+    expect(pool.ensure.mock.lastCall).toEqual([id, {}]);
+  });
+
+  it('one that ended as soon as it was started is no start: why reaches both', async () => {
+    saveHistory([{ ...s, runsIn: 'chat' }]);
+    pool.ensure.mockResolvedValue('ws://127.0.0.1:1/ptys/x/chat?token=t');
+    pool.isUp.mockRejectedValue(new Error('Claude Code ended as soon as it was started: No conversation found'));
+    try {
+      expect(await errorOf(await post(real().a, `/api/sessions/${id}/agent/start`))).toMatch(/ended as soon as it was started/);
+      expect(await errorOf(await post(real().a, `/api/sessions/${id}/send`, { text: 'x' }))).toMatch(/ended as soon as it was started/);
+      expect(pool.isUp).toHaveBeenCalledWith(id);
+    } finally {
+      pool.isUp.mockReset().mockResolvedValue();
+    }
+  });
+});
+
+describe('runsOutside: an agent of the session in a terminal of its own', () => {
+  it("counts neither the PTY host's own, nor one that has ended since the list was read", () => {
+    saveHistory([s]);
+    try {
+      live.agents = [{ pid: process.pid, cwd: '/wt/x' }];
+      expect(runsOutside(id)).toBe(true);
+      live.hostPids = new Set([process.pid]);
+      expect(runsOutside(id)).toBe(false);
+      live.hostPids = new Set();
+      live.agents = [{ pid: 2 ** 30, cwd: '/wt/x' }]; // no such process
+      expect(runsOutside(id)).toBe(false);
+    } finally {
+      live.agents = [];
+      live.hostPids = new Set();
+    }
+  });
+
+  it("doesn't count Dirigent's own run in its folder: its review or its plan's critic, minutes long, refused every message and switch", () => {
+    saveHistory([s]);
+    try {
+      live.agents = [{ pid: process.pid, cwd: '/wt/x' }];
+      internal.pids = new Set([process.pid]);
+      expect(runsOutside(id)).toBe(false);
+      live.agents.push({ pid: process.ppid, cwd: '/wt/x' }); // one of yours beside it
+      expect(runsOutside(id)).toBe(true);
+    } finally {
+      live.agents = [];
+      internal.pids = new Set();
+    }
   });
 });
 
@@ -294,6 +582,32 @@ describe("messages between two sessions' agents (message-threads.ts)", () => {
     expect(events.filter((e) => e === 'message-holds-changed').length).toBeGreaterThanOrEqual(3);
     // The count started again.
     expect(await volley(a, 1, LOOP_AFTER + 4)).toEqual(['typed']);
+  });
+
+  it('to a session in Chat: held the same, and a released one takes its turn behind a message on its way there', async () => {
+    saveHistory([{ ...s, runsIn: 'chat' }, other]);
+    clear();
+    const sent: string[] = [];
+    let onItsWay: (() => void) | undefined;
+    const { a } = app({
+      hostRuns: () => true,
+      post: vi.fn(async (_to: string, body: string) => {
+        sent.push(body);
+        if (body === 'yours') await new Promise<void>((resolve) => (onItsWay = resolve));
+        return { delivery: 'typed' as const };
+      }),
+    });
+    expect((await volley(a, LOOP_AFTER + 1)).at(-1)).toBe('loop-held');
+    sent.length = 0;
+    const yours = post(a, `/api/sessions/${id}/send`, { text: 'yours' });
+    await vi.waitFor(() => expect(onItsWay).toBeDefined());
+    const release = post(a, '/api/message-holds/release', { a: id, b: otherId });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sent).toEqual(['yours']);
+    onItsWay!();
+    expect((await yours).status).toBe(200);
+    expect(await (await release).json()).toEqual({ done: 1, left: 0 });
+    expect(sent).toEqual(['yours', `message ${LOOP_AFTER}`]);
   });
 
   it('a released message whose agent could not be started is in its queue: handed over once, never twice, and said', async () => {

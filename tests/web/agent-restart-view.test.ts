@@ -22,13 +22,16 @@ describe('what the dashboard says about outdated agents', () => {
     expect(outdatedText(agents([false, true, true]))).toBe('Claude Code was updated: 3 sessions still run the old version.');
     expect(restartLabel(agents([false, false]))).toBe('Restart them');
     expect(restartLabel(agents([false]))).toBe('Restart it');
-    expect(restartLabel(agents([true]))).toBe('Restart it after its turn');
-    expect(restartLabel(agents([false, true, true]))).toBe('Restart (1 now, 2 after their turns)');
+    // At its turn, or with a build of its own still running: words true of both.
+    expect(restartLabel(agents([true]))).toBe('Restart it when it is done');
+    expect(restartLabel(agents([true, true]))).toBe('Restart them when they are done');
+    expect(restartLabel(agents([false, true, true]))).toBe('Restart (1 now, 2 when they are done)');
     // Already asked: no button for them, the line says they wait.
     expect(restartLabel(agents([true, false], ['s0']))).toBe('Restart it');
     expect(restartLabel(agents([true], ['s0']))).toBeNull();
-    expect(queuedText(agents([true], ['s0']))).toBe('1 restarts when its turn ends.');
-    expect(restartSummary({ now: ['a', 'b'], later: ['c'], failed: [] })).toBe('2 sessions restarted · 1 restarts when its turn ends.');
+    expect(queuedText(agents([true], ['s0']))).toBe('1 restarts when it is done.');
+    expect(queuedText(agents([true, true], ['s0', 's1']))).toBe('2 restart when they are done.');
+    expect(restartSummary({ now: ['a', 'b'], later: ['c'], failed: [] })).toBe('2 sessions restarted · 1 restarts when it is done.');
     expect(restartSummary({ now: [], later: [], failed: [{ id: 'a', error: 'host said no' }] })).toBe("1 couldn't: host said no.");
   });
 });
@@ -73,7 +76,7 @@ describe('HelpMenu: outdated agents', () => {
     expect(container.querySelector('.wd-help-btn')!.className).toContain('wd-help-btn-update');
     act(() => container.querySelector<HTMLButtonElement>('.wd-help-btn')!.click());
     expect(container.textContent).toContain('Claude Code was updated: 2 sessions still run the old version.');
-    act(() => button('Restart (1 now, 1 after its turn)')!.click());
+    act(() => button('Restart (1 now, 1 when it is done)')!.click());
     expect(onRestartAgents).toHaveBeenCalledTimes(1);
   });
 });
@@ -122,7 +125,7 @@ describe('which sessions still run the old version', () => {
       ),
     );
     const items = [...container.querySelectorAll('.wd-outdated-list li')].map((li) => li.textContent);
-    expect(items).toEqual(['fix/login · web', 'Invoices · api · after its turn']);
+    expect(items).toEqual(['fix/login · web', 'Invoices · api · when it is done']);
     act(() => button('fix/login')!.click());
     expect(onOpen).toHaveBeenCalledWith('s1');
   });

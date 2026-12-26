@@ -1,4 +1,8 @@
 export { Menu, type MenuEntry, type MenuItem, type MenuProps, type MenuSwatch, type MenuSwatches } from './Menu.js';
+export { Icon, type IconName } from './Icon.js';
+export { FoldCard } from './FoldCard.js';
+export { PillMenu, type PillOption } from './PillMenu.js';
+export { Ring, type RingTone } from './Ring.js';
 import type {
   ButtonHTMLAttributes,
   HTMLAttributes,
@@ -8,6 +12,7 @@ import type {
   SelectHTMLAttributes,
   TextareaHTMLAttributes,
 } from 'react';
+import { Icon, type IconName } from './Icon.js';
 
 /**
  * The shared pieces of the web UI: one implementation of each control (styles: ui.css, on the scale in
@@ -38,7 +43,7 @@ export type ButtonSize = 'md' | 'sm';
 /** The classes of a button of this kind (for an `<a>` that must look like one). Pure. */
 export function buttonClass(
   variant: ButtonVariant = 'secondary',
-  opts: { danger?: boolean; size?: ButtonSize; icon?: boolean; tone?: LinkTone; className?: string } = {},
+  opts: { danger?: boolean; size?: ButtonSize; icon?: boolean; tone?: LinkTone; wrap?: boolean; className?: string } = {},
 ): string {
   const framed = variant === 'primary' || variant === 'danger' || variant === 'secondary';
   return [
@@ -46,7 +51,9 @@ export function buttonClass(
     opts.danger && variant === 'row' ? 'wd-row-action-danger' : '',
     opts.size === 'sm' && framed ? 'wd-btn-sm' : '',
     opts.icon ? 'wd-btn-icon' : '',
+    opts.icon && opts.size === 'sm' ? 'wd-btn-icon-sm' : '',
     opts.tone && variant === 'link' ? `wd-link-button-${opts.tone}` : '',
+    opts.wrap ? 'wd-btn-wrap' : '',
     opts.className ?? '',
   ]
     .filter(Boolean)
@@ -63,13 +70,42 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   icon?: boolean;
   /** A link button's colour: quiet grey (reply drafts' actions, an outline) or the text around it (a panel's list). */
   tone?: LinkTone;
+  /** Words that can be wider than their place go on in a second line. */
+  wrap?: boolean;
   /** For a dialog that puts focus on it. */
   ref?: Ref<HTMLButtonElement>;
 }
 
 /** A button. `type` is "button" unless said: none of ours submits a form by accident. */
-export function Button({ variant = 'secondary', danger, size, icon, tone, className, type = 'button', ...rest }: ButtonProps) {
-  return <button type={type} className={buttonClass(variant, { danger, size, icon, tone, className })} {...rest} />;
+export function Button({ variant = 'secondary', danger, size, icon, tone, wrap, className, type = 'button', ...rest }: ButtonProps) {
+  return <button type={type} className={buttonClass(variant, { danger, size, icon, tone, wrap, className })} {...rest} />;
+}
+
+/**
+ * A button that is an icon (Attach, Stop, a panel's Close): square, its words its accessible name and its tooltip. `on`: what
+ * it opens is open. For a glyph that is a character (a dialog's ×), a Button with `icon`.
+ */
+export function IconButton({
+  icon,
+  label,
+  title,
+  variant = 'quiet',
+  on,
+  className,
+  ...rest
+}: Omit<ButtonProps, 'icon' | 'children' | 'aria-label'> & { icon: IconName; label: string; on?: boolean }) {
+  return (
+    <Button
+      variant={variant}
+      icon
+      aria-label={label}
+      title={title ?? label}
+      className={[on ? 'wd-topnav-btn-on' : '', className ?? ''].filter(Boolean).join(' ') || undefined}
+      {...rest}
+    >
+      <Icon name={icon} />
+    </Button>
+  );
 }
 
 export interface SegmentedOption<T extends string> {
@@ -161,9 +197,21 @@ export function Select({
   return <select className={fieldClass('wd-select', compact, className)} {...rest} />;
 }
 
-/** A text box of several lines; grows by hand (vertical resize). `rows={1}`: one line, a button's height. */
-export function TextArea({ className, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement> & { ref?: Ref<HTMLTextAreaElement> }) {
-  return <textarea className={['wd-input', 'wd-textarea', className ?? ''].filter(Boolean).join(' ')} {...rest} />;
+/**
+ * A text box of several lines; grows by hand (vertical resize). `rows={1}`: one line, a button's height. `bare`: the text of a
+ * card that has more in it (a message box with its tools) — no frame, the card has one and shows the focus.
+ */
+export function TextArea({
+  className,
+  bare,
+  ...rest
+}: TextareaHTMLAttributes<HTMLTextAreaElement> & { bare?: boolean; ref?: Ref<HTMLTextAreaElement> }) {
+  return (
+    <textarea
+      className={['wd-input', 'wd-textarea', bare ? 'wd-textarea-bare' : '', className ?? ''].filter(Boolean).join(' ')}
+      {...rest}
+    />
+  );
 }
 
 /**

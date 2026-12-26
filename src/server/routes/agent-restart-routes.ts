@@ -10,7 +10,8 @@ import type { AgentsWire, RestartWire } from '../../core/api-types.js';
  *   GET  /api/agents          → AgentsWire (which run a version from before their tool updated; a read)
  *   POST /api/agents/restart  {ids: string[]} | {outdated: true} | {all: true} → RestartWire
  *
- * Restarted now when idle, after their turn when working or waiting on you. A login terminal (an account's, a
+ * Restarted now when idle, after their turn when working or waiting on you, and after what they still run in the
+ * background unless named by `ids` (agent-restart.ts). A login terminal (an account's, a
  * connection's sign-in) is no agent: never in `all`, refused when named — a restart would run the sign-in again.
  */
 export interface AgentRestartDeps {
@@ -18,6 +19,7 @@ export interface AgentRestartDeps {
   list: () => Promise<PtyInfo[]>;
   /** When a tool's file was installed (ms), or null. */
   installedAt: (tool: string) => number | null;
+  /** Not restarted yet when asked with the rest: at work, or something it started still runs in the background. */
   busy: (id: string) => boolean;
   restarter: Restarter;
 }
@@ -65,6 +67,7 @@ export function mountAgentRestartRoutes(
       if (notRunning.length === ids.length) return c.json({ error: 'its agent is not running in the PTY host' }, 409);
       ids = ids.filter((id) => running.has(id));
     } else return c.json({ error: 'say which: ids, outdated or all' }, 400);
-    return c.json((await deps.restarter.request(ids)) satisfies RestartWire);
+    const named = body.all !== true && body.outdated !== true;
+    return c.json((await deps.restarter.request(ids, { named })) satisfies RestartWire);
   });
 }

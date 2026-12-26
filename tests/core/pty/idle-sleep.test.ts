@@ -1,6 +1,12 @@
-import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatFrame, LiveChat } from '../../../src/core/chat/chat-live.js';
+import { getAiTool } from '../../../src/core/platform/ai-launcher.js';
 import {
   DEFAULT_SLEEP_AFTER_MINUTES,
+  putToSleep,
   sleepAfterMs,
   sleepCandidates,
   sleepPlan,
@@ -9,6 +15,7 @@ import {
   type SleepChecks,
 } from '../../../src/core/pty/idle-sleep.js';
 import type { PtyInfo } from '../../../src/core/pty/pty-host-protocol.js';
+import { PtyRegistry, type PtyLike } from '../../../src/core/pty/pty-registry.js';
 
 const NOW = Date.parse('2026-09-30T18:00:00Z');
 const HOUR = 3_600_000;
@@ -50,6 +57,77 @@ describe('sleepCandidates', () => {
   });
 });
 
+/** An agent in Chat that does what a test says it does. */
+function chatPty() {
+  const followers = new Set<(frame: ChatFrame) => void>();
+  const chat: LiveChat = {
+    follow: (listener) => {
+      followers.add(listener);
+      return () => void followers.delete(listener);
+    },
+    send: () => ({ ok: true }),
+    answer: () => ({ ok: true }),
+    asks: () => [],
+    interrupt: () => false,
+    set: async () => ({ ok: true }),
+    ask: async () => ({ ok: false, why: 'gone' }),
+    act: async () => ({ ok: true }),
+  };
+  const made: PtyLike = {
+    pty: { pid: 1 },
+    exited: false,
+    chat,
+    setOutputHandler: () => {},
+    write: () => {},
+    resize: () => {},
+    dispose: () => {},
+  };
+  return made;
+}
+
+describe('a session in Chat sleeps by the same rules, from what the PTY host says of it', () => {
+  const MIN = 60_000;
+  let dir: string;
+  let made: PtyLike;
+  let registry: PtyRegistry;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-sleep-'));
+    registry = new PtyRegistry({
+      spawner: () => (made = chatPty()),
+      hasConversation: () => false,
+      sessionsPath: path.join(dir, 'pty-sessions.json'),
+    });
+    registry.spawn('c', { cwd: dir, tool: getAiTool({}), form: 'chat' });
+  });
+  afterEach(() => {
+    registry.disposeAllKeepingState();
+    vi.useRealTimers();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const asleep = () => sleepCandidates(registry.list(), Date.now(), 10 * MIN, idle);
+
+  it('not right after a long turn (it has no output, only what it says), and after the quiet time it is', () => {
+    // An hour of work, a line now and then: the quiet time counts from the last of them, not from its start.
+    for (let i = 0; i < 12; i++) {
+      vi.setSystemTime(Date.now() + 5 * MIN);
+      made.onActivity!();
+    }
+    expect(asleep()).toEqual([]);
+    vi.setSystemTime(Date.now() + 9 * MIN);
+    expect(asleep()).toEqual([]);
+    vi.setSystemTime(Date.now() + 2 * MIN);
+    expect(asleep()).toEqual(['c']);
+  });
+
+  it('an open Chat page doesn’t keep it awake (a message wakes it, as opening the terminal does)', () => {
+    expect(registry.followChat('c', () => {})).not.toBeNull();
+    vi.setSystemTime(NOW + 11 * MIN);
+    expect(asleep()).toEqual(['c']);
+  });
+});
+
 describe('sleepAfterMs', () => {
   it('0 = never; ten minutes by default; nothing shorter than five (a sleep is recorded, so the Terminal tab wakes it)', () => {
     expect(DEFAULT_SLEEP_AFTER_MINUTES).toBe(10);
@@ -88,7 +166,7 @@ describe('stillAtWork — idle means idle: a quiet Claude still doing something 
     const live = vi.fn(() => 'idle' as const);
     const backgroundCommands = vi.fn(() => 2);
     expect(await stillAtWork(p, idle({ live, backgroundCommands }))).toBe('2 background commands it started are still running');
-    expect(live).toHaveBeenCalledWith('s1', 42);
+    expect(live).toHaveBeenCalledWith('s1', 42, Date.parse(p.startedAt));
     expect(backgroundCommands).toHaveBeenCalledWith('s1', Date.parse(p.startedAt));
   });
 
@@ -111,6 +189,26 @@ describe('stillAtWork — idle means idle: a quiet Claude still doing something 
   it('sleepPlan: the ones to stop, and why each other one stays', async () => {
     const plan = await sleepPlan([p, { ...p, id: 's2' }], idle({ shown: (id) => (id === 's2' ? 'working' : 'idle') }));
     expect(plan).toEqual({ sleep: ['s1'], awake: [{ id: 's2', why: 'its Claude is working' }] });
+  });
+});
+
+describe('putToSleep: one after the other, each looked at again just before its own stop', () => {
+  it('one you wrote to while the ones before it were being stopped stays awake', async () => {
+    let quiet = ['a', 'b', 'c'];
+    const stopped: string[] = [];
+    const stop = async (id: string) => {
+      stopped.push(id);
+      quiet = ['c'];
+    };
+    expect(await putToSleep(['a', 'b', 'c'], { quiet: async () => quiet, stop })).toEqual(['a', 'c']);
+    expect(stopped).toEqual(['a', 'c']);
+  });
+
+  it('a host that can’t be asked: nothing is stopped', async () => {
+    const stop = vi.fn(async () => {});
+    const quiet = async () => Promise.reject(new Error('the PTY host is busy'));
+    expect(await putToSleep(['a'], { quiet, stop })).toEqual([]);
+    expect(stop).not.toHaveBeenCalled();
   });
 });
 

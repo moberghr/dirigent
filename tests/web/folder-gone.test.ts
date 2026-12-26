@@ -67,6 +67,15 @@ describe('FolderGone', () => {
     act(() => button('Forget session…').click());
     expect(onForget).toHaveBeenCalledTimes(1);
   });
+
+  it('says what returns with the folder: its terminal, or its Chat', () => {
+    const says = (over: Partial<SessionSummary>) => {
+      act(() => root.render(createElement(FolderGone, { session: session({ folderGone: true, ...over }), onForget: vi.fn() })));
+      return container.textContent;
+    };
+    expect(says({})).toContain('Put it back and the terminal returns');
+    expect(says({ runsIn: 'chat' })).toContain('Put it back and the Chat returns');
+  });
 });
 
 describe('DeleteSessionModal for a session whose folder is gone', () => {

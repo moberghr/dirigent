@@ -1,6 +1,6 @@
 import { getCommentFileStore } from '../comments/comment-file-store.js';
 import { report } from '../platform/report.js';
-import { ensurePty, peekPty } from '../pty/pty-pool.js';
+import { chatIsUp, ensurePty, peekPty } from '../pty/pty-pool.js';
 import {
   hasSetupStarter,
   setPendingStart,
@@ -49,6 +49,8 @@ export async function startSessionWithPrompt(sessionId: string, prompt: string, 
   const first = note && !prompt.includes(note) ? withNote(prompt, note) : prompt;
   if (!(await ensurePty(sessionId, { initialPrompt: first, ...(opts.images?.length ? { pasteImages: opts.images } : {}) })))
     throw new Error('could not start the session');
+  // In Chat nobody sees it end at once: that is no start, and says why.
+  await chatIsUp(sessionId);
   return 'started';
 }
 

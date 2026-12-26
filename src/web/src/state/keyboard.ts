@@ -305,17 +305,25 @@ export function useLeaderWait(): LeaderWait | null {
 
 // ---- The dispatcher ---------------------------------------------------------------------------------------
 
-/** A field the user types into — not the terminal's textarea, which is where the defaults must fire. */
-function focusIn(): { field: boolean; terminal: boolean } {
+/**
+ * A field the user types into — not the terminal's textarea, which is where the defaults must fire. Nor a Chat's message box,
+ * which has the keyboard on that session's page as the terminal has on another's.
+ */
+function focusIn(): { field: boolean; terminal: boolean; chat: boolean } {
   const el = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
-  if (!el) return { field: false, terminal: false };
-  if (el.classList?.contains('xterm-helper-textarea')) return { field: false, terminal: true };
+  if (!el) return { field: false, terminal: false, chat: false };
+  const chat = !!el.classList?.contains('wd-chat-composer-text');
+  if (chat || el.classList?.contains('xterm-helper-textarea')) return { field: false, terminal: true, chat };
   const field = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable;
-  return { field, terminal: false };
+  return { field, terminal: false, chat };
 }
 
+/** On a Mac, Option with a key types a character (`ß`, a Polish `ą`, or a dead key): text in a message, not a shortcut. */
+const typesWithOption = (e: KeyboardEvent): boolean =>
+  mac && e.altKey && !e.ctrlKey && !e.metaKey && (e.key.length === 1 || e.key === 'Dead');
+
 /** Try the commands bound to a binding; true when one handled the key. */
-function fire(text: string, e: KeyboardEvent, at: { field: boolean; terminal: boolean; modal: boolean; bare: boolean }): boolean {
+function fire(text: string, e: KeyboardEvent, at: { field: boolean; terminal: boolean; modal: () => boolean; bare: boolean }): boolean {
   const app = inApp();
   for (const id of byBinding.get(text) ?? []) {
     if (losers.get(id)?.has(text)) continue;
@@ -328,7 +336,7 @@ function fire(text: string, e: KeyboardEvent, at: { field: boolean; terminal: bo
       if (o.enabled === false) continue;
       if (at.field && (at.bare || !o.inFields)) continue;
       if (at.terminal && at.bare) continue;
-      if (at.modal && !o.overModal) continue;
+      if (!o.overModal && at.modal()) continue;
       if (r.handler.current(e) === false) continue;
       return true;
     }
@@ -365,7 +373,9 @@ export function dispatchKey(e: KeyboardEvent): void {
   const chords = chordsOf(e as KeyEventLike, mac);
   if (chords.length === 0) return;
   const focus = focusIn();
-  const modal = modalOpen();
+  // Looks through the whole page, so not for a key that is only typing.
+  let isModal: boolean | undefined;
+  const modal = (): boolean => (isModal ??= modalOpen());
 
   if (pending !== null) {
     if (e.code === 'Escape') {
@@ -386,7 +396,9 @@ export function dispatchKey(e: KeyboardEvent): void {
     return cancelLeader();
   }
 
-  if (keymap.leader && chords.includes(keymap.leader) && !modal && !focus.field) {
+  if (focus.chat && typesWithOption(e)) return;
+
+  if (keymap.leader && chords.includes(keymap.leader) && !focus.field && !modal()) {
     stop(e);
     return waitLeader([]);
   }
@@ -432,6 +444,14 @@ export interface ShortcutRow {
   label: string;
 }
 
+const CHAT_KEYS: Array<[keys: string[], label: string]> = [
+  [['Mod+KeyF'], 'Find in the conversation'],
+  [['F6', 'Shift+F6'], 'To the next part, or back: the conversation, what runs, what it asks, the message box'],
+  [['Shift+Tab'], 'In the message box: the next permission mode'],
+  [['ArrowUp'], 'In an empty message box: your last message'],
+  [['Escape'], 'In the message box: stop what it does'],
+];
+
 /**
  * The shortcuts overlay: every command that has a key here, by its group, in the keymap's order. Alt+1…9 is one row.
  * A command without a key is left out (the command palette has it).
@@ -455,8 +475,10 @@ export function shortcutGroups(): Array<{ title: string; rows: ShortcutRow[] }> 
     const keys = liveBindings(c.id).map((b) => labelOf(b.text, true));
     if (keys.length) add(c.group, { keys, label: c.title });
   }
-  // Not a keymap command: the terminal catches it itself (PtyView, `isDictationShortcut`).
-  add('Session', { keys: [dictationShortcutText(mac)], label: 'Dictate into its terminal (Terminal tab)' });
+  // Not a keymap command: the terminal and Chat catch it themselves (`isDictationShortcut`).
+  add('Session', { keys: [dictationShortcutText(mac)], label: 'Dictate into its terminal, or its message box in Chat' });
+  // Nor these: they are the Chat page's own (ChatView.tsx, ChatComposer.tsx).
+  for (const [keys, label] of CHAT_KEYS) add('Chat', { keys: keys.map((k) => labelOf(k, true)), label });
   return [...groups].map(([title, rows]) => ({ title, rows }));
 }
 

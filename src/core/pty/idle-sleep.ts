@@ -67,7 +67,7 @@ export interface SleepChecks {
   /** The status the dashboard shows (transcript activity after a missed hook reads as working). */
   shown: (id: string) => 'working' | 'needs_input' | 'idle' | null;
   /** Claude Code's own state for the PTY's process: busy while a background agent it started runs, waiting at a dialog. */
-  live: (id: string, pid: number) => 'busy' | 'idle' | 'waiting' | 'shell' | null;
+  live: (id: string, pid: number, sinceMs: number) => 'busy' | 'idle' | 'waiting' | 'shell' | null;
   /** Background commands (a build, tests, a dev server) its conversation started since `sinceMs` and that haven't ended. */
   backgroundCommands: (id: string, sinceMs: number) => number;
   /** What runs from its folders (a dev server, a watcher), named; [] for nothing. Throws when it can't tell. */
@@ -97,14 +97,15 @@ export async function stillAtWork(p: Pick<PtyInfo, 'id' | 'pid' | 'startedAt'>, 
     const shown = c.shown(p.id);
     if (shown === 'working') return 'its Claude is working';
     if (shown === 'needs_input') return 'it waits for your answer';
-    const live = c.live(p.id, p.pid);
+    const since = Date.parse(p.startedAt) || 0;
+    const live = c.live(p.id, p.pid, since);
     if (live === 'busy') return 'Claude Code says it is busy (a background agent it started, perhaps)';
     if (live === 'waiting') return 'Claude Code says it is waiting at a dialog';
     if (live === 'shell') return 'Claude Code says a background command it started is still running';
     // Reported: a session started with a prompt on a second account stopped at "do you trust this folder?", was put
     // to sleep five minutes later, and came back empty: the prompt was gone and nothing said so.
     if (!c.resumable(p.id)) return NOT_RESUMABLE;
-    const open = c.backgroundCommands(p.id, Date.parse(p.startedAt) || 0);
+    const open = c.backgroundCommands(p.id, since);
     if (open > 0) return `${open} background command${open === 1 ? '' : 's'} it started ${open === 1 ? 'is' : 'are'} still running`;
     const running = await c.runningFrom(p.id);
     if (running.length)
@@ -128,4 +129,22 @@ export async function sleepPlan(
     else sleep.push(p.id);
   }
   return { sleep, awake };
+}
+
+/**
+ * Stop the planned ones, one after the other; the ones it stopped. That takes seconds each, so every one is looked at again
+ * just before its own stop: one you opened or wrote to since the plan stays awake, as do all while the host can't be asked.
+ */
+export async function putToSleep(
+  ids: readonly string[],
+  io: { quiet: () => Promise<readonly string[]>; stop: (id: string) => Promise<void> },
+): Promise<string[]> {
+  const slept: string[] = [];
+  for (const id of ids) {
+    const quiet = await io.quiet().catch((): string[] => []);
+    if (!quiet.includes(id)) continue;
+    await io.stop(id);
+    slept.push(id);
+  }
+  return slept;
 }

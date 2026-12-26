@@ -8,7 +8,9 @@
  * label ("3 files · +52 −8") is returned instead so the UI never blocks on
  * an external binary.
  */
+import { launchFor } from '../platform/batch-launch.js';
 import { internalRunEnv } from '../platform/internal-run.js';
+import { shellEnv } from '../platform/shell-env.js';
 import spawn from '../platform/spawn.js';
 import path from 'node:path';
 import { computeRangeDiff } from './diff-pipeline.js';
@@ -173,6 +175,15 @@ export function runInternalReadOnly(prompt: string, cwd: string, timeoutMs: numb
   return lanes[lane](() => runNow(prompt, timeoutMs, command));
 }
 
+/** The agents of the runs going now, by pid. */
+const running = new Set<number>();
+
+/**
+ * The runs of ours going now: a session's own review and its plan's critic have the session's folder as their working
+ * folder, so they are listed among its agents, and are none of yours in another terminal (`runsOutside`).
+ */
+export const internalRunPids = (): ReadonlySet<number> => running;
+
 function runNow(
   prompt: string,
   timeoutMs: number,
@@ -188,17 +199,23 @@ function runNow(
     let out = '';
     let child: ReturnType<typeof spawn>;
     try {
+      // Tagged by work, whatever the agent's command says. No lookup in the working folder, as a batch file gets it (spawn.ts).
+      const env = shellEnv({ ...run.env, ...internalRunEnv() });
+      // What npm's `claude.cmd` starts, not that file, so that the pid is the agent's own, not a cmd.exe's (`internalRunPids`).
+      // Any other batch file `launchFor` refuses is started as it is.
+      const launch = launchFor(run.cmd, run.args, { env, cwd: run.cwd });
+      const { cmd, args } = 'refused' in launch ? run : launch;
       // Text-only, no tools, neutral cwd, tagged internal (so it doesn't
       // trip work's own hooks) — the agent's oneShot.command.
-      child = spawn(run.cmd, run.args, {
-        stdio: ['pipe', 'pipe', 'ignore'],
-        windowsHide: true,
-        cwd: run.cwd,
-        env: { ...run.env, ...internalRunEnv() }, // tagged by work, whatever the agent's command says
-      });
+      child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, cwd: run.cwd, env });
     } catch {
       finish(null);
       return;
+    }
+    const { pid } = child;
+    if (pid) {
+      running.add(pid);
+      child.on('exit', () => running.delete(pid));
     }
     const timer = setTimeout(() => {
       // The whole tree: on Windows the agent may be a .cmd shim, and killing

@@ -126,6 +126,8 @@ export function sessionWire(s: WorktreeSession, opts: SessionWireOptions = {}): 
     commentCount: meta.commentCount,
     claudeCount: meta.claudeCount,
     ptyStatus: opts.ptyLive ? (opts.ptyLive(id) ? 'running' : 'idle') : meta.ptyStatus,
+    // An archived one too: its conversation is still read in the form it had, and a Restore brings it back in it.
+    ...(s.runsIn === 'chat' ? { runsIn: 'chat' as const } : {}),
     lastActivity: shadowed ? null : meta.lastActivity,
     // A running Claude is open even when it writes nothing (idle at its prompt).
     activityState: shadowed

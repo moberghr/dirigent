@@ -8,7 +8,7 @@ The lookup page. For what things do, see [features.md](features.md).
 
 ## Keyboard
 
-`Ctrl+/` shows these in the app. They all work from inside a terminal too. On a Mac, read `Ctrl` as `⌘` and `Alt` as `⌥`. Letters are the letter they type on your keyboard; other keys are the physical key, so `Alt+]` is `Alt+Đ` on a Croatian keyboard.
+`Ctrl+/` shows these in the app. They all work from inside a terminal too, except those [in a Chat](#in-a-chat). On a Mac, read `Ctrl` as `⌘` and `Alt` as `⌥`. Letters are the letter they type on your keyboard; other keys are the physical key, so `Alt+]` is `Alt+Đ` on a Croatian keyboard.
 
 Every key can be changed in **Settings → Keyboard** (Record, remove, Reset), or by hand in `config.json`'s `keys`.
 
@@ -35,10 +35,20 @@ Every key can be changed in **Settings → Keyboard** (Record, remove, Reset), o
 | `Ctrl+3` | PR | `Ctrl+7` | Branches (when it worked on more than one) |
 | `Ctrl+4` | Code | `Alt+S` | Ship (push, PR, merge) |
 | `Ctrl+T` | Search its code (in the app; in a browser, the Code tab's button) | `F2` | Rename |
-| `⌘'` / `Ctrl+'` | Dictate into its terminal | `Alt+↑` / `↓` | Move it up / down the list |
+| `⌘'` / `Ctrl+'` | Dictate into its terminal, or its message box in Chat | `Alt+↑` / `↓` | Move it up / down the list |
 | `Alt+H` | Focus mode: only this session (no top bar, no list) | | |
 
 In a browser, where `Ctrl+1…7` belongs to the browser's own tabs, the session's tabs are `Alt+Shift+1…7`. The key of a tab that isn't shown (PR without a PR) does nothing.
+
+### In a Chat
+
+| Key | |
+|:---|:---|
+| `Ctrl+F` | Find in the conversation |
+| `F6` / `Shift+F6` | To the next part, or back: the conversation, what runs, what it asks, the message box |
+| `Shift+Tab` | In the message box: the next permission mode |
+| `↑` | In an empty message box: your last message |
+| `Esc` | In the message box: stop what it does |
 
 ### In a diff, and in a review
 
@@ -202,6 +212,7 @@ Most are on the **Settings** page, where every setting shows its default, and `d
 | `plan` | Plan before building: `mode` (`off`, `data-model` or `always`; default `off`), `critic` (a second agent reads each plan first; default on), and per repo `modes` and `paths` (extra globs for what counts as the data model). Settings → Plans and a repo's Settings panel; `dirigent config repo <alias> --set planMode=always`. |
 | `sleepIdleAfterMinutes` | When an idle agent with nobody at its terminal is stopped to free memory (default 10, at least 5; 0 = never). Never one that is working, waiting on you, or has a background command, sub-agent or dev server running. |
 | `time` | The Time tab: hours a day, tickets for gaps and days off, Tempo and Outlook settings. |
+| `chat` | `newSessions`: where a session you make in the dashboard runs first, `terminal` (default) or `chat`. Each session can be switched in its first tab. |
 | `aiCommand`, `aiCommandFlags` | The agent new sessions run (default Claude Code); its flags are *file only*. |
 | `claudePlugins` | The Claude Code plugins installed along with Dirigent's own (default `["mtk"]`; `[]` for only Dirigent's own). |
 | `sessionFolders` | Experimental, off by default: every new session is a folder of repos (a single repo too), so **Add a repo…** works on all of them. |

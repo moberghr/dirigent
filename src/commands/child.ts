@@ -10,6 +10,7 @@ import { sendHowText } from '../core/sessions/session-control.js';
 import { readStatus } from '../core/status/session-status.js';
 import type { SendWire } from '../core/api-types.js';
 import { answerSession } from './shared/answer-session.js';
+import { inChat } from './shared/runs-in-chat.js';
 
 /**
  * `dirigent child` — a coordinating session's own sessions (session-children.ts): `spawn` one on a new branch with its
@@ -50,7 +51,7 @@ export const childCommand: CommandModule = {
       .option('choose', {
         type: 'string',
         array: true,
-        describe: 'answer: its question — an option number or your words, once per question',
+        describe: 'answer: its question — an option number or your words, once per question (in Chat also several: 1,3)',
       })
       .option('json', { type: 'boolean', default: false, describe: 'Print the result as JSON' }),
   handler: async (argv) => {
@@ -133,7 +134,7 @@ export const childCommand: CommandModule = {
         from: myId,
       });
       if (!r.ok) return fail(r.error);
-      console.log(`${label(child)}: ${sendHowText(r.body.how, r.body.held, r.body.repeat)}`);
+      console.log(`${label(child)}: ${sendHowText(r.body.how, r.body.held, { inChat: inChat(child), repeat: r.body.repeat })}`);
       return;
     }
 

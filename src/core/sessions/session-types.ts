@@ -61,6 +61,20 @@ export interface WorktreeSession {
   title?: string;
   /** You asked to keep it once its PR merges (the rail menu, `dirigent keep`): the PR watch and Ship's merge don't archive it. */
   keepAfterMerge?: boolean;
+  /** Its agent runs in Chat (Dirigent's own page, no terminal); absent: in the Terminal, as every row from before. */
+  runsIn?: 'chat';
+  /** The conversation it used last, as its agent's hooks said (`dirigent hook session-start` / `turn-start`). A Chat one is
+   *  resumed by this id; a Terminal one with the resume flag, as without a record (agents/claude/conversation.ts). */
+  conversation?: SessionConversation;
+}
+
+/** The conversation a session is in with its agent (WorktreeSession.conversation). */
+export interface SessionConversation {
+  /** The agent's own id for it, a UUID (`isConversationId`, platform/ai-launcher.ts). */
+  id: string;
+  /** It was in Chat once: Claude Code's `--continue` passes over a conversation held without a terminal, so from then on
+   *  it is resumed by its id. Stays while the id does. */
+  chat?: true;
 }
 
 /** How a session folder's instructions file is made (WorktreeSession.instructions). */

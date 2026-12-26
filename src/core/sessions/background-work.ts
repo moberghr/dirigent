@@ -62,7 +62,7 @@ export async function stopBackgroundWork(
 ): Promise<{ stopped: { pid: number; what: string }[] } | { error: string }> {
   if (!agents.length) return { error: 'its agent isn’t running' };
   if (agents.some((a) => a.state !== 'shell' && a.state !== 'idle'))
-    return { error: 'its agent is in the middle of a turn or waiting on you: stop them from its terminal, or wait for the turn to end' };
+    return { error: 'its agent is in the middle of a turn or waiting on you: stop them there, or wait for the turn to end' };
   const rows = await io.tree();
   const found = agents.flatMap((a) => backgroundProcesses(a.pid, rows, toolShell));
   if (!found.length) return { stopped: [] };

@@ -40,7 +40,17 @@ export function pythonShimOf(text: string, batchPath: string): { cmd: string; pr
 }
 
 /**
- * A batch file that starts a Node script with its arguments — npm's shims (`claude.cmd`: `"%_prog%"
+ * npm's shim of a package that brings its own program (Claude Code's `claude.cmd` now): its one command is
+ * `"%dp0%\node_modules\…\claude.exe" %*`, with no node. That program. Only npm's, whose shims set `%dp0%` and nothing
+ * else: a batch file you wrote around a program may set something for it first.
+ */
+export function exeShimOf(text: string, batchPath: string): string | null {
+  const m = /^"%dp0%\\([^"%]+\.exe)"\s+%\*\s*$/im.exec(text);
+  return m && path.win32.resolve(path.win32.dirname(batchPath), m[1]);
+}
+
+/**
+ * A batch file that starts a Node script with its arguments — npm's shims (an older Claude Code's `claude.cmd`: `"%_prog%"
  * "%dp0%\node_modules\…\cli.js" %*`, `%_prog%` being the node.exe beside it or `node`), or `node "%~dp0x.cjs" %*`:
  * the script, and the node.exe beside the shim it would prefer.
  */
@@ -96,8 +106,8 @@ function nodeFor(localNode: string, env: NodeJS.ProcessEnv, io: LaunchIo): strin
 /**
  * What starts `cmd` on Windows: `file` with `pre` before the caller's arguments. `batch` when that is still a
  * batch file (cmd.exe will parse the arguments) — judged on the file that really starts: a path without an
- * extension resolves as Windows would (`C:\npm\claude` is `claude.cmd`), and a Python or Node shim is skipped for
- * its interpreter only when that interpreter is a real program (`nodeFor`). Null when PATH has no such program.
+ * extension resolves as Windows would (`C:\npm\claude` is `claude.cmd`), npm's shim of an .exe is skipped for it, and
+ * a Python or Node shim for its interpreter only when that is a real program (`nodeFor`). Null when PATH has no such program.
  * Looked up on PATH at every call — never the working folder (`whereOnPath`), never a remembered miss.
  */
 export type Program = { file: string; pre: string[]; batch: boolean };
@@ -110,6 +120,8 @@ export function programFor(cmd: string, io: LaunchIo = {}): Program | null {
   const exists = io.exists ?? fs.existsSync;
   const py = text ? pythonShimOf(text, file) : null;
   if (py && exists(py.cmd) && !isBatchFile(py.cmd)) return { file: py.cmd, pre: py.pre, batch: false };
+  const exe = text ? exeShimOf(text, file) : null;
+  if (exe && exists(exe)) return { file: exe, pre: [], batch: false };
   const js = text ? nodeShimOf(text, file) : null;
   if (js && exists(js.script)) {
     const node = nodeFor(js.localNode, env, io);
@@ -120,9 +132,9 @@ export function programFor(cmd: string, io: LaunchIo = {}): Program | null {
 
 /**
  * How to start `cmd` with `args` on Windows: by the absolute file PATH gives it — never the working folder
- * (`whereOnPath`, program-path.ts; not found: a path that fails as not installed) —, through its interpreter (a
- * Python module's or a Node script's batch shim), or refused (another batch file that would get cmd.exe's special
- * characters). Off Windows, as given.
+ * (`whereOnPath`, program-path.ts; not found: a path that fails as not installed) —, what its batch shim starts (an
+ * .exe, or the interpreter of a Python module or a Node script), or refused (another batch file that would get
+ * cmd.exe's special characters). Off Windows, as given.
  */
 export function launchFor(cmd: string, args: string[], io: LaunchIo = {}): Launch {
   const platform = io.platform ?? process.platform;

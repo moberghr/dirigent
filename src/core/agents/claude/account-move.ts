@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { WorktreeSession } from '../../sessions/session-types.js';
+import { isConversationId } from '../../platform/ai-launcher.js';
 import { loadConfig } from '../../platform/config.js';
 import { isOwnCheckout } from '../../worktree/own-checkout.js';
 import type { AccountInfo, AgentAccounts } from '../types.js';
@@ -14,7 +15,8 @@ import { encodeProjectDir, projectsRootOf, sessionRunFolders } from './activity.
  * its Claude runs in, what is in `<from>/projects/<encoded cwd>/` — transcripts, subagents, memory — goes to the same
  * place under `<to>/projects/`, merged with what is there. Nothing is overwritten: a file the target already has under the
  * same name stays the one with the newer write, and the other is kept beside it under a suffix. A move that fails part
- * way puts back what it moved.
+ * way puts back what it moved. From a repo's own checkout, which others use too, only the session's own conversation goes:
+ * the one it is recorded to be in, else the newest.
  */
 
 export interface MoveResult {
@@ -165,30 +167,36 @@ function undo(steps: Step[]): { restored: string[]; stuck: string[] } {
 }
 
 /**
- * The newest conversation of a projects folder — the `<id>.jsonl` `--continue` resumes — and its `<id>/` folder
- * (subagents, tool results) when there is one: what is this session's in a folder other conversations share.
+ * The session's conversation in a projects folder other conversations share: its `<id>.jsonl`, and its `<id>/` folder
+ * (subagents, tool results) when there is one. The one it is recorded to be in, when that is there: a review, or your own
+ * Claude in that folder, may have written later. Else the newest, which `--continue` resumes.
  */
-function latestConversation(dir: string): string[] {
+function ownConversation(dir: string, recorded: string | undefined): string[] {
+  const file = isConversationId(recorded) && exists(path.join(dir, `${recorded}.jsonl`)) ? `${recorded}.jsonl` : newestIn(dir);
+  if (!file) return [];
+  const id = file.slice(0, -'.jsonl'.length);
+  return [file, ...(isDir(path.join(dir, id)) ? [id] : [])];
+}
+
+function newestIn(dir: string): string | null {
   let best: { name: string; at: number } | null = null;
   for (const name of fs.readdirSync(dir)) {
     if (!name.endsWith('.jsonl')) continue;
     const at = mtime(path.join(dir, name));
     if (!best || at > best.at) best = { name, at };
   }
-  if (!best) return [];
-  const id = best.name.slice(0, -'.jsonl'.length);
-  return [best.name, ...(isDir(path.join(dir, id)) ? [id] : [])];
+  return best && best.name;
 }
 
 /**
  * Move a session's conversations from the account folder `fromDir` to `toDir` (each an account's `CLAUDE_CONFIG_DIR`, or
  * `~/.claude`). `tag` names the account they came from, for the suffix of a file kept beside one of the same name.
  * `onlyLatest`: a folder others share (a repo's own checkout, where every Claude run there keeps its conversations and
- * memory): only this session's conversation goes — the newest transcript and its folder per folder —, never the rest.
- * Throws an AccountMoveError after putting back what was moved.
+ * memory): only this session's conversation goes — per folder the one it is recorded to be in, else the newest, with its
+ * folder —, never the rest. Throws an AccountMoveError after putting back what was moved.
  */
 export function moveConversations(
-  session: Pick<WorktreeSession, 'paths' | 'isGroup'>,
+  session: Pick<WorktreeSession, 'paths' | 'isGroup' | 'conversation'>,
   fromDir: string,
   toDir: string,
   tag = 'old',
@@ -208,7 +216,7 @@ export function moveConversations(
       const dst = path.join(projectsRootOf(toDir), name);
       if (opts.onlyLatest) {
         // Not the folder: its own conversation alone, into the target's folder of that name (made when missing).
-        for (const entry of latestConversation(src)) {
+        for (const entry of ownConversation(src, session.conversation?.id)) {
           at = path.join(src, entry);
           mergeInto(path.join(src, entry), path.join(dst, entry), tag, steps, moved);
         }

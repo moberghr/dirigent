@@ -7,10 +7,13 @@ import { sessionIdFor } from '../../../../src/core/sessions/session-id.js';
 
 vi.mock('../../../../src/core/platform/process.js', async (orig) => ({
   ...(await orig<typeof import('../../../../src/core/platform/process.js')>()),
-  processTable: vi.fn(() => new Map<number, string>()),
   bootTime: vi.fn(() => 1_000_000),
 }));
-import { processTable } from '../../../../src/core/platform/process.js';
+vi.mock('../../../../src/core/platform/pid-names.js', async (orig) => ({
+  ...(await orig<typeof import('../../../../src/core/platform/pid-names.js')>()),
+  pidNames: { now: vi.fn(() => new Map<number, string>()) },
+}));
+import { pidNames, UNTOLD } from '../../../../src/core/platform/pid-names.js';
 import { agentsBySession as claudesBySession, summarizeAgents as summarizeClaudes } from '../../../../src/core/sessions/live-agents.js';
 import { aliveOnly, parseLiveClaude, readLiveClaudes } from '../../../../src/core/agents/claude/live.js';
 import type { LiveAgent as LiveClaude } from '../../../../src/core/agents/types.js';
@@ -90,6 +93,11 @@ describe('aliveOnly', () => {
     const list = [claude(1), claude(2), claude(3), claude(4)];
     expect(aliveOnly(list, table, 1_000_000).map((c) => c.conversationId)).toEqual(['c1', 'c2']);
   });
+
+  it('believes one that runs and whose program couldn’t be told, unless it is from before this boot', () => {
+    const list = [claude(1), claude(1, { conversationId: 'old', startedAt: 10 })];
+    expect(aliveOnly(list, new Map([[1, UNTOLD]]), 1_000_000).map((c) => c.conversationId)).toEqual(['c1']);
+  });
 });
 
 describe('summarizeClaudes', () => {
@@ -157,11 +165,18 @@ describe('readLiveClaudes', () => {
     fs.writeFileSync(path.join(dir, '12.json'), JSON.stringify({ pid: 12, sessionId: 's12', cwd: '/wt/b', startedAt: 2_000_000 }));
     fs.writeFileSync(path.join(dir, '13.json'), '{ half written');
     fs.writeFileSync(path.join(dir, '11.abc.key'), 'not a session file');
-    vi.mocked(processTable).mockReturnValue(new Map([[11, 'claude.exe']]));
+    vi.mocked(pidNames.now).mockReturnValue(new Map([[11, 'claude.exe']]));
     expect(readLiveClaudes(dir, 1).map((c) => c.pid)).toEqual([11]);
+    // Only the ones with a process file are asked about, all at once; with the caller's own table nobody is.
+    expect(vi.mocked(pidNames.now).mock.lastCall).toEqual([[11, 12]]);
+    vi.mocked(pidNames.now).mockClear();
+    expect(readLiveClaudes(dir, 1, new Map([[12, 'node']])).map((c) => c.pid)).toEqual([12]);
+    expect(pidNames.now).not.toHaveBeenCalled();
   });
 
   it('is empty when the folder does not exist', () => {
+    vi.mocked(pidNames.now).mockClear();
     expect(readLiveClaudes(path.join(dir, 'missing'), 99)).toEqual([]);
+    expect(pidNames.now).not.toHaveBeenCalled();
   });
 });

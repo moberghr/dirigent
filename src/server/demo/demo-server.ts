@@ -39,6 +39,7 @@ import type {
   UpdateWire,
   ReleaseNote,
   SessionHistoryWire,
+  SessionShownWire,
   PrStartWire,
   UsageWire,
   AccountsWire,
@@ -53,7 +54,8 @@ import { DEMO_NO_LOGIN, demoConnections } from './demo-connections.js';
 import { demoUsage } from './demo-usage.js';
 import { dayKey } from '../../core/conversations/work-time-view.js';
 import { parsePoint } from '../../core/diff/diff-points.js';
-import { demoCodeFile, demoCodeFiles, demoCodeSearch } from './demo-code.js';
+import { demoCodeFile, demoCodeFiles, demoCodeSearch, demoNamedFile } from './demo-code.js';
+import { imageExtension, MAX_PASTED_IMAGE_BYTES } from '../../core/sessions/image-kind.js';
 import { DEFAULT_PROMPTS } from '../../core/sessions/saved-prompts.js';
 import { buildStamp } from '../../core/platform/build-stamp.js';
 import { cleanOrder } from '../../core/rail/session-order.js';
@@ -79,6 +81,7 @@ import { parsePrRef } from '../../core/pr/pr-ref.js';
 import { DemoRepoError } from './demo-repos.js';
 import { createDemoSettings, mountDemoSettings } from './demo-settings.js';
 import { mountDemoPlans } from './demo-plan.js';
+import { mountDemoChat, type DemoPicture } from './demo-chat.js';
 import type { PlanMode } from '../../core/plan/plan-types.js';
 
 /**
@@ -95,6 +98,10 @@ import type { PlanMode } from '../../core/plan/plan-types.js';
  * a comment gets a reply, Create PR opens one whose checks go green,
  * Merge merges, and the scripted day moves on while you watch.
  */
+
+/** What the real terminal says of a session in Chat (terminal-ws.ts). */
+const NO_TERMINAL =
+  'this session runs in Chat, without a terminal: switch it to Terminal (in its first tab, or with `dirigent attach --terminal`)';
 
 export interface DemoServerOptions {
   webRoot: string;
@@ -277,11 +284,18 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
   // The pane beside a session's terminal: its made-up Diff, Code and Review open there (in memory, as dirigent web's);
   // a file is never shown (its files are made up).
   // Its own small map: core/sessions/shown-file.ts reads files, which the demo never loads (demo-separation.test.ts).
-  const paneViews = new Map<string, { tab: 'diff' | 'code' | 'review'; at: string }>();
+  type Pane = NonNullable<SessionShownWire['pane']>;
+  const paneViews = new Map<string, Pane>();
+  const paneChanged = (sessionId: string) => broadcast({ event: 'session-show-changed', data: { sessionId } });
   const panes = {
     pane: (id: string) => paneViews.get(id) ?? null,
-    open: (id: string, tab: 'diff' | 'code' | 'review') => void paneViews.set(id, { tab, at: new Date(scenario.clockMs()).toISOString() }),
-    close: (id: string) => void paneViews.delete(id),
+    open: (id: string, tab: Pane['tab'], place?: Pane['place']) => {
+      paneViews.set(id, { tab, at: new Date(scenario.clockMs()).toISOString(), ...(place && { place }) });
+      paneChanged(id);
+    },
+    close: (id: string) => {
+      if (paneViews.delete(id)) paneChanged(id);
+    },
   };
   const known = (id: string) => scenario.list().some((x) => x.id === id);
   app.get('/api/sessions/:id/show', (c) =>
@@ -290,10 +304,17 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
   app.post('/api/sessions/:id/show', async (c) => {
     const id = c.req.param('id');
     if (!known(id)) return notFound(c);
-    const body = (await c.req.json().catch(() => ({}))) as { view?: unknown; close?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { view?: unknown; close?: unknown; file?: unknown; line?: unknown };
     if (body.close === true) {
       panes.close(id);
       return c.json({ shown: null, pane: null });
+    }
+    if (body.view === 'code' && typeof body.file === 'string') {
+      const r = demoRepos(id);
+      const place = r && demoNamedFile(r.repos, r.group, body.file);
+      if (!place) return c.json({ error: 'That file isn’t one the Code tab lists for this session.' }, 404);
+      panes.open(id, 'code', { ...place, ...(typeof body.line === 'number' && { line: body.line }) });
+      return c.json({ shown: null, pane: panes.pane(id) });
     }
     if (body.view === 'diff' || body.view === 'code' || body.view === 'review') {
       panes.open(id, body.view);
@@ -899,6 +920,7 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     return c.json(railView());
   });
 
+  const inChat = (id: string) => scenario.sessions.get(id)?.runsIn === 'chat';
   // Driving a session from outside (session-control-routes.ts): a message is a published comment, as for real.
   app.post('/api/sessions/:id/send', async (c) => {
     const id = c.req.param('id');
@@ -907,10 +929,15 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     const body = await json(c);
     const text = typeof body.text === 'string' ? body.text.trim() : '';
     if (!text) return c.json({ error: 'the message is empty' }, 400);
+    const sentAt = new Date(scenario.clockMs()).toISOString();
+    if (inChat(id)) {
+      chat.send(id, text);
+      return c.json({ how: 'typed', sentAt });
+    }
     const comment = store.post({ side: 'general', status: 'published', body: text });
     scenario.replyLater(id, comment.id);
     broadcast({ event: 'comments-changed', data: { sessionId: id, id: comment.id } });
-    return c.json({ how: 'typed', sentAt: new Date(scenario.clockMs()).toISOString() });
+    return c.json({ how: 'typed', sentAt });
   });
   // Nothing is ever held in the demo (message-threads.ts): its sessions' agents don't write to each other.
   app.get('/api/message-holds', (c) => c.json({ holds: [], labels: {} }));
@@ -923,17 +950,22 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
   app.get('/api/sessions/:id/last-reply', (c) =>
     scenario.comments(c.req.param('id')) ? c.json({ text: scenario.lastReply(c.req.param('id')) }) : notFound(c),
   );
-  app.get('/api/sessions/:id/screen', (c) =>
-    scenario.comments(c.req.param('id')) ? c.json({ text: scenario.screen(c.req.param('id')) }) : notFound(c),
-  );
+  app.get('/api/sessions/:id/screen', (c) => {
+    const id = c.req.param('id');
+    if (!scenario.comments(id)) return notFound(c);
+    if (inChat(id))
+      return c.json({ error: 'it runs in Chat, without a terminal, so it has no screen: `dirigent read` shows its conversation' }, 409);
+    return c.json({ text: scenario.screen(id) });
+  });
 
   app.post('/api/sessions/:id/answer', async (c) => {
     const raw = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-    // The demo's sessions ask no questions: only its permission prompts are answered.
+    // The Inbox answers permission prompts only: a question is answered where it is asked (in the demo, only in a Chat).
     if (raw && 'answers' in raw) return c.json({ error: 'No question to answer — it has moved on.' }, 409);
     const body = raw as Partial<Extract<AnswerRequest, { answer: unknown }>> | null;
     if (!body || (body.answer !== 'allow' && body.answer !== 'deny')) return c.json({ error: 'answer must be allow or deny' }, 400);
-    const error = scenario.answer(c.req.param('id'), body.answer, body.request);
+    const id = c.req.param('id');
+    const error = (inChat(id) ? chat : scenario).answer(id, body.answer, body.request);
     return error ? c.json({ error }, 409) : c.json({ ok: true });
   });
   app.get('/api/sessions/:id/ship', (c) => {
@@ -997,10 +1029,27 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     return c.json(r.wire satisfies AddRepoWire);
   });
 
-  // New worktree's pasted images: taken and forgotten (nothing is written; the demo's sessions run no agent).
+  // Pasted images, in memory only (nothing is written): a Chat message shows its own; nobody looks at New worktree's (the
+  // demo's sessions run no agent).
   let demoImages = 0;
-  app.post('/api/pasted-images', (c) => c.json({ id: `00000000-0000-4000-8000-${String(++demoImages).padStart(12, '0')}` }));
-  app.delete('/api/pasted-images/:id', (c) => c.json({ ok: true }));
+  const pictures = new Map<string, DemoPicture>();
+  app.post('/api/pasted-images', async (c) => {
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    if (bytes.length > MAX_PASTED_IMAGE_BYTES) return c.json({ error: 'image is too large' }, 413);
+    // What it is, by its bytes, as the real route judges it.
+    const kind = imageExtension(bytes);
+    if (!kind) return c.json({ error: 'not a PNG, JPEG, GIF or WebP image' }, 400);
+    const id = `00000000-0000-4000-8000-${String(++demoImages).padStart(12, '0')}`;
+    const mediaType = `image/${kind === 'jpg' ? 'jpeg' : kind}` as const;
+    pictures.set(id, { kind: 'picture', mediaType, data: Buffer.from(bytes).toString('base64') });
+    return c.json({ id });
+  });
+  app.delete('/api/pasted-images/:id', (c) => {
+    pictures.delete(c.req.param('id'));
+    return c.json({ ok: true });
+  });
+  // A session in Chat (demo-chat.ts).
+  const chat = mountDemoChat(app, scenario, (id) => pictures.get(id) ?? null);
   app.post('/api/worktrees', async (c) => {
     const body = await json(c);
     if (typeof body.target !== 'string' || !body.target) return c.json({ error: 'target is required' }, 400);
@@ -1010,7 +1059,9 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     // New worktree's More options may pick another Claude account: recorded, as the real one does (an unknown one refused).
     const account = typeof body.account === 'string' && body.account ? body.account : undefined;
     if (account !== undefined && !scenario.accounts.has(account)) return c.json({ error: `Unknown Claude Code account: ${account}` }, 400);
-    const s = scenario.create(body.target, branch, prompt, undefined, account);
+    const inChat = demoSettings.read().values['chat.newSessions'] === 'chat';
+    const s = scenario.create(body.target, branch, inChat ? undefined : prompt, undefined, account);
+    if (inChat) chat.begin(s.id, prompt);
     return c.json({ sessionId: s.id, launchDir: s.paths[0], paths: s.paths, ...(prompt ? { started: 'started' } : {}) });
   });
   // The Time tab: a month of made-up days (demo-time.ts), edits in memory.
@@ -1126,12 +1177,24 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     c.json({ error: 'Demo mode: opening local apps is simulated — there is no real worktree.' }, 501);
   app.post('/api/sessions/:id/open-editor', (c) => noLocalApps(c));
   app.post('/api/sessions/:id/open-terminal', (c) => noLocalApps(c));
-  // No real files behind the demo's terminals: no path in them exists, and none is opened.
+  // No real files behind the demo's terminals: no path in them exists, and none is opened. A Chat's are the Code tab's.
   app.post('/api/sessions/:id/terminal-paths/resolve', async (c) => {
+    const s = scenario.sessions.get(c.req.param('id'));
+    const r = s?.runsIn === 'chat' ? demoRepos(s.id) : null;
     const body: unknown = await c.req.json().catch(() => ({}));
     const asked = body && typeof body === 'object' && 'paths' in body && Array.isArray(body.paths) ? body.paths : [];
     const paths = asked.filter((p): p is string => typeof p === 'string').slice(0, 50);
-    return c.json({ results: paths.map((raw) => ({ raw, path: null, kind: 'missing', opens: null })) } satisfies TerminalPathsWire);
+    return c.json({
+      results: paths.map((raw) => {
+        const is = r && demoNamedFile(r.repos, r.group, raw);
+        if (!is) return { raw, path: null, kind: 'missing', opens: null };
+        return {
+          ...{ raw, kind: 'file', opens: 'editor' },
+          path: `~/${r.group ? `${is.repo}/` : ''}${is.path}`,
+          ...(is.line && { line: is.line }),
+        };
+      }),
+    } satisfies TerminalPathsWire);
   });
   app.post('/api/sessions/:id/terminal-paths/open', (c) => noLocalApps(c));
   app.get('/api/sessions/:id/terminal/health', (c) => c.json({ ok: true }));
@@ -1466,6 +1529,12 @@ export async function startDemoServer(opts: DemoServerOptions): Promise<DiffServ
     }
     const id = decodeURIComponent(m[1]);
     wss.handleUpgrade(req, socket, head, (ws) => {
+      // As the real bridge refuses it: said once, and not tried again.
+      if (inChat(id)) {
+        ws.send(JSON.stringify({ type: 'error', message: NO_TERMINAL, final: true }));
+        ws.close(1011);
+        return;
+      }
       ws.send(JSON.stringify({ type: 'replay', data: scenario.screen(id), cols: 120, rows: 32 }));
       const off = scenario.onTerminal(id, (data) => {
         try {

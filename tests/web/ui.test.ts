@@ -104,6 +104,10 @@ describe('Input, TextArea', () => {
     const ta = container.querySelector('textarea')!;
     expect(ta.className).toBe('wd-input wd-textarea wd-general-input');
     expect(ref.current).toBe(ta);
+    // Without a frame: the card it is in has one (a message box).
+    render(createElement(TextArea, { bare: true, className: 'wd-chat-composer-text' }));
+    expect(container.querySelector('textarea')!.className).toBe('wd-input wd-textarea wd-textarea-bare wd-chat-composer-text');
+    expect(container.querySelector('textarea')!.hasAttribute('bare')).toBe(false);
   });
 
   it('compact in a tight row: the small class, the page’s still beside it', () => {
@@ -368,9 +372,30 @@ const SHARED_CLASSES = [
   'wd-section-title-meta',
   'wd-btn-sm',
   'wd-btn-icon',
+  'wd-btn-icon-sm',
+  'wd-icon',
+  'wd-icon-full',
+  'wd-pill',
+  'wd-pill-text',
+  'wd-pill-mark',
+  'wd-ring',
+  'wd-ring-warn',
+  'wd-ring-whole',
+  'wd-ring-used',
+  'wd-popover',
+  'wd-popover-head',
+  'wd-popover-body',
+  'wd-popover-foot',
+  'wd-card',
+  'wd-card-head',
+  'wd-card-fold',
+  'wd-card-title',
+  'wd-card-actions',
+  'wd-card-body',
   'wd-segmented-btn-muted',
   'wd-input',
   'wd-textarea',
+  'wd-textarea-bare',
   'wd-select',
   'wd-input-sm',
   'wd-input-bare',
@@ -387,8 +412,8 @@ const SHARED_CLASSES = [
 const LOOK =
   /^(padding(-[a-z]+)?|font(-[a-z]+)?|line-height|letter-spacing|text-transform|color|background(-[a-z]+)?|border(-[a-z]+)*|box-shadow|height|min-height|max-height|filter|opacity)$/;
 const NAMES_SHARED = new RegExp(`\\.(${SHARED_CLASSES.join('|')})(?![\\w-])`);
-/** A selector whose subject is every button of a container (`.x button`, `.x button:hover`). */
-const BARE_BUTTON = /(^|[\s>+~])button(:[\w-]+(\([^)]*\))?)*$/;
+/** A selector whose subject is every button of a container (`.x button`, `.x button:hover`), or all there is in one's actions. */
+const BARE_BUTTON = /((^|[\s>+~])button|-actions( >)? \*)(:[\w-]+(\([^)]*\))?)*$/;
 
 /** `<file> <selector>` of each rule in `css` that gives a shared control (or every button of a container) a look. */
 function restylesOfSharedControlsIn(file: string, css: string): string[] {
@@ -440,6 +465,11 @@ describe('one implementation of each control', () => {
       'wd-btn-sm',
       'wd-input',
       'wd-select',
+      'wd-icon',
+      'wd-pill',
+      'wd-ring',
+      'wd-popover',
+      'wd-card',
       // Dialog: one look for every dialog (review.css and global.css each had one, both applied at once).
       'wd-modal-backdrop',
       'wd-modal',

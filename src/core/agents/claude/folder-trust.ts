@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { applyEnvDelta } from '../../platform/env-delta.js';
 import { atomicWriteFile, withFileLockSync } from '../../platform/fs-safe.js';
-import { accountDir, defaultAccountDir, sessionAccount } from './accounts.js';
+import { accountEnv, sessionAccount } from './accounts.js';
+import { configDirOf } from './session-plugin.js';
 import { globalConfigFile, withTrusted } from './setup-copy.js';
 import type { WorktreeSession } from '../../sessions/session-types.js';
 
@@ -79,13 +81,30 @@ export function trustFoldersIn(configFile: string, folders: readonly string[], i
   return missing;
 }
 
-/** The global config of the account a session runs on. */
+/**
+ * The global config of the account a session runs on: the one in the folder its Claude is started with, so with no accounts
+ * configured that of a `CLAUDE_CONFIG_DIR` you set yourself (`accountEnv` leaves it alone).
+ */
 export function sessionConfigFile(session: Pick<WorktreeSession, 'account'> | null): string {
-  const dir = (session ? accountDir(sessionAccount(session)) : null) ?? defaultAccountDir();
-  return globalConfigFile(dir);
+  return globalConfigFile(configDirOf(applyEnvDelta(process.env, accountEnv(sessionAccount(session)))));
 }
 
 /** Before Dirigent starts a session's Claude in `cwd`: that folder trusted on the session's account. */
 export function trustSessionFolder(session: Pick<WorktreeSession, 'account'> | null, cwd: string, io: TrustIo = realTrustIo): string[] {
   return trustFoldersIn(sessionConfigFile(session), [cwd], io);
+}
+
+const trustedIn = (configFile: string, cwd: string, io: TrustIo): boolean => isTrusted(parse(io.read(configFile)), path.resolve(cwd));
+
+/**
+ * That folder is trusted on the session's account now, by the very entry `trustSessionFolder` writes. Asked before a start
+ * in Chat: without a terminal Claude Code doesn't ask, it just runs. A config that is missing or can't be read: no.
+ */
+export function folderTrusted(session: Pick<WorktreeSession, 'account'> | null, cwd: string, io: TrustIo = realTrustIo): boolean {
+  return trustedIn(sessionConfigFile(session), cwd, io);
+}
+
+/** The same, on the account of the environment a Claude is started with: the PTY host's own starts (a restore, a restart) have no session to ask by. */
+export function folderTrustedWith(env: Readonly<NodeJS.ProcessEnv>, cwd: string, io: TrustIo = realTrustIo): boolean {
+  return trustedIn(globalConfigFile(configDirOf(env)), cwd, io);
 }

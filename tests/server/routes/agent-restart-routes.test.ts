@@ -17,19 +17,20 @@ const pty = (id: string, startedAt: string, tool = 'claude'): PtyInfo => ({
   tool,
 });
 
-function setup(lookOnly?: string, more: PtyInfo[] = []) {
+function setup(lookOnly?: string, more: PtyInfo[] = [], background: Record<string, string> = {}) {
   const restarted: string[] = [];
   const busy = new Set(['b']);
   const ptys = [pty('a', '2026-10-08T09:00:00Z'), pty('b', '2026-10-08T09:00:00Z'), pty('c', '2026-10-12T09:00:00Z'), ...more];
   const restarter = createRestarter({
     restart: async (id) => void restarted.push(id),
     busy: (id) => busy.has(id),
+    background: (id) => background[id] ?? null,
     running: (id) => ptys.some((p) => p.id === id),
   });
   const deps: AgentRestartDeps = {
     list: async () => ptys,
     installedAt: (tool) => (tool === 'claude' ? Date.parse('2026-10-11T11:12:00Z') : null),
-    busy: (id) => busy.has(id),
+    busy: (id) => busy.has(id) || id in background,
     restarter,
   };
   const app = new Hono();
@@ -71,6 +72,17 @@ describe('POST /api/agents/restart', () => {
     expect(r).toEqual({ now: ['a'], later: ['b'], failed: [] });
     expect(restarted).toEqual(['a']);
     expect(((await (await app.request('/api/agents')).json()) as AgentsWire).queued).toEqual(['b']);
+  });
+
+  it('one with a background command running: outdated and all wait for it, naming the session does not', async () => {
+    const { app, post, restarted } = setup(undefined, [], { a: 'a background command it started is still running' });
+    expect(((await (await post({ outdated: true })).json()) as RestartWire).later).toEqual(['a', 'b']);
+    expect(((await (await post({ all: true })).json()) as RestartWire).later).toEqual(['a', 'b']);
+    expect(restarted).toEqual(['c']);
+    // The dashboard counts it with those that wait.
+    expect(((await (await app.request('/api/agents')).json()) as AgentsWire).outdated.map((o) => o.busy)).toEqual([true, true]);
+    expect(((await (await post({ ids: ['a'] })).json()) as RestartWire).now).toEqual(['a']);
+    expect(restarted).toEqual(['c', 'a']);
   });
 
   it('ids and all; one not running is refused; a body that says nothing is a 400', async () => {

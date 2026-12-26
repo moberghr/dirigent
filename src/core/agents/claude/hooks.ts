@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { setUpAccounts } from './accounts.js';
+import { encodeProjectDir, sessionRunFolders } from './activity.js';
 import { pendingToolUse } from './permission.js';
 import { parseQuestions, pendingQuestions } from './questions.js';
 import { contentBlocks, readTranscriptTail } from './transcript.js';
@@ -30,13 +31,15 @@ export const CLAUDE_EVENT: Record<TurnEdge, string> = {
 /** What Claude Code sends a hook on stdin (the fields work reads). */
 interface ClaudeHookPayload {
   cwd?: string;
+  /** Every hook: the conversation's id, which its transcript is named by. A `/clear` starts one with a new id. */
+  session_id?: string;
   /** UserPromptSubmit */
   prompt?: string;
   /** Notification */
   message?: string;
   /** Notification: permission_prompt, idle_prompt, elicitation_dialog, auth_success… */
   notification_type?: string;
-  /** Stop (and others): the conversation's JSONL transcript. */
+  /** Every hook: the conversation's JSONL transcript, there or not yet (a new one's comes with its first message). */
   transcript_path?: string;
 }
 
@@ -123,7 +126,19 @@ export const claudeEvents: AgentEvents = {
     const remove = RETIRED_HOOK_OWNERS.map(toClaude).filter((r) => !kept.has(`${r.owner} ${r.event}`));
     for (const file of settingsFiles()) await inst.syncCommandHooks(add, remove, file);
   },
-  read: (edge, payload) => ({ cwd: str(asPayload(payload).cwd), status: claudeStatusEvent(edge, payload) }),
+  read: (edge, payload) => {
+    const p = asPayload(payload);
+    const conversation = str(p.session_id);
+    return { cwd: str(p.cwd), status: claudeStatusEvent(edge, payload), ...(conversation ? { conversation } : {}) };
+  },
+  // The transcript's folder is named by where Claude was started (activity.ts); `cwd` follows its `cd`. A payload without
+  // one: the session `cwd` is in, as before. (Any case: Windows gives a drive's letter in either.)
+  ownConversation: (payload, session) => {
+    const file = str(asPayload(payload).transcript_path);
+    if (!file) return true;
+    const keptFor = path.basename(path.dirname(file)).toLowerCase();
+    return sessionRunFolders(session, false).some((dir) => encodeProjectDir(dir).toLowerCase() === keptFor);
+  },
   // turn-start: stdout is added to the prompt. turn-end: `decision: block`
   // keeps Claude in the turn and feeds `reason` back to it.
   handOver: (edge, text) => (edge === 'turn-start' ? text + '\n' : JSON.stringify({ decision: 'block', reason: text }) + '\n'),

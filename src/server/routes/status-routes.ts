@@ -10,13 +10,13 @@ import { findSessionForCwd } from '../../core/comments/pending-delivery.js';
 import { sessionIdFor, findSession } from '../../core/sessions/web-state.js';
 import { markSeen, notifyKindForTransition, readStatus, recordStatusEvent } from '../../core/status/session-status.js';
 import { agentOf } from '../../core/agents/index.js';
-import { answerInPty } from '../../core/pty/pty-pool.js';
+import { answerInPty, ptyForm } from '../../core/pty/pty-pool.js';
 import type { AnswerOutcome, AnswerRefusal, AnswerSpec } from '../../core/pty/answer-keys.js';
 import { notifyDesktop } from '../../core/status/notifier.js';
 import { runStatusHooks } from '../../core/status/status-hooks.js';
 import { createPresence, type Presence } from '../presence.js';
-import type { AnswerRequest, NotifyEvent, PresenceReport, SessionQuestion } from '../../core/api-types.js';
-import { checkAnswers } from '../../core/sessions/session-control.js';
+import type { AnswerRequest, NotifyEvent, PresenceReport, RunsIn, SessionQuestion } from '../../core/api-types.js';
+import { checkAnswers, checkChatAnswers } from '../../core/sessions/session-control.js';
 
 export interface StatusRoutesOptions {
   broadcast: (event: string, data: unknown) => void;
@@ -28,6 +28,8 @@ export interface StatusRoutesOptions {
   forwardPresence?: (body: Partial<PresenceReport>) => void;
   /** Answer in the session's PTY: the screen checked and the keys typed as one step (answerInPty; tests inject a fake). */
   pty?: { answer: (sessionId: string, spec: AnswerSpec) => Promise<AnswerOutcome> };
+  /** How the session's agent runs in the PTY host now; null: it doesn't (ptyForm; tests inject a fake). */
+  form?: (sessionId: string) => RunsIn | null;
 }
 
 /** Why an answer was not typed, in words for the inbox. */
@@ -60,6 +62,25 @@ const GATE_REFUSALS = {
     'Its terminal is open somewhere, and the PTY host is from before Dirigent could answer without racing your typing there: answer it in its terminal, or run `dirigent pty-host --restart` (sessions carry on).',
 } as const;
 
+/** Why an agent in Chat wasn't answered (`answerChat`, answer-keys.ts): it has no screen, and holds what it asks itself. */
+const CHAT_REFUSALS: Partial<Record<AnswerRefusal, string>> = {
+  'no-dialog': 'It no longer asks for this permission — it was answered already.',
+  'other-request': 'It asks about something else now, or about this more than once. Look again, or answer it in its Chat.',
+  'no-menu': 'It no longer asks this question — it was answered already.',
+  'other-menu': 'It asks another question now. Look again, or answer it in its Chat.',
+  gone: 'Its agent is not running, so it waits for no answer any more. A message in its Chat starts it again.',
+};
+
+/** `runs`: its agent ran a moment ago, so a `gone` is one that just ended, or a host that didn't answer (and may have done it). */
+const chatRefusalText = (why: AnswerRefusal, runs: boolean): string =>
+  why === 'gone' && runs
+    ? 'The PTY host didn’t say that its agent took the answer. Look in its Chat before you answer it again.'
+    : (CHAT_REFUSALS[why] ?? 'It could not be answered from here. Open the session and answer it there.');
+
+/** Several options, or options and words together: what only an agent in Chat takes (`ChatQuestionAnswer`). */
+const hasPicks = (answers: unknown): boolean =>
+  Array.isArray(answers) && answers.some((a: unknown) => !!a && typeof a === 'object' && 'picks' in a);
+
 /** The words for a refused answer: what the screen showed (the menu's or the dialog's), or the gate's. */
 function refusalText(why: AnswerRefusal, screen: Record<string, string>, agentName: string): string {
   if (why in screen) return screen[why];
@@ -74,7 +95,8 @@ function refusalText(why: AnswerRefusal, screen: Record<string, string>, agentNa
  *                                  after it recorded a Claude hook event
  *   POST /api/sessions/:id/seen   — the user opened the session
  *   POST /api/presence            — a dashboard tab reports what it shows
- *   POST /api/sessions/:id/answer — Allow / Deny a permission prompt
+ *   POST /api/sessions/:id/answer — Allow / Deny a permission prompt, or answers to its questions
+ *                                  (in its terminal, or in Chat to what it holds)
  *
  * Notifications go where the user will see them, and only when they're
  * not already looking: nothing if a focused tab shows that session; a
@@ -180,14 +202,20 @@ export function mountStatusRoutes(app: Hono, opts: StatusRoutesOptions): { notif
   });
 
   const pty = opts.pty ?? { answer: answerInPty };
+  const form = opts.form ?? ptyForm;
 
   // Answering types into Claude's terminal, so it only happens when the
   // screen shows exactly the prompt the user was shown, with Yes
   // highlighted: Enter then means "Yes", Esc means "No". Anything else is
   // refused with the reason, and the user answers in the terminal.
+  // An agent in Chat gets the decision itself, for the one ask it holds that is what the user was shown.
   app.post('/api/sessions/:id/answer', async (c) => {
     const id = c.req.param('id');
-    if (!findSession(id)) return c.json({ error: 'unknown session' }, 404);
+    const session = findSession(id);
+    if (!session) return c.json({ error: 'unknown session' }, 404);
+    // What runs says it; while nothing does, its session, for the words of the refusal.
+    const runs = form(id);
+    const inChat = (runs ?? session.runsIn) === 'chat';
     const raw = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     // A question menu: answered by its keys, step by step, once the screen shows that very menu.
     if (raw && 'answers' in raw) {
@@ -196,14 +224,24 @@ export function mountStatusRoutes(app: Hono, opts: StatusRoutesOptions): { notif
       if (!questions) return c.json({ error: 'No question to answer — it has moved on.' }, 409);
       if (!sameQuestions(raw.questions, questions))
         return c.json({ error: 'The question changed since you saw it. Look again before answering.' }, 409);
-      const checked = checkAnswers(questions, raw.answers);
-      if (!checked.ok) return c.json({ error: checked.error }, 400);
-      const agent = agentOf(findSession(id));
-      const menu = agent.input.questionMenu;
-      if (!menu) return c.json({ error: `Dirigent can't answer ${agent.name}'s questions from here: answer it in its terminal.` }, 409);
-      const keys = menu.keys(questions, checked.answers);
-      const r = await pty.answer(id, { questions, keys, gapMs: MENU_KEY_GAP_MS });
-      if (!r.answered) return c.json({ error: refusalText(r.why, MENU_REFUSALS, agent.name) }, 409);
+      if (inChat) {
+        const checked = checkChatAnswers(questions, raw.answers);
+        if (!checked.ok) return c.json({ error: checked.error }, 400);
+        const r = await pty.answer(id, { questions, keys: [], decision: { answers: checked.answers } });
+        if (!r.answered) return c.json({ error: chatRefusalText(r.why, runs !== null) }, 409);
+      } else {
+        // Its words alone would be typed, and the options picked with them lost.
+        if (hasPicks(raw.answers))
+          return c.json({ error: 'Its agent runs in a terminal, which takes one option or your own words for a question.' }, 400);
+        const checked = checkAnswers(questions, raw.answers);
+        if (!checked.ok) return c.json({ error: checked.error }, 400);
+        const agent = agentOf(session);
+        const menu = agent.input.questionMenu;
+        if (!menu) return c.json({ error: `Dirigent can't answer ${agent.name}'s questions from here: answer it in its terminal.` }, 409);
+        const keys = menu.keys(questions, checked.answers);
+        const r = await pty.answer(id, { questions, keys, gapMs: MENU_KEY_GAP_MS });
+        if (!r.answered) return c.json({ error: refusalText(r.why, MENU_REFUSALS, agent.name) }, 409);
+      }
       await recordStatusEvent(id, { kind: 'answered', answer: 'question' });
       opts.broadcast('sessions-changed', { ts: Date.now() });
       return c.json({ ok: true });
@@ -218,12 +256,17 @@ export function mountStatusRoutes(app: Hono, opts: StatusRoutesOptions): { notif
     if (body.request?.tool !== req.tool || body.request?.detail !== req.detail) {
       return c.json({ error: 'The request changed since you saw it. Look again before answering.' }, 409);
     }
-    // Its agent's dialog: what it looks like on screen, and which keys answer it.
-    const agent = agentOf(findSession(id));
-    const dialog = agent.input.permissionDialog;
-    if (!dialog) return c.json({ error: `Dirigent can't answer ${agent.name}'s prompts from here: answer it in its terminal.` }, 409);
-    const r = await pty.answer(id, { request: req, keys: [dialog.keys[body.answer]] });
-    if (!r.answered) return c.json({ error: refusalText(r.why, DIALOG_REFUSALS, agent.name) }, 409);
+    if (inChat) {
+      const r = await pty.answer(id, { request: req, keys: [], decision: body.answer });
+      if (!r.answered) return c.json({ error: chatRefusalText(r.why, runs !== null) }, 409);
+    } else {
+      // Its agent's dialog: what it looks like on screen, and which keys answer it.
+      const agent = agentOf(session);
+      const dialog = agent.input.permissionDialog;
+      if (!dialog) return c.json({ error: `Dirigent can't answer ${agent.name}'s prompts from here: answer it in its terminal.` }, 409);
+      const r = await pty.answer(id, { request: req, keys: [dialog.keys[body.answer]] });
+      if (!r.answered) return c.json({ error: refusalText(r.why, DIALOG_REFUSALS, agent.name) }, 409);
+    }
     await recordStatusEvent(id, { kind: 'answered', answer: body.answer });
     opts.broadcast('sessions-changed', { ts: Date.now() });
     return c.json({ ok: true });

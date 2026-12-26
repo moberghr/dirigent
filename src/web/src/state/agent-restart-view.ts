@@ -1,15 +1,15 @@
 import type { AgentsWire, RestartWire } from '../../../core/api-types.js';
 import type { SessionSummary } from '../api/client.js';
-import { LATER_TEXT, restartCountsText } from '../../../core/pty/restart-view.js';
+import { laterText, restartCountsText } from '../../../core/pty/restart-view.js';
 import { switcherLabel } from './quick-switch.js';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** One outdated session, named as the rail names it, and whether it waits for its turn to end. */
+/** One outdated session, named as the rail names it, and whether it waits until it is done. */
 export interface OutdatedName {
   id: string;
   name: string;
-  /** Asked to restart, waiting for its turn (queued), or working / waiting on you (it will wait). */
+  /** Asked to restart and waiting (queued), or it will wait: working, waiting on you, or its background work still runs. */
   waits: boolean;
 }
 
@@ -49,8 +49,8 @@ export function outdatedText(w: AgentsWire | null | undefined): string | null {
 }
 
 /**
- * The button: "Restart them" — and how many wait for their turn ("2 now, 1 after its turn"); null when every
- * outdated one is already asked to restart (it waits for its turn). Pure.
+ * The button: "Restart them" — and how many wait ("2 now, 1 when it is done"); null when every outdated one is
+ * already asked to restart (it waits). Pure.
  */
 export function restartLabel(w: AgentsWire): string | null {
   const asked = new Set(w.queued);
@@ -59,15 +59,15 @@ export function restartLabel(w: AgentsWire): string | null {
   const later = left.filter((o) => o.busy).length;
   const now = left.length - later;
   if (later === 0) return left.length === 1 ? 'Restart it' : 'Restart them';
-  if (now === 0) return later === 1 ? 'Restart it after its turn' : 'Restart them after their turns';
-  return `Restart (${now} now, ${later} after ${later === 1 ? 'its turn' : 'their turns'})`;
+  if (now === 0) return later === 1 ? 'Restart it when it is done' : 'Restart them when they are done';
+  return `Restart (${now} now, ${later} when ${later === 1 ? 'it is' : 'they are'} done)`;
 }
 
-/** "2 restart when their turns end": the ones asked that wait; null with none. Pure. */
+/** "2 restart when they are done": the ones asked that wait; null with none. Pure. */
 export function queuedText(w: AgentsWire): string | null {
   const asked = new Set(w.queued);
   const n = w.outdated.filter((o) => asked.has(o.id)).length;
-  return n === 0 ? null : `${n} ${n === 1 ? LATER_TEXT : 'restart when their turns end'}.`;
+  return n === 0 ? null : `${laterText(n)}.`;
 }
 
 /** How a restart went, in a line. Pure. */
@@ -77,13 +77,13 @@ export function restartSummary(r: RestartWire): string {
 
 /**
  * What a session's own "Restart Claude" says once asked (reported: an MCP server added to an account didn't show in
- * a running session, and the way out was a second terminal with `claude --continue`): restarted now, after its
- * turn, or why not. Pure.
+ * a running session, and the way out was a second terminal with `claude --continue`): restarted now, when it is
+ * done, or why not. Pure.
  */
 export function restartNote(r: Pick<RestartWire, 'now' | 'later' | 'failed'>, sessionId: string): { text: string; error?: boolean } {
   const failed = r.failed.find((f) => f.id === sessionId);
   if (failed) return { text: `Couldn’t restart its Claude: ${failed.error}`, error: true };
-  if (r.later.includes(sessionId)) return { text: 'It is working or waiting on you: its Claude restarts when this turn ends.' };
+  if (r.later.includes(sessionId)) return { text: 'It is at work or waiting on you: its Claude restarts when it is done.' };
   if (r.now.includes(sessionId))
     return { text: 'Its Claude restarted: the conversation goes on, with its settings, MCP servers and plugins read again.' };
   return { text: 'Its Claude is not running: it starts fresh when you open its terminal.' };
@@ -91,8 +91,8 @@ export function restartNote(r: Pick<RestartWire, 'now' | 'later' | 'failed'>, se
 
 /**
  * What "Restart all Claudes" says once asked (reported: turning a plugin off, or any change to Claude's own setup,
- * reached no running session until each was restarted by hand): how many restarted, how many wait for their turn,
- * and the first that couldn't. Pure.
+ * reached no running session until each was restarted by hand): how many restarted, how many wait until they are
+ * done, and the first that couldn't. Pure.
  */
 export function restartAllNote(r: Pick<RestartWire, 'now' | 'later' | 'failed'>): { text: string; error?: boolean } {
   const text = restartCountsText({

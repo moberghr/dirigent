@@ -41,6 +41,16 @@ export function isPidAlive(pid: number): boolean {
   return !isZombie(pid);
 }
 
+/** Wait until a process has ended, `withinMs` at most; whether it has. */
+export async function pidGone(pid: number, withinMs: number): Promise<boolean> {
+  const until = Date.now() + withinMs;
+  while (isPidAlive(pid)) {
+    if (Date.now() >= until) return false;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return true;
+}
+
 /**
  * Exited, but not yet collected by its parent (a zombie): `kill(pid, 0)` still
  * succeeds, though nothing runs. A server started by a parent that never
@@ -198,15 +208,15 @@ export function processTableAsync(): Promise<Map<number, string>> {
     execFile(
       programPath(cmd as string),
       args as string[],
-      { encoding: 'utf-8', windowsHide: true, timeout: 8000, maxBuffer: 16 * 1024 * 1024 },
-      (_err, stdout) => {
-        resolve(parseProcessTable(stdout ?? '', win));
-      },
+      // Nobody waits for it: a busy Windows machine takes 20 s and more.
+      { encoding: 'utf-8', windowsHide: true, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 },
+      // Cut off (its timeout, on a busy machine) it is no list: a process missing from it may well run.
+      (err, stdout) => resolve(err ? new Map() : parseProcessTable(stdout, win)),
     );
   });
 }
 
-function parseProcessTable(stdout: string, win: boolean): Map<number, string> {
+export function parseProcessTable(stdout: string, win: boolean): Map<number, string> {
   const out = new Map<number, string>();
   for (const line of stdout.split(/\r?\n/)) {
     if (win) {
@@ -246,7 +256,7 @@ function readProcessTable(): Map<number, string> {
           windowsHide: true,
           maxBuffer: 16 * 1024 * 1024,
         });
-    return parseProcessTable(r.stdout ?? '', win);
+    return r.error ? new Map() : parseProcessTable(r.stdout ?? '', win); // cut off: as unreadable
   } catch {
     return new Map(); // unreadable: nothing is known to be alive
   }
@@ -260,7 +270,9 @@ export function bootTime(): number {
 /** Kill a process AND its children. True if the kill was delivered. */
 export function killTree(pid: number): boolean {
   if (process.platform === 'win32') {
-    return spawnSync(programPath('taskkill'), ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).status === 0;
+    const { status } = spawnSync(programPath('taskkill'), ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    // It fails the whole call when one child had already exited or won't go; the top gone is what counts.
+    return status === 0 || !isPidAlive(pid);
   }
   try {
     process.kill(pid);
@@ -275,7 +287,7 @@ export function killTreeAsync(pid: number): Promise<boolean> {
   // Already gone counts as stopped, as with taskkill below: it's what the caller wanted.
   if (process.platform !== 'win32') return Promise.resolve(killTree(pid) || !isPidAlive(pid));
   return new Promise((resolve) =>
-    // taskkill fails the whole call when one child had already exited or won't go; the top gone is what counts.
+    // As in `killTree`: the top gone is what counts.
     execFile(programPath('taskkill'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10_000 }, (err) =>
       resolve(!err || !isPidAlive(pid)),
     ),

@@ -1,16 +1,17 @@
-import type { HeldWhy } from '../api-types.js';
+import type { HeldWhy, RunsIn } from '../api-types.js';
 import type { AccountInfo, LiveAgent } from '../agents/types.js';
 import type { WorktreeSession } from './session-types.js';
 import type { ActivityLog } from '../platform/activity.js';
 import type { SessionStatus } from '../status/session-status.js';
-import { switchRefusal } from './account-switch-rules.js';
+import { CHAT_KEEPS_ITS_ACCOUNT, switchRefusal } from './account-switch-rules.js';
 
 /**
  * Moving a session to another account of its agent (Claude: another login, for when the first one's limit runs out).
  * The policy is here; I/O is passed in (account-routes.ts and web-server.ts give the real one, tests a fake).
  *
  * Refused: an unknown or archived session, an agent with no accounts, an unknown account, one nobody is logged in to, the
- * account it is on, a Claude running in a terminal outside work (a switch can't stop it), one switch already being done.
+ * account it is on, a Claude running in a terminal outside work (a switch can't stop it), one switch already being done, a
+ * session in Chat (`CHAT_KEEPS_ITS_ACCOUNT`).
  *
  * Not running in the PTY host: its conversations move and the account is recorded — the next start uses it. Running and
  * idle: its Claude is halted in the host (stopped, its terminals kept), the conversations move, the account is recorded, and it
@@ -43,6 +44,8 @@ export interface AccountSwitchDeps {
   /** A folder whose conversations the switch would move where another agent (of any account, not this session's own in
    *  the host) runs now — its files would move from under it; null: none. */
   othersRunningIn?: (session: WorktreeSession, id: string) => string | null;
+  /** It is being switched between Terminal and Chat right now (chat/run-in.ts), which stops and starts its agent too. */
+  formSwitching?: (id: string) => boolean;
   /** Why the PTY host can't run it on another account (one from before accounts), or null. Asked before anything stops. */
   hostRefusal?: () => Promise<string | null>;
   /** Working, or waiting on you: a switch doesn't wait for it, but says the turn it interrupted (`interruptedBySwitch`). */
@@ -239,8 +242,10 @@ export function createAccountSwitcher(given: AccountSwitchDeps) {
     }
   };
 
-  /** What stops a switch before anything is stopped or moved: an older PTY host, another Claude in one of its folders. */
+  /** What stops a switch before anything is stopped or moved: Chat, an older PTY host, another Claude in one of its folders. */
   const refusalBeforeStop = async (s: WorktreeSession, id: string): Promise<string | null> => {
+    if (deps.formSwitching?.(id)) return 'it is being switched between Terminal and Chat right now: try again in a moment';
+    if (s.runsIn === 'chat') return CHAT_KEEPS_ITS_ACCOUNT;
     const other = deps.othersRunningIn?.(s, id);
     if (other) return `a Claude outside this session runs in ${other}`;
     return deps.hostRuns(id) ? ((await deps.hostRefusal?.()) ?? null) : null;
@@ -285,6 +290,8 @@ export function createAccountSwitcher(given: AccountSwitchDeps) {
       // follow-up there, however late (asked for: a session opened after the consent's minutes sat at the owner question).
       // A turn that had stopped on an API error (asleep since: idle sleep puts it away 10 minutes later) is continued then.
       const failed = deps.failedTurn?.(id) ?? null;
+      // Nothing may start it, or switch its form, while its conversations are between the two folders.
+      targets.set(id, to);
       try {
         const moved = await moveAndRecord(s, to, acc.current);
         deps.consent?.(id, to);
@@ -306,6 +313,8 @@ export function createAccountSwitcher(given: AccountSwitchDeps) {
       } catch (err) {
         deps.note?.(id, `couldn't switch: ${msg(err)}`, 'warn');
         return { ok: false, status: 502, error: `stays on ${acc.current}: ${msg(err)}` };
+      } finally {
+        targets.delete(id);
       }
     }
 
@@ -331,7 +340,7 @@ export function createAccountSwitcher(given: AccountSwitchDeps) {
 
   return {
     switchAccount,
-    /** The account a switch being done now moves it to; null: none. Its agent restarts with it. */
+    /** The account a switch being done now moves it to; null: none. Its agent, when it runs, restarts with it. */
     restartsAnyway: (id: string): string | null => targets.get(id) ?? null,
   };
 }
@@ -467,7 +476,8 @@ export type NextStartFollowUp = { act: 'wait' } | { act: 'drop'; why: string } |
  * follow-up is due — however late — when that agent started after the switch (`wait` otherwise: one from before isn't the
  * start it was left for) and the session still records the account switched to (`drop` otherwise). `failed`: its turn
  * had stopped on that API error and still is the last one (`failedTurnToCarryOn`), so it is told to continue; null: only
- * the owner question is answered. Pure.
+ * the owner question is answered. `form`: how that agent runs; in Chat there is no screen that question could be read
+ * and answered on, so the follow-up is kept for its next start in a terminal (`wait`). Pure.
  */
 export function nextStartFollowUp(
   mark: WorktreeSession['switchFollowUp'] | null | undefined,
@@ -475,8 +485,10 @@ export function nextStartFollowUp(
   account: string | null,
   status: Pick<SessionStatus, 'state' | 'failedTurn'> | null,
   shown: SessionStatus['state'] | null,
+  form: RunsIn | null = null,
 ): NextStartFollowUp {
   if (!mark || typeof mark.to !== 'string' || typeof mark.at !== 'string') return { act: 'drop', why: 'no follow-up left' };
+  if (form === 'chat') return { act: 'wait' };
   const at = Date.parse(mark.at);
   if (!Number.isFinite(at) || !Number.isFinite(startedAt) || startedAt < at) return { act: 'wait' };
   if (account !== mark.to) return { act: 'drop', why: `it is on ${account ?? 'no account'} now, not ${mark.to}` };

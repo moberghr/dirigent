@@ -9,8 +9,8 @@ import type { ConversationEntry } from '../types.js';
 
 /** Text Claude Code writes as a "user" line that you didn't type: slash
  *  command echoes, the local-command caveat, subagent task notifications,
- *  the "[Request interrupted by user]" marker. */
-const NOT_TYPED =
+ *  the "[Request interrupted by user]" marker. The Chat's reader (chat.ts) goes by it too. */
+export const NOT_TYPED =
   /^\s*(<command-name>|<command-message>|<local-command-|<system-reminder>|<bash-|<task-notification>|\[Request interrupted|Caveat: )/;
 
 /** The text you typed, when this line is one of your prompts (not a tool result, echo, meta or subagent line). */
@@ -67,7 +67,7 @@ function isCommandEcho(e: TranscriptEntry): boolean {
 }
 
 /** Claude Code's own lines: meta, a compaction summary, one shown only in the transcript view. */
-const isMetaLine = (e: TranscriptEntry) => e.isMeta === true || e.isCompactSummary === true || e.isVisibleInTranscriptOnly === true;
+export const isMetaLine = (e: TranscriptEntry) => e.isMeta === true || e.isCompactSummary === true || e.isVisibleInTranscriptOnly === true;
 
 /** One transcript line's entries: each line gives at least one. One with no time keeps `at: ''` (search and context usage read it; what counts time skips it). */
 function lineEntries(e: TranscriptEntry): ConversationEntry[] {

@@ -11,6 +11,7 @@ import {
   type ReplaySnapshot,
   type PtyLike,
   type PtySpawner,
+  type RegistryDeps,
 } from '../../../src/core/pty/pty-registry.js';
 import { CATCH_UP_MIN_MS, COALESCE_MS, FRAME_HOLD_MS } from '../../../src/core/pty/output-pacer.js';
 import { RESUME_TAIL_CHARS } from '../../../src/core/pty/output-tail.js';
@@ -19,6 +20,19 @@ import type { StreamSignal } from '../../../src/core/pty/stream-status.js';
 import { buildAiLaunchArgs, getAiTool, type AiToolSpec } from '../../../src/core/platform/ai-launcher.js';
 import { isPersistedPty, keepEnv } from '../../../src/core/pty/pty-host-protocol.js';
 import { withReporter } from '../../../src/core/platform/report.js';
+import { encodeProjectDir } from '../../../src/core/agents/claude/activity.js';
+import {
+  findSessionById,
+  saveHistory,
+  setSessionConversation,
+  setSessionRunsIn,
+  type WorktreeSession,
+} from '../../../src/core/sessions/history.js';
+import { sessionIdFor } from '../../../src/core/sessions/session-id.js';
+import { readStatus } from '../../../src/core/status/session-status.js';
+import { NOTHING_SAID, type ChatAnswer, type ChatFrame, type ChatState, type LiveChat } from '../../../src/core/chat/chat-live.js';
+import type { TypeOutcome } from '../../../src/core/pty/prompt-gate.js';
+import { isAlive, killTree, runAll } from '../../functional/fixtures/processes.js';
 
 const tool = { cmd: 'claude', baseArgs: [], resumeFlag: '--continue' } as unknown as AiToolSpec;
 
@@ -417,6 +431,177 @@ describe('resume is the agent’s call, by the tool it was spawned with', () => 
     const plain = new PtyRegistry({ spawner, sessionsPath, cwdExists: () => true });
     plain.spawn('b', { cwd: '/y', tool: { ...tool, cmd: 'opencode' } });
     expect(spawned[1].spec.resume).toBe(false);
+  });
+});
+
+describe('the conversation a start resumes', () => {
+  const A = '0a1b2c3d-1111-4222-8333-444455556666';
+  const B = '0a1b2c3d-7777-4888-9999-aaaabbbbcccc';
+  const s: WorktreeSession = { target: 'api', branch: 'feat/x', isGroup: false, paths: [], createdAt: '', lastAccessedAt: '' };
+  const id = sessionIdFor(s);
+  let projectDir: string;
+  /** Conversations of Claude Code's in the session's folder (this file's own temporary home). */
+  const conversations = (...ids: string[]) => {
+    projectDir = path.join(os.homedir(), '.claude', 'projects', encodeProjectDir(dir));
+    fs.mkdirSync(projectDir, { recursive: true });
+    for (const c of ids) fs.writeFileSync(path.join(projectDir, `${c}.jsonl`), '{}\n');
+  };
+  beforeEach(() => saveHistory([{ ...s, paths: [dir] }]));
+  afterEach(() => {
+    saveHistory([]);
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+  /** As in the host: the agent says what a start picks up, the session's record says which conversation it is in. */
+  const host = () => new PtyRegistry({ spawner, sessionsPath });
+  const picked = (i = -1) => {
+    const { resume, resumeId } = spawned.at(i)!.spec;
+    return { resume, ...(resumeId ? { resumeId } : {}) };
+  };
+  const argsOf = (i = -1) => buildAiLaunchArgs(tool, spawned.at(i)!.spec).args;
+  const restart = async (reg: PtyRegistry) => {
+    const done = reg.restart(id);
+    spawned.at(-1)!.pty.exit(0);
+    await done;
+  };
+
+  it('none recorded, or one never in Chat: --continue, exactly as before', async () => {
+    conversations(A);
+    const reg = host();
+    reg.spawn(id, { cwd: dir, tool });
+    expect(argsOf()).toEqual(['--continue']);
+    await reg.flush();
+    expect(readSaved()[id]).not.toHaveProperty('conversation');
+    setSessionConversation(s.target, s.branch, A);
+    await restart(reg);
+    expect(argsOf()).toEqual(['--continue']);
+  });
+
+  it('one that was in Chat: by its id, kept in the restore list, and restored by it', async () => {
+    conversations(A, B);
+    setSessionRunsIn(s.target, s.branch, 'chat');
+    setSessionConversation(s.target, s.branch, A);
+    const first = host();
+    first.spawn(id, { cwd: dir, tool });
+    expect(argsOf()).toEqual(['--resume', A]);
+    await first.flush();
+    expect(readSaved()[id].conversation).toEqual({ id: A, chat: true });
+    first.disposeAllKeepingState();
+    const second = host();
+    await second.restore();
+    expect(argsOf()).toEqual(['--resume', A]);
+  });
+
+  it('a restart and a restore resume the conversation it is in NOW, not the one it was started with (a /clear since)', async () => {
+    conversations(A, B);
+    setSessionRunsIn(s.target, s.branch, 'chat');
+    setSessionConversation(s.target, s.branch, A);
+    const reg = host();
+    reg.spawn(id, { cwd: dir, tool, conversation: { id: A, chat: true } });
+    setSessionConversation(s.target, s.branch, B); // its hook, from inside the running agent
+    await restart(reg);
+    expect(picked()).toEqual({ resume: true, resumeId: B });
+    await reg.flush();
+    expect(readSaved()[id].conversation).toEqual({ id: B, chat: true });
+
+    // Changed again while no host runs (the restore list still says B).
+    reg.disposeAllKeepingState();
+    setSessionConversation(s.target, s.branch, A);
+    await host().restore();
+    expect(picked()).toEqual({ resume: true, resumeId: A });
+
+    // Halted and resumed (a switch of account): the same.
+    const again = host();
+    again.spawn(id, { cwd: dir, tool });
+    const halting = again.halt(id);
+    spawned.at(-1)!.pty.exit(0);
+    await halting;
+    setSessionConversation(s.target, s.branch, B);
+    await again.resume(id);
+    expect(picked()).toEqual({ resume: true, resumeId: B });
+  });
+
+  it("its record can't be read: the one it was started with, and the start goes on", () => {
+    conversations(A);
+    const reg = new PtyRegistry({
+      spawner,
+      sessionsPath,
+      conversationOf: () => {
+        throw new Error('database is locked');
+      },
+    });
+    reg.spawn(id, { cwd: dir, tool, conversation: { id: A, chat: true } });
+    expect(picked()).toEqual({ resume: true, resumeId: A });
+  });
+
+  it('--fresh resumes none, and keeps none to go back to', async () => {
+    conversations(A);
+    setSessionRunsIn(s.target, s.branch, 'chat');
+    setSessionConversation(s.target, s.branch, A);
+    const reg = host();
+    reg.spawn(id, { cwd: dir, tool, fresh: true, conversation: { id: A, chat: true } });
+    expect(picked()).toEqual({ resume: false });
+    await reg.flush();
+    expect(readSaved()[id]).not.toHaveProperty('conversation');
+  });
+
+  it('started in Chat: always by its id, at a start, a restart, a resume and a restore (a conversation made at a terminal too)', async () => {
+    conversations(A, B);
+    setSessionConversation(s.target, s.branch, A); // never in Chat yet: a terminal would `--continue`
+    const reg = host();
+    reg.spawn(id, { cwd: dir, tool, form: 'chat' });
+    expect(picked()).toEqual({ resume: true, resumeId: A });
+    setSessionConversation(s.target, s.branch, B);
+    await restart(reg);
+    expect(picked()).toEqual({ resume: true, resumeId: B });
+    const halting = reg.halt(id);
+    spawned.at(-1)!.pty.exit(0);
+    await halting;
+    setSessionConversation(s.target, s.branch, A);
+    await reg.resume(id);
+    expect(picked()).toEqual({ resume: true, resumeId: A });
+    await reg.flush();
+    reg.disposeAllKeepingState();
+    setSessionRunsIn(s.target, s.branch, 'chat'); // what a restore goes by
+    await host().restore();
+    expect(picked()).toEqual({ resume: true, resumeId: A });
+    expect(spawned.map((x) => x.spec.form)).toEqual(['chat', 'chat', 'chat', 'chat']);
+  });
+
+  it("what isn't a conversation is not kept from a client, and a restore list entry with one is not respawned", async () => {
+    conversations(A);
+    const reg = host();
+    reg.spawn(id, { cwd: dir, tool, conversation: { id: '--help', chat: true } });
+    expect(argsOf()).toEqual(['--continue']);
+    await reg.flush();
+    expect(readSaved()[id]).not.toHaveProperty('conversation');
+    const entry = { cwd: '/x', tool, startedAt: '' };
+    expect(isPersistedPty({ ...entry, conversation: { id: A } })).toBe(true);
+    for (const conversation of [{ id: '../x' }, { chat: true }, A, null]) expect(isPersistedPty({ ...entry, conversation })).toBe(false);
+  });
+
+  it('the id reaches the process the host starts', async () => {
+    const started: string[] = [];
+    // Found also where Claude Code isn't installed; never started.
+    fs.writeFileSync(path.join(dir, 'claude.exe'), '');
+    vi.stubEnv('PATH', [dir, process.env.PATH].join(path.delimiter));
+    vi.resetModules();
+    vi.doMock('node-pty', () => ({
+      default: {
+        spawn: (file: string, args: string[] | string) => {
+          started.push([file, ...[args].flat()].join(' '));
+          throw new Error('started nothing');
+        },
+      },
+    }));
+    try {
+      const { defaultSpawner } = await import('../../../src/core/pty/pty-registry.js');
+      expect(() => defaultSpawner({ cwd: dir, tool: getAiTool({}), resume: true, resumeId: A })).toThrow('started nothing');
+      expect(started.join()).toContain(`--resume ${A}`);
+    } finally {
+      vi.doUnmock('node-pty');
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });
 
@@ -889,7 +1074,7 @@ describe('restart', () => {
 
   it('a client attaching while it restarts joins it (not told it ended), and a spawn meanwhile starts no second one', async () => {
     const reg = makeRegistry();
-    reg.spawn('s', spec());
+    const { startedAt } = reg.spawn('s', spec());
     const old = spawned[0].pty;
     const restarting = reg.restart('s');
     old.exited = true; // exited, the new one not started yet
@@ -901,7 +1086,8 @@ describe('restart', () => {
     )!;
     expect(b.exitedWith).toBeNull();
     b.start();
-    reg.spawn('s', spec());
+    // Given the old one, by when that was started: so the pool knows that a first prompt went nowhere.
+    expect(reg.spawn('s', spec())).toMatchObject({ startedAt, restored: false });
     expect(spawned).toHaveLength(1);
     old.onExit?.(0);
     await restarting;
@@ -926,6 +1112,51 @@ describe('restart', () => {
     expect(exits).toEqual([1]);
     expect(reg.get('s')).toBeNull();
     expect(readSaved()).toEqual({});
+  });
+
+  it('one given up on is still waited for by the next start (`ended`), as after a kill; so is one a halt gave up on', async () => {
+    const reg = makeRegistry();
+    for (const stop of [() => reg.restart('s', 20), () => reg.halt('s', 20)]) {
+      reg.spawn('s', spec());
+      await expect(stop()).rejects.toThrow(/didn't stop/);
+      let gone = false;
+      const ended = reg.ended('s').then(() => (gone = true));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(gone).toBe(false);
+      spawned.at(-1)!.pty.exit(0);
+      await ended;
+    }
+    // Not for good, should its end never be told.
+    vi.useFakeTimers();
+    reg.spawn('s', spec());
+    const failed = expect(reg.restart('s')).rejects.toThrow(/didn't stop/);
+    await vi.advanceTimersByTimeAsync(3000);
+    await failed;
+    const given = reg.ended('s');
+    await vi.advanceTimersByTimeAsync(15_000);
+    await given;
+  });
+
+  it('so it is when it was stopped for good while that restart was failing', async () => {
+    let listed!: () => void;
+    const under = vi
+      .fn<() => Promise<never[]>>()
+      .mockResolvedValueOnce([]) // the restart's
+      .mockReturnValueOnce(new Promise((resolve) => (listed = () => resolve([])))); // the kill's
+    const leftovers = { under, stop: async () => [] };
+    const reg = new PtyRegistry({ spawner, hasConversation: () => false, sessionsPath, cwdExists: () => true, leftovers });
+    reg.spawn('s', spec());
+    const restarting = reg.restart('s', 20);
+    const killing = reg.kill('s');
+    await expect(restarting).rejects.toThrow(/didn't stop/);
+    listed();
+    await killing;
+    let gone = false;
+    const ended = reg.ended('s').then(() => (gone = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(gone).toBe(false);
+    spawned[0].pty.exit(0);
+    await ended;
   });
 
   it('a new one that cannot start ends the session as a kill does: its terminals are told', async () => {
@@ -2018,6 +2249,553 @@ describe('what an agent started ends with it (reported: `dotnet run` a Claude st
     await done; // no listing, no wait
     expect(spawned[0].pty.disposed).toBe(true);
   });
+});
+
+/** An agent without a terminal, as ChatProcess is one to the registry: as it ends, its followers are told before the registry is. */
+class FakeChat extends FakePty {
+  private state: ChatState = {
+    work: 'idle',
+    conversation: null,
+    live: null,
+    asks: [],
+    queued: 0,
+    sent: [],
+    model: null,
+    mode: null,
+    ...NOTHING_SAID,
+  };
+  readonly followers = new Set<(frame: ChatFrame) => void>();
+  readonly sent: string[] = [];
+  readonly answered: ChatAnswer[] = [];
+  readonly disposals: Array<'now' | undefined> = [];
+  onActivity?: () => void;
+  onConversation?: (conversation: string) => void;
+  onForm?: (asks: string) => void;
+  readonly chat: LiveChat = {
+    follow: (listener) => {
+      this.followers.add(listener);
+      listener({ type: 'state', state: this.state });
+      return () => void this.followers.delete(listener);
+    },
+    send: ({ text }) => {
+      this.sent.push(text);
+      return { ok: true };
+    },
+    answer: (a) => {
+      this.answered.push(a);
+      return { ok: true };
+    },
+    asks: () => this.state.asks,
+    interrupt: () => false,
+    set: async () => ({ ok: true }),
+    ask: async () => ({ ok: false, why: 'gone' }),
+    act: async () => ({ ok: true }),
+  };
+  become(change: Partial<ChatState>) {
+    this.state = { ...this.state, ...change };
+    for (const f of [...this.followers]) f({ type: 'state', state: this.state });
+  }
+  typeIn(text: string): Promise<TypeOutcome> {
+    this.chat.send({ text });
+    return Promise.resolve({ typed: true, done: Promise.resolve(true) });
+  }
+  override dispose(when?: 'now') {
+    super.dispose();
+    this.disposals.push(when);
+  }
+  override exit(code: number) {
+    this.become({ work: 'ended', reason: `ended with ${code}` });
+    super.exit(code);
+  }
+}
+
+describe('a session in Chat: its agent runs without a terminal', () => {
+  let chats: FakeChat[];
+  beforeEach(() => (chats = []));
+  const registry = (deps: Partial<RegistryDeps> = {}) =>
+    new PtyRegistry({
+      ...deps,
+      spawner: (spec) => {
+        if (spec.form !== 'chat') return spawner(spec);
+        const pty = new FakeChat();
+        spawned.push({ spec, pty });
+        chats.push(pty);
+        return pty;
+      },
+      hasConversation: () => true,
+      sessionsPath,
+      cwdExists: () => true,
+    });
+  /** A follower: what it was told each state was doing, and whether it was told nothing more comes. */
+  const follow = (reg: PtyRegistry, id = 'c') => {
+    const told: string[] = [];
+    const onEnd = vi.fn();
+    const stop = reg.followChat(id, (f) => f.type === 'state' && told.push(f.state.reason ?? f.state.work), onEnd);
+    return { told, onEnd, stop };
+  };
+  /** Stop its process, as `restart` / `halt` / `kill` wait for. */
+  const ends = async <T>(doing: Promise<T>): Promise<T> => {
+    await vi.waitFor(() => expect(chats.at(-1)!.disposed).toBe(true));
+    chats.at(-1)!.exit(0);
+    return doing;
+  };
+
+  it('is started, restarted, halted, resumed and restored in Chat, and says so; a terminal says nothing of it', async () => {
+    const reg = registry();
+    expect(reg.spawn('c', { cwd: '/x', tool, form: 'chat' })).toMatchObject({ id: 'c', form: 'chat' });
+    expect(reg.spawn('t', { cwd: '/x', tool })).not.toHaveProperty('form');
+    expect(await ends(reg.restart('c'))).toMatchObject({ form: 'chat', exited: false });
+    await ends(reg.halt('c'));
+    expect(await reg.resume('c')).toMatchObject({ form: 'chat', exited: false });
+    expect(chats).toHaveLength(3);
+    await reg.flush();
+    expect(readSaved().c.form).toBe('chat');
+    expect(readSaved().t).not.toHaveProperty('form');
+    reg.disposeAllKeepingState();
+    const next = registry();
+    expect(await next.restore()).toEqual(['c', 't']);
+    expect(chats).toHaveLength(4);
+    expect(next.get('c')).toMatchObject({ form: 'chat', restored: true });
+    expect(next.get('t')).not.toHaveProperty('form');
+  });
+
+  it('switched while no host ran: restored in the form its session is recorded in, and in the one it had where that is not known', async () => {
+    const s: WorktreeSession = { target: 'api', branch: 'feat/x', isGroup: false, paths: [dir], createdAt: '', lastAccessedAt: '' };
+    const id = sessionIdFor(s);
+    const restored = async (had: 'chat' | undefined, to: 'chat' | null, deps: Partial<RegistryDeps> = {}, cmd = 'claude') => {
+      saveHistory([{ ...s, runsIn: had }]);
+      const first = registry();
+      first.spawn(id, { cwd: '/x', tool: { ...tool, cmd }, form: had });
+      await first.flush();
+      first.disposeAllKeepingState();
+      setSessionRunsIn(s.target, s.branch, to);
+      const next = registry(deps);
+      expect(await next.restore()).toEqual([id]);
+      expect(readSaved()[id].form).toBe(next.get(id)?.form); // and so by the host after it
+      return next.get(id)?.form ?? 'terminal';
+    };
+    const unreadable = () => {
+      throw new Error('database is locked');
+    };
+    try {
+      expect(await restored(undefined, 'chat')).toBe('chat');
+      expect(await restored('chat', null)).toBe('terminal');
+      expect(await restored('chat', null, { formOf: unreadable })).toBe('chat');
+      expect(await restored(undefined, 'chat', {}, 'opencode')).toBe('terminal'); // it has no Chat
+    } finally {
+      saveHistory([]);
+    }
+  });
+
+  it('records the conversation its agent says it is in, also after a restart: its hooks may be off', async () => {
+    const recorded: string[] = [];
+    const reg = registry({ recordConversation: (id, conversation) => void recorded.push(`${id} ${conversation}`) });
+    reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+    chats[0].onConversation?.('one');
+    chats[0].onConversation?.('two'); // a /clear
+    await ends(reg.restart('c'));
+    chats[1].onConversation?.('three');
+    expect(recorded).toEqual(['c one', 'c two', 'c three']);
+  });
+
+  it('…on its session, as one made in Chat also when the session was switched as its first turn started', () => {
+    const conversation = '0a1b2c3d-1111-4222-8333-444455556666';
+    const s: WorktreeSession = { target: 'api', branch: 'feat/x', isGroup: false, paths: [dir], createdAt: '', lastAccessedAt: '' };
+    saveHistory([s]); // it says Terminal by now
+    try {
+      const reg = registry();
+      reg.spawn(sessionIdFor(s), { cwd: '/x', tool, form: 'chat' });
+      chats[0].onConversation?.(conversation);
+      expect(findSessionById(sessionIdFor(s))?.conversation).toEqual({ id: conversation, chat: true });
+    } finally {
+      saveHistory([]);
+    }
+  });
+
+  it('an MCP server that asks you for something: its session needs your input, as a prompt has it', async () => {
+    const s: WorktreeSession = { target: 'api', branch: 'feat/x', isGroup: false, paths: [dir], createdAt: '', lastAccessedAt: '' };
+    saveHistory([s]);
+    try {
+      const reg = registry();
+      for (const id of [sessionIdFor(s), 'no session']) {
+        reg.spawn(id, { cwd: dir, tool, form: 'chat' });
+        chats.at(-1)!.onForm?.('The MCP server linear asks: Which team?');
+      }
+      await vi.waitFor(() =>
+        expect(readStatus(sessionIdFor(s))).toMatchObject({
+          state: 'needs_input',
+          seen: false,
+          summary: 'The MCP server linear asks: Which team?',
+        }),
+      );
+      expect(readStatus('no session')).toBeNull();
+    } finally {
+      saveHistory([]);
+    }
+  });
+
+  it('being stopped it takes nothing more, also while what its agent started is listed: it would be cut off a moment later', async () => {
+    let listed!: () => void;
+    const under = () => new Promise<never[]>((resolve) => (listed = () => resolve([])));
+    const reg = registry({ leftovers: { under, stop: async () => [] } });
+    reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+    const request = { tool: 'Bash', detail: 'npm test' };
+    chats[0].become({ asks: [{ id: 'ask-1', at: '', request }] });
+    const stopping = reg.kill('c');
+    expect(reg.kill('c')).toBe(stopping); // one stop, however often it is asked for
+    expect(chats[0].disposed).toBe(false);
+    expect(reg.chat('c')).toBeNull();
+    expect(reg.chatRefusal('c')).toBe('busy');
+    expect(await reg.typeIn('c', 'go on')).toEqual({ typed: false, why: 'gone' });
+    expect(await reg.answer('c', { keys: ['\r'], request, decision: 'allow' })).toEqual({ answered: false, why: 'gone' });
+    expect(chats[0].sent).toEqual([]);
+    expect(chats[0].answered).toEqual([]);
+    listed();
+    await ends(stopping);
+  });
+
+  it('`ended`: once the agent stopped for a session is gone, also when the stop itself was given up on', async () => {
+    const reg = registry();
+    await reg.ended('c'); // none is being stopped
+    reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+    await reg.kill('c', 20);
+    let gone = false;
+    const ended = reg.ended('c').then(() => (gone = true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(gone).toBe(false);
+    chats[0].exit(0);
+    await ended;
+    // Not for good, should its end never be told.
+    reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    void reg.kill('c');
+    const given = reg.ended('c');
+    vi.advanceTimersByTime(15_000);
+    await given;
+  });
+
+  it('a conversation that could not be recorded stops nothing', () => {
+    const reg = registry({
+      recordConversation: () => {
+        throw new Error('locked');
+      },
+    });
+    reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+    expect(() => chats[0].onConversation?.('one')).not.toThrow();
+  });
+
+  it('a restore list entry of a form not known here is not respawned (it would start a terminal)', () => {
+    const entry = { cwd: '/x', tool, startedAt: '' };
+    expect(isPersistedPty({ ...entry, form: 'chat' })).toBe(true);
+    for (const form of ['terminal', 'voice', true, null]) expect(isPersistedPty({ ...entry, form })).toBe(false);
+  });
+
+  it('has nothing of a terminal: no screen, no keys, no size, and no client attaches', async () => {
+    const reg = registry();
+    const { cols, rows } = reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+    expect(reg.screen('c')).toBeNull();
+    expect(reg.write('c', 'x')).toBe(false);
+    expect(reg.input('c', 'x')).toBe(false);
+    expect(reg.redraw('c')).toBe(false);
+    reg.resize('c', 200, 60);
+    const client = vi.fn();
+    expect(reg.attach('c', client, client, { grid: { cols: 200, rows: 60 } })).toBeNull();
+    expect(reg.get('c')).toMatchObject({ cols, rows, clients: 0 });
+    expect(chats[0].written).toEqual([]);
+    expect(chats[0].sizes).toEqual([]);
+    expect(client).not.toHaveBeenCalled();
+    // Nor does the size it was given stand for the next terminal's.
+    reg.spawn('t', { cwd: '/x', tool });
+    expect(reg.get('t')).toMatchObject({ cols: DEFAULT_GRID.cols, rows: DEFAULT_GRID.rows });
+  });
+
+  it('text typed in for you (a note, `dirigent send`) is a message to it', async () => {
+    const reg = registry();
+    reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+    expect(await reg.typeIn('c', 'go on')).toMatchObject({ typed: true });
+    expect(chats[0].sent).toEqual(['go on']);
+    expect(chats[0].written).toEqual([]);
+  });
+
+  it('is answered by the decision, on the ask it holds; a terminal by its keys, whatever the decision says', async () => {
+    const reg = registry();
+    reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+    const request = { tool: 'Bash', detail: 'npm test' };
+    const allow = { keys: ['\r'], request, decision: 'allow' as const };
+    expect(await reg.answer('c', allow)).toEqual({ answered: false, why: 'no-dialog' });
+    chats[0].become({ asks: [{ id: 'ask-1', at: '', request }] });
+    expect(await reg.answer('c', { keys: ['\r'], request })).toEqual({ answered: false, why: 'no-reader' });
+    expect(await reg.answer('c', { ...allow, request: { ...request, detail: 'rm' } })).toEqual({ answered: false, why: 'other-request' });
+    expect(await reg.answer('c', allow)).toEqual({ answered: true });
+    expect(chats[0].answered).toEqual([{ askId: 'ask-1', answer: 'allow' }]);
+    expect(chats[0].written).toEqual([]);
+
+    reg.spawn('t', { cwd: '/x', tool });
+    const answer = vi.fn(async () => ({ answered: true as const }));
+    Object.assign(spawned.at(-1)!.pty, { answer });
+    expect(await reg.answer('t', allow)).toEqual({ answered: true });
+    expect(answer).toHaveBeenCalledWith(allow);
+    chats[0].exit(0);
+    expect(await reg.answer('c', allow)).toEqual({ answered: false, why: 'gone' });
+  });
+
+  it('what it is told and says counts as output, for the quiet time before a sleep; also after a restart', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-22T10:00:00Z'));
+    const reg = registry();
+    reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+    vi.setSystemTime(new Date('2026-12-22T10:40:00Z'));
+    chats[0].onActivity!();
+    expect(reg.get('c')?.lastOutputAt).toBe('2026-12-22T10:40:00.000Z');
+    await ends(reg.restart('c'));
+    vi.setSystemTime(new Date('2026-12-22T11:00:00Z'));
+    chats[1].onActivity!();
+    expect(reg.get('c')?.lastOutputAt).toBe('2026-12-22T11:00:00.000Z');
+  });
+
+  it('chat(): what it can be told, while one runs in Chat', async () => {
+    const reg = registry();
+    reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+    reg.spawn('t', { cwd: '/x', tool });
+    expect(reg.chat('c')).toBe(chats[0].chat);
+    expect(reg.chat('t')).toBeNull();
+    expect(reg.chat('nope')).toBeNull();
+    await ends(reg.halt('c'));
+    expect(reg.chat('c')).toBeNull(); // halted: nothing takes a message
+    await reg.resume('c');
+    expect(reg.chat('c')).toBe(chats[1].chat);
+    chats[1].exit(0);
+    expect(reg.chat('c')).toBeNull();
+  });
+
+  describe('followed', () => {
+    it('its state at once, each change, and through a restart, a halt and a resume the next process’s; never counted as attached', async () => {
+      const reg = registry();
+      reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+      const { told, onEnd } = follow(reg);
+      expect(told).toEqual(['idle']);
+      expect(reg.get('c')?.clients).toBe(0);
+      chats[0].become({ work: 'working' });
+      await ends(reg.restart('c'));
+      expect(told).toEqual(['idle', 'working', 'ended with 0', 'idle']);
+      chats[1].become({ work: 'working' });
+      chats[0].become({ work: 'starting' }); // the old one: nobody listens to it any more
+      expect(told.slice(4)).toEqual(['working']);
+      await ends(reg.halt('c'));
+      // One that comes while it is halted: how it stands, and then the next process.
+      const late = follow(reg);
+      expect(late.told).toEqual(['ended with 0']);
+      await reg.resume('c');
+      expect(told.slice(5)).toEqual(['ended with 0', 'idle']);
+      expect(late.told).toEqual(['ended with 0', 'idle']);
+      expect(reg.get('c')?.clients).toBe(0);
+      expect(onEnd).not.toHaveBeenCalled();
+      expect(late.onEnd).not.toHaveBeenCalled();
+    });
+
+    it('its agent ended: the last state with why, then that nothing more comes; one that comes a moment later is told the same', () => {
+      const reg = registry();
+      reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+      const { told, onEnd } = follow(reg);
+      onEnd.mockImplementation(() => told.push('(end)'));
+      chats[0].exit(3);
+      expect(told).toEqual(['idle', 'ended with 3', '(end)']);
+      const late = follow(reg);
+      expect(late.told).toEqual(['ended with 3']);
+      expect(late.onEnd).toHaveBeenCalledTimes(1);
+      expect(chats[0].followers.size).toBe(0);
+      // Started again: a new entry, which nobody follows until they ask.
+      reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+      expect(chats[1].followers.size).toBe(0);
+      expect(onEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it('stopped (a kill): told its end, then let go', async () => {
+      const reg = registry();
+      reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+      const { told, onEnd } = follow(reg);
+      await ends(reg.kill('c'));
+      expect(told).toEqual(['idle', 'ended with 0']);
+      expect(onEnd).toHaveBeenCalledTimes(1);
+      expect(reg.followChat('c', () => {})).toBeNull();
+      // One that doesn't end in time: let go all the same.
+      reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+      const stuck = follow(reg);
+      await reg.kill('c', 20);
+      expect(stuck.onEnd).toHaveBeenCalledTimes(1);
+      expect(chats[1].followers.size).toBe(0);
+    });
+
+    it('a restart that finds nothing to start ends it', async () => {
+      let fail = false;
+      const reg = new PtyRegistry({
+        spawner: () => {
+          if (fail) throw new Error('claude not found on PATH');
+          chats.push(new FakeChat());
+          return chats.at(-1)!;
+        },
+        hasConversation: () => true,
+        sessionsPath,
+      });
+      reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+      const { onEnd } = follow(reg);
+      fail = true;
+      await expect(ends(reg.restart('c'))).rejects.toThrow('not found on PATH');
+      expect(onEnd).toHaveBeenCalledTimes(1);
+      expect(reg.get('c')).toBeNull();
+    });
+
+    it('until it stops following; a listener that throws as it ends doesn’t keep the others from being let go', () => {
+      const reg = registry();
+      reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+      const one = follow(reg);
+      const two = follow(reg);
+      const three = follow(reg);
+      one.stop!();
+      two.onEnd.mockImplementation(() => {
+        throw new Error('that page is gone');
+      });
+      chats[0].exit(0);
+      expect(one.told).toEqual(['idle']);
+      expect(one.onEnd).not.toHaveBeenCalled();
+      expect(three.onEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it('nothing to follow in a terminal, or where nothing runs', () => {
+      const reg = registry();
+      reg.spawn('t', { cwd: '/x', tool });
+      const listener = vi.fn();
+      expect(reg.followChat('t', listener)).toBeNull();
+      expect(reg.followChat('nope', listener)).toBeNull();
+      expect(listener).not.toHaveBeenCalled();
+    });
+  });
+
+  it('the host stops: ended at once (its timers go with it), kept for the next host, and its followers not told it ended', async () => {
+    const reg = registry();
+    reg.spawn('c', { cwd: '/x', tool, form: 'chat' });
+    await reg.flush();
+    const { told, onEnd } = follow(reg);
+    reg.disposeAllKeepingState();
+    expect(chats[0].disposals).toEqual(['now']);
+    chats[0].exit(0);
+    expect(told).toEqual(['idle']);
+    expect(onEnd).not.toHaveBeenCalled();
+    await reg.flush();
+    expect(readSaved().c.form).toBe('chat');
+  });
+});
+
+describe('a session in Chat, with the real process (ChatProcess on a stand-in for Claude Code)', () => {
+  let bin: string;
+  let pids: string;
+  let regs: PtyRegistry[];
+  /** The conversation its session is in, which its hooks record. */
+  let recorded: { id: string; chat: true } | undefined;
+  beforeEach(() => {
+    recorded = undefined;
+    bin = path.join(dir, 'bin');
+    pids = path.join(dir, 'pids');
+    regs = [];
+    fs.mkdirSync(bin);
+    const fake = path.resolve(__dirname, '../../fixtures/fake-claude-stream.cjs');
+    if (process.platform === 'win32') {
+      fs.copyFileSync(fake, path.join(bin, 'fake-claude-stream.cjs'));
+      fs.writeFileSync(path.join(bin, 'claude.cmd'), '@node "%~dp0fake-claude-stream.cjs" %*\r\n');
+    } else {
+      fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
+    }
+    trusted(true);
+  });
+  /** The session's folder, trusted on its account or not (Claude Code's own config, in this file's temporary home). */
+  const trusted = (yes: boolean) =>
+    fs.writeFileSync(
+      path.join(os.homedir(), '.claude.json'),
+      JSON.stringify({ projects: { [path.resolve(dir)]: { hasTrustDialogAccepted: yes } } }),
+    );
+  const written = () => (fs.existsSync(pids) ? fs.readFileSync(pids, 'utf-8').split('\n').filter(Boolean).map(Number) : []);
+  afterEach(() =>
+    runAll([
+      ...regs.map((r) => () => r.disposeAllKeepingState()),
+      ...written().map((pid) => () => killTree(pid)),
+      () => fs.rmSync(path.join(os.homedir(), '.claude', 'projects', encodeProjectDir(dir)), { recursive: true, force: true }),
+    ]),
+  );
+  /** The environment of the shell that started it, its stand-in first on PATH. */
+  const env = () => {
+    const own = Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined && e[0].toUpperCase() !== 'PATH');
+    return { ...Object.fromEntries(own), PATH: [bin, process.env.PATH ?? ''].join(path.delimiter), FAKE_CLAUDE_PIDS: pids };
+  };
+  const host = () => {
+    const reg = new PtyRegistry({
+      sessionsPath,
+      keepEnvNames: () => ['PATH', 'FAKE_CLAUDE_PIDS'],
+      ownWorkDir: () => null,
+      conversationOf: () => recorded,
+    });
+    regs.push(reg);
+    return reg;
+  };
+  const watch = (reg: PtyRegistry) => {
+    const seen: { state?: ChatState; ended: boolean } = { ended: false };
+    reg.followChat(
+      'c',
+      (f) => f.type === 'state' && (seen.state = f.state),
+      () => (seen.ended = true),
+    );
+    const until = (ok: (s: ChatState) => boolean) => vi.waitFor(() => expect(ok(seen.state!)).toBe(true), 15_000);
+    return { seen, until, idle: () => until((s) => s.work === 'idle') };
+  };
+
+  it('is started, talked to, restarted on its conversation and stopped; a host that stops leaves no process, and the next goes on', async () => {
+    const reg = host();
+    const { pid } = reg.spawn('c', { cwd: dir, tool: getAiTool({}), env: env(), form: 'chat' });
+    const c = watch(reg);
+    await c.idle();
+    expect(await reg.typeIn('c', 'hello')).toMatchObject({ typed: true });
+    await c.until((s) => s.work === 'idle' && !!s.conversation);
+    const conversation = c.seen.state!.conversation!;
+    recorded = { id: conversation, chat: true };
+    const again = await reg.restart('c');
+    expect(again!.pid).not.toBe(pid);
+    expect(isAlive(pid)).toBe(false);
+    await c.idle(); // the same follower, now the new process's
+    await reg.typeIn('c', 'still there?');
+    await c.until((s) => s.work === 'idle' && s.conversation === conversation);
+
+    await reg.flush();
+    reg.disposeAllKeepingState();
+    await vi.waitFor(() => expect(written().filter(isAlive)).toEqual([]), 5000);
+    expect(c.seen.ended).toBe(false);
+
+    const next = host();
+    expect(await next.restore()).toEqual(['c']);
+    const d = watch(next);
+    await d.idle();
+    await next.typeIn('c', 'and now?');
+    await d.until((s) => s.work === 'idle' && s.conversation === conversation);
+    await next.kill('c');
+    expect(d.seen).toMatchObject({ ended: true, state: { work: 'ended' } });
+    expect(written().filter(isAlive)).toEqual([]);
+  }, 60_000);
+
+  it('its folder no longer trusted: neither restarted nor restored, though nobody asked for that start', async () => {
+    const reg = host();
+    reg.spawn('c', { cwd: dir, tool: getAiTool({}), env: env(), form: 'chat' });
+    await watch(reg).idle();
+    await reg.flush();
+    trusted(false);
+    reg.disposeAllKeepingState();
+    const next = host();
+    expect(await next.restore()).toEqual([]);
+    trusted(true);
+    next.spawn('c', { cwd: dir, tool: getAiTool({}), env: env(), form: 'chat' });
+    await watch(next).idle();
+    const before = written().length;
+    trusted(false);
+    await expect(next.restart('c')).rejects.toThrow("doesn't trust the folder");
+    expect(written()).toHaveLength(before);
+  }, 60_000);
 });
 
 /**

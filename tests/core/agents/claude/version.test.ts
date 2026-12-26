@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   atLeast,
   binaryStamp,
+  claudeChatAvailable,
   claudeReadOnlyAvailable,
   forgetClaudeVersions,
   knownClaudeVersion,
@@ -14,6 +15,7 @@ import {
   warmClaudeVersion,
   type VersionIo,
 } from '../../../../src/core/agents/claude/version.js';
+import { CHAT_MIN_VERSION } from '../../../../src/core/agents/claude/chat-protocol.js';
 import { READ_ONLY_MIN_VERSION } from '../../../../src/core/agents/claude/internal.js';
 import { claudeAgent } from '../../../../src/core/agents/claude/adapter.js';
 
@@ -122,6 +124,53 @@ describe("Claude Code's version for the read-only review run", () => {
       expect(await claudeReadOnlyAvailable({ find: () => file, stamp: binaryStamp, version: runVersion })).toEqual({ ok: true });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+  });
+});
+
+describe("Claude Code's version for a session in Chat", () => {
+  const said = (text: string | null) => io({ version: vi.fn(async (_file: string): Promise<string | null> => text) });
+
+  it('the measured version and newer: ok; older: not, naming both', async () => {
+    expect(await claudeChatAvailable(said(`${CHAT_MIN_VERSION} (Claude Code)`))).toEqual({ ok: true });
+    forgetClaudeVersions();
+    expect(await claudeChatAvailable(said('2.2.0 (Claude Code)'))).toEqual({ ok: true });
+    forgetClaudeVersions();
+    expect(await claudeChatAvailable(said('2.1.354 (Claude Code)'))).toEqual({
+      ok: false,
+      why: 'Chat needs Claude Code 2.1.355 or newer, and 2.1.354 is installed',
+    });
+  });
+
+  it("unknown is no, saying why, and isn't remembered", async () => {
+    expect(await claudeChatAvailable(io({ find: () => null }))).toEqual({
+      ok: false,
+      why: "Chat needs Claude Code 2.1.355 or newer, and Claude Code's version can't be told (claude isn't on PATH)",
+    });
+    const failing = said(null);
+    expect(await claudeChatAvailable(failing)).toMatchObject({ ok: false, why: expect.stringContaining('2.1.355') });
+    await claudeChatAvailable(failing);
+    expect(failing.version).toHaveBeenCalledTimes(2);
+  });
+
+  it('one `claude --version` answers this and the read-only run, each by its own version', async () => {
+    const x = said('2.1.340 (Claude Code)');
+    const [chat, readOnly] = await Promise.all([claudeChatAvailable(x), claudeReadOnlyAvailable(x)]);
+    expect(chat.ok).toBe(false);
+    expect(readOnly).toEqual({ ok: true });
+    await claudeChatAvailable(x);
+    expect(x.version).toHaveBeenCalledTimes(1);
+  });
+
+  it("the adapter's chat asks it, and passes its answer on", async () => {
+    const version = '../../../../src/core/agents/claude/version.js';
+    const answer = { ok: false, why: 'too old for Chat' };
+    // The adapter loads it when it is asked.
+    vi.doMock(version, () => ({ claudeChatAvailable: async () => answer, claudeReadOnlyAvailable: async () => ({ ok: true }) }));
+    try {
+      expect(await claudeAgent.chat!.available()).toBe(answer);
+    } finally {
+      vi.doUnmock(version);
     }
   });
 });

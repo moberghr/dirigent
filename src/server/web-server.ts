@@ -10,6 +10,7 @@ import { agentOf } from '../core/agents/index.js';
 import { createStartupQuestions } from '../core/status/startup-question.js';
 import type { SessionLocalReviewWire, SessionPlanWire } from '../core/api-types.js';
 import fs from 'node:fs';
+import { mountChatRoutes } from './routes/chat-routes.js';
 import { mountSessionControlRoutes } from './routes/session-control-routes.js';
 import { heldCounts } from '../core/sessions/message-threads.js';
 import { mountChildRoutes } from './routes/child-routes.js';
@@ -98,7 +99,7 @@ import { isRestoring, onArchivingChange } from '../core/archive/archiving.js';
 import { defaultArchiveDeps, archiveMergedSession } from '../core/archive/session-archive-deps.js';
 import { agentsBySession, summarizeAgents } from '../core/sessions/live-agents.js';
 import { allParents } from '../core/sessions/session-children.js';
-import { liveAgents, activityRoots, knownAgents, warmAgents } from '../core/agents/index.js';
+import { hostedAgent, liveAgents, liveAgentsSoon, activityRoots, knownAgents, warmAgents } from '../core/agents/index.js';
 import { branchCheckedOut, shadowedSessions } from '../core/worktree/shared-folders.js';
 import { sessionIdFor } from '../core/sessions/session-id.js';
 import { DiffStatCache, wantsDiffStat } from '../core/diff/diff-stat.js';
@@ -118,7 +119,6 @@ import { mountCleanupRoutes } from './routes/cleanup-routes.js';
 import { mountAssistantRoutes } from './routes/assistant-routes.js';
 import type { ActivityWire, DigestResponse, SessionWire } from '../core/api-types.js';
 import { createActivityLog } from '../core/platform/activity.js';
-import { recentProcessTable } from '../core/platform/process.js';
 import { throttleTrailing } from '../core/platform/throttle.js';
 import { mountPrReplyRoutes, openThreadsOfCi } from './routes/pr-reply-routes.js';
 import { applyArchiveRetention } from '../core/archive/archive-retention.js';
@@ -155,11 +155,13 @@ import {
   listHostPtys,
   outputStatus,
   peekPty,
+  ptyForm,
   ptyPids,
   ptyLastOutputMs,
   ptyTerminals,
   readPtyScreen,
   ptyPid,
+  ptyStartedMs,
   restartPty,
   startConnectionLogin,
   stopConnectionLogin,
@@ -167,6 +169,7 @@ import {
 } from '../core/pty/pty-pool.js';
 import {
   autoRestartIds,
+  backgroundForRestart,
   busyForRestart,
   createRestarter,
   installedAtCache,
@@ -199,7 +202,7 @@ import { restartHost } from '../core/pty/host-control.js';
 import { outcomeFromWire } from '../core/comments/note-delivery.js';
 import { carriedOnNote, takeCarriedOn } from '../core/pty/restart-carry-on.js';
 import { mountPtyHostRoutes } from './routes/pty-host-routes.js';
-import { DEFAULT_SLEEP_AFTER_MINUTES, sleepAfterMs, sleepCandidates, sleepPlan } from '../core/pty/idle-sleep.js';
+import { DEFAULT_SLEEP_AFTER_MINUTES, putToSleep, sleepAfterMs, sleepCandidates, sleepPlan } from '../core/pty/idle-sleep.js';
 import { sleepChecks } from '../core/pty/sleep-checks.js';
 import { loadConfig } from '../core/platform/config.js';
 import { markAgentStopped, readStatus } from '../core/status/session-status.js';
@@ -468,11 +471,10 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       // none of that folder's activity; every running Claude (your terminal
       // tabs included) goes to the entry that owns its folder.
       const shadow = shadowedSessions(history, branchCheckedOut);
-      // A process table refreshed in the background: listing every process
-      // synchronously (tasklist) on each build blocked the server.
-      const table = recentProcessTable(5_000) ?? undefined;
+      // Never a list of every process waited for: on each build that blocked the server.
+      const runningAgents = liveAgentsSoon();
       const running = agentsBySession(
-        liveAgents(table),
+        runningAgents.agents,
         history.filter((s) => !shadow.has(sessionIdFor(s))),
       );
       const appPids = new Set(ptyPids());
@@ -502,7 +504,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
                 localReviewFor: (id) => localReviewRow(id),
                 // Its plan: to review, changes asked or approved (the Inbox, its Plan tab's mark).
                 planFor: (id) => planRow(id),
-                liveKnown: !!table && table.size > 0,
+                liveKnown: runningAgents.known,
                 snoozeFor: (id) => snoozes.get(id) ?? null,
                 behindFor: (id, s, lastActivity) =>
                   wantsDiffStat(s, false, Date.now(), lastActivity) ? behindCache.get(id, s.paths, stacks.parentOf.get(id)?.branch) : null,
@@ -631,9 +633,19 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   // Driving a session from outside its terminal: send, start, stop, its screen (`dirigent send` …).
   mountSessionControlRoutes(app, {
     broadcast,
+    switching: (id) => chats.switching(id),
     // The status routes own presence once they are mounted (below).
     notify: (event, name) => (statusNotify ? statusNotify.notify(event, name) : broadcast('notify', event)),
   });
+
+  // A session in Chat: its conversation, messages, answers, stop, model and mode; and the switch between Terminal and Chat.
+  const chats = mountChatRoutes(app, {
+    broadcast,
+    accountSwitching: (id) => accountSwitcher.restartsAnyway(id) !== null,
+    restarting: (id) => restarter.restarting().includes(id),
+  });
+  // While it is switched its agent is stopped and started by that: its last signs aren't one open in another terminal.
+  const elsewhere = (id: string) => (chats.switching(id) ? null : defaultElsewhere(id));
 
   // Move a child to the top level (its coordinator lets go; both agents told, Activity says so).
   mountChildRoutes(app, {
@@ -710,7 +722,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   // Claude Code's own word for the process in a session's terminal (null: none runs there, or it says nothing).
   const liveStateOf = (id: string) => {
     const pid = ptyPid(id);
-    return pid === null ? null : (liveAgents().find((a) => a.pid === pid)?.state ?? null);
+    return pid === null ? null : (hostedAgent(pid, ptyStartedMs(id))?.state ?? null);
   };
   const restartBusy = (id: string, opts?: { turnEnded?: boolean }) => {
     const session = findSession(id);
@@ -719,6 +731,14 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     const live = liveStateOf(id);
     return busyForRestart(session ? shownState(session) : null, opts?.turnEnded ? null : ptyLastOutputMs(id), Date.now(), live);
   };
+  // What its agent still runs in the background though its turn is over: a restart would stop it. Since the process's
+  // start: one from before it ended with the process that ran it.
+  const restartBackground = (id: string) =>
+    backgroundForRestart(liveStateOf(id), () => {
+      const session = findSession(id);
+      const since = ptyStartedMs(id);
+      return session && since ? (agentOf(session).conversation?.backgroundCommands?.(session, since) ?? 0) : 0;
+    });
   // Restarting agents (agent-restart.ts): after their tool updated, or when asked; never mid-turn. The waiting ones
   // are looked at again every QUEUE_RECHECK_MS while any wait (the Activity panel's schedule).
   // Not in the dev server, which restarts nothing (its route says so).
@@ -730,7 +750,13 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     foldedInto: accountLink.foldedInto,
     restart: restartPty,
     busy: restartBusy,
+    background: restartBackground,
+    lastOutputMs: ptyLastOutputMs,
     running: peekPty,
+    hostAnswers: () => {
+      const beat = hostBeat();
+      return !beat.known || beat.lastError === null;
+    },
     report: (notes) => {
       const run = activity.start('agents', 'Restarting agents');
       for (const { id, text, level } of notes) {
@@ -746,7 +772,12 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     scheduled: (nextAt) => restartSchedule?.next(nextAt),
   });
   mountAgentRestartRoutes(app, {
-    deps: { list: listHostPtys, installedAt: installedAtCache(), busy: restartBusy, restarter },
+    deps: {
+      list: listHostPtys,
+      installedAt: installedAtCache(),
+      busy: (id) => restartBusy(id) || restartBackground(id) !== null,
+      restarter,
+    },
     // The dev server shares the real PTY host and acts on nothing: the real dirigent web restarts.
     lookOnly: dev ? 'the dev server restarts nothing: use the real dirigent web (the app, or `dirigent restart`)' : undefined,
   });
@@ -804,6 +835,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       log: (line) => debugLog('INFO', line),
       changed: () => broadcast('sessions-changed', { ts: Date.now() }),
       cancelRestart: accountLink.cancelRestart,
+      formSwitching: chats.switching,
       consent: (id, to) => grantOwnerAnswer(ownerAnswers, id, to),
       // After the restart: its "whose conversation" question answered, and the turn a switch interrupted (or an API error
       // had stopped) continued once its Claude is up (an idle session isn't told anything).
@@ -829,6 +861,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
         agentOf(session).accounts?.current(session) ?? null,
         readStatus(id),
         shownState(session),
+        ptyForm(id),
       );
       if (decided.act === 'wait') continue;
       if (!(await takeSwitchFollowUp(session.target, session.branch, mark.at).catch(() => false))) continue;
@@ -877,7 +910,8 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     const run = activity.start('idle-sleep', 'Looking for idle Claudes');
     const ptys = await listHostPtys().catch(() => []);
     // Quiet and unattended (sleepCandidates), and nothing still at work: idle means idle (stillAtWork).
-    const quiet = new Set(sleepCandidates(ptys, Date.now(), sleepAfterMs(minutes), agentBusy));
+    const quietIn = (now: typeof ptys) => sleepCandidates(now, Date.now(), sleepAfterMs(minutes), agentBusy);
+    const quiet = new Set(quietIn(ptys));
     const plan = await sleepPlan(
       ptys.filter((p) => quiet.has(p.id)),
       sleepChecks(),
@@ -886,12 +920,11 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
       const s = findSession(id);
       run.note(`${s ? `${s.target} ${s.branch}` : id}: kept awake: ${why}`, { sessionId: s ? id : undefined });
     }
-    const ids = plan.sleep;
-    for (const id of ids) {
+    const stop = async (id: string) => {
       report('detail', `[sleep] ${id}: idle ${minutes} min with nothing attached; stopping its Claude (opening the session resumes it)`);
       const s = findSession(id);
       // Recorded, so opening it starts it again rather than taking it for one open in another terminal.
-      await disposePty(id).then(
+      await disposePty(id, { again: true }).then(
         async () => {
           await markAgentStopped(id).catch(() => {});
           run.note(
@@ -901,10 +934,10 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
         },
         (err: Error) => run.note(`${id}: couldn't stop its Claude: ${err.message}`, { level: 'warn', sessionId: id }),
       );
-    }
-    const slept = ids.length;
+    };
+    const slept = (await putToSleep(plan.sleep, { quiet: async () => quietIn(await listHostPtys()), stop })).length;
     run.done(`${ptys.length} Claude${ptys.length === 1 ? '' : 's'} running · ${slept ? `${slept} put to sleep` : 'none idle long enough'}`);
-    if (ids.length) broadcast('sessions-changed', { ts: Date.now() });
+    if (slept) broadcast('sessions-changed', { ts: Date.now() });
   };
   sleepSchedule?.next(Date.now() + SLEEP_EVERY_MS);
   const sleepTimer = !jobs ? null : setInterval(() => void sleepIdle(), SLEEP_EVERY_MS);
@@ -916,12 +949,15 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     lookingForQuestions = true;
     const { changed, asked } = await startupQuestions
       .check(
-        ptyTerminals().map((t) => ({
-          ...t,
-          turnAt: Date.parse(readStatus(t.id)?.updatedAt ?? '') || 0,
-          // Just switched to another login: its "whose conversation" question may come with its first message too.
-          ...(ownerAnswers.has(t.id) ? { watch: true } : {}),
-        })),
+        ptyTerminals()
+          // One in Chat has no screen to read: a question its terminal stood at before the switch must not stay on its row.
+          .filter((t) => ptyForm(t.id) !== 'chat')
+          .map((t) => ({
+            ...t,
+            turnAt: Date.parse(readStatus(t.id)?.updatedAt ?? '') || 0,
+            // Just switched to another login: its "whose conversation" question may come with its first message too.
+            ...(ownerAnswers.has(t.id) ? { watch: true } : {}),
+          })),
       )
       .finally(() => (lookingForQuestions = false));
     if (changed) broadcast('sessions-changed', { ts: Date.now() });
@@ -956,8 +992,8 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
     if (!out.length) return;
     const run = activity.start('agents', 'Carrying on after a PTY host restart');
     for (const { id, how } of out) {
-      const [text, level] = carriedOnNote(how);
       const s = findSession(id);
+      const [text, level] = carriedOnNote(how, s?.runsIn === 'chat');
       run.note(`${s ? `${s.target} ${s.branch}` : id}: ${text}`, { level, sessionId: s ? id : undefined });
     }
     run.done(`${out.length} interrupted turn${out.length === 1 ? '' : 's'}`);
@@ -1302,8 +1338,9 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   // The terminal's gate, and where the Terminal tab connects: straight to the PTY host with a one-time ticket
   // (terminal-routes.ts), else through the relay — the upgrade is handled by the server's `upgrade` event below.
   mountTerminalRoutes(app, {
-    elsewhere: defaultElsewhere,
-    ensure: (id, grid, attachOnly) => ensurePty(id, { grid, attachOnly }),
+    elsewhere,
+    // A terminal is asked for: a session in Chat is refused, and nothing is started for it.
+    ensure: (id, grid, attachOnly) => ensurePty(id, { grid, attachOnly, terminal: true }),
     ticket: terminalTicketUrl,
     log: (line) => debugLog('INFO', line),
   });
@@ -1640,7 +1677,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebSe
   app.get('*', (c) => serveSpa(c, webRoot));
 
   const handle = await launch(app);
-  const wsBridge = attachTerminalWs(handle.httpServer, handle.port);
+  const wsBridge = attachTerminalWs(handle.httpServer, handle.port, { elsewhere });
   // Pick up PTYs that survived a previous `dirigent web` in the PTY host so
   // their badges show immediately. Never spawns a host.
   // Then the notes still waiting for those terminals (held over a draft, left for a turn) are watched again: the chain

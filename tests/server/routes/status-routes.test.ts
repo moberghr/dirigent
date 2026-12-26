@@ -493,4 +493,137 @@ describe('POST /api/sessions/:id/answer — a question menu', () => {
     expect(typed).toEqual([]);
     expect(readStatus(id)?.state).toBe('needs_input');
   });
+
+  it('what only a Chat takes (several options, options and words) is refused in words, never typed without its options', async () => {
+    for (const answers of [[{ picks: [1, 3] }], [{ picks: [1], text: 'and dark' }], [{ picks: [2] }]]) {
+      const res = await answer({ answers, questions: [colour] });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toMatch(/runs in a terminal, which takes one option or your own words/);
+    }
+    expect(typed).toEqual([]);
+    expect(readStatus(id)?.state).toBe('needs_input');
+  });
+});
+
+describe('POST /api/sessions/:id/answer — a session in Chat', () => {
+  const bash = { tool: 'Bash', detail: 'npm test' };
+  const colour = { question: 'Pick a colour', multiSelect: false, options: [{ label: 'Red' }, { label: 'Green' }, { label: 'Blue' }] };
+  const sizes = { question: 'Which sizes?', multiSelect: true, options: [{ label: 'S' }, { label: 'M' }, { label: 'L' }] };
+  let id: string;
+  let specs: AnswerSpec[];
+  let outcome: AnswerOutcome;
+  let form: 'chat' | 'terminal' | null;
+  let chatApp: Hono;
+
+  beforeEach(() => {
+    saveHistory([{ ...session, runsIn: 'chat' }]);
+    id = sessionIdFor(session);
+    specs = [];
+    outcome = { answered: true };
+    form = 'chat';
+    chatApp = new Hono();
+    mountStatusRoutes(chatApp, {
+      broadcast: (e) => events.push(e),
+      presence,
+      form: () => form,
+      pty: {
+        answer: async (_id, spec) => {
+          specs.push(spec);
+          return outcome;
+        },
+      },
+    });
+  });
+  const asksPermission = () =>
+    recordStatusEvent(id, { kind: 'notification', message: 'Claude needs your permission to use Bash', request: bash });
+  const asks = (questions: Array<typeof colour>) => recordStatusEvent(id, { kind: 'notification', type: 'question', questions });
+  const answer = (body: unknown) =>
+    chatApp.request(`/api/sessions/${id}/answer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const errorOf = async (res: Response) => ((await res.json()) as { error: string }).error;
+
+  it('Allow and Deny go to it as the decision, with no keys', async () => {
+    await asksPermission();
+    expect((await answer({ answer: 'allow', request: bash })).status).toBe(200);
+    expect(specs).toEqual([{ request: bash, keys: [], decision: 'allow' }]);
+    expect(readStatus(id)).toMatchObject({ state: 'working', seen: true });
+    expect(events).toContain('sessions-changed');
+
+    await asksPermission();
+    expect((await answer({ answer: 'deny', request: bash })).status).toBe(200);
+    expect(specs.at(-1)).toEqual({ request: bash, keys: [], decision: 'deny' });
+    // As for a terminal: a Deny there stops the turn.
+    expect(readStatus(id)?.state).toBe('idle');
+  });
+
+  it('a question: one option, your own words, or several options where it takes several', async () => {
+    await asks([colour]);
+    expect((await answer({ answers: [{ option: 2 }], questions: [colour] })).status).toBe(200);
+    expect(specs.at(-1)).toEqual({ questions: [colour], keys: [], decision: { answers: [{ picks: [2] }] } });
+    expect(readStatus(id)).toMatchObject({ state: 'working', seen: true });
+
+    await asks([colour]);
+    expect((await answer({ answers: [{ text: 'Purple' }], questions: [colour] })).status).toBe(200);
+    expect(specs.at(-1)?.decision).toEqual({ answers: [{ text: 'Purple' }] });
+
+    await asks([sizes, colour]);
+    const several = await answer({ answers: [{ picks: [1, 3], text: 'and XS' }, { option: 1 }], questions: [sizes, colour] });
+    expect(several.status).toBe(200);
+    expect(specs.at(-1)?.decision).toEqual({ answers: [{ picks: [1, 3], text: 'and XS' }, { picks: [1] }] });
+  });
+
+  it('an answer that does not fit the question is refused, and nothing is sent', async () => {
+    await asks([colour]);
+    expect((await answer({ answers: [{ picks: [1, 2] }], questions: [colour] })).status).toBe(400);
+    expect((await answer({ answers: [{ option: 9 }], questions: [colour] })).status).toBe(400);
+    expect((await answer({ answers: [], questions: [colour] })).status).toBe(400);
+    expect((await answer({ answers: [{ option: 1 }], questions: [sizes] })).status).toBe(409);
+    expect(specs).toEqual([]);
+    expect(readStatus(id)?.state).toBe('needs_input');
+  });
+
+  it('every refusal says what to do in a Chat, never to look in a terminal', async () => {
+    const whys = ['no-dialog', 'other-request', 'no-menu', 'other-menu', 'gone', 'old-host', 'no-reader', 'multi-select'] as const;
+    for (const why of whys) {
+      outcome = { answered: false, why };
+      await asksPermission();
+      const prompt = await answer({ answer: 'allow', request: bash });
+      expect(prompt.status).toBe(409);
+      expect(await errorOf(prompt)).not.toMatch(/terminal|on screen/i);
+      await asks([colour]);
+      const question = await answer({ answers: [{ option: 1 }], questions: [colour] });
+      expect(question.status).toBe(409);
+      expect(await errorOf(question)).not.toMatch(/terminal|on screen/i);
+      // Not answered, so it still waits.
+      expect(readStatus(id)?.state).toBe('needs_input');
+    }
+  });
+
+  it('asleep: its session says it is a Chat', async () => {
+    form = null;
+    outcome = { answered: false, why: 'gone' };
+    await asksPermission();
+    const res = await answer({ answer: 'allow', request: bash });
+    expect(res.status).toBe(409);
+    expect(await errorOf(res)).toBe('Its agent is not running, so it waits for no answer any more. A message in its Chat starts it again.');
+    expect(specs).toEqual([{ request: bash, keys: [], decision: 'allow' }]);
+  });
+
+  it('running, and the host did not say it was answered (a call that failed is that too): not said to be asleep', async () => {
+    outcome = { answered: false, why: 'gone' };
+    await asksPermission();
+    const res = await answer({ answer: 'allow', request: bash });
+    expect(res.status).toBe(409);
+    expect(await errorOf(res)).toBe('The PTY host didn’t say that its agent took the answer. Look in its Chat before you answer it again.');
+  });
+
+  it('what runs goes before what is recorded: one that still runs in its terminal is answered by keys', async () => {
+    form = 'terminal';
+    await asksPermission();
+    expect((await answer({ answer: 'allow', request: bash })).status).toBe(200);
+    expect(specs).toEqual([{ request: bash, keys: ['\r'] }]);
+  });
 });
