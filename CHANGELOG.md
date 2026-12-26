@@ -5,6 +5,7 @@ Notable changes per release. Releases up to 1.16.0 are described in the
 
 ## Unreleased
 
+- **`dirigent tree <group>` says how far each repo has got.** It prints "Fetched api (3 of 14)" as the repos are fetched and "api ready (k of N)" as each worktree is made; a creation waiting behind another worktree of the same project says so.
 - **One terminal's screen can no longer take down every agent.** If the terminal host fails while reading one session's output, it now rebuilds that session's screen and carries on; before, the host stopped and every agent in it with it. It needs a new terminal host: `dirigent pty-host --restart`; sessions come back with their conversations.
 - **Two sessions that only message each other are stopped for you to look.** After five messages back and forth with no ten-minute pause and no file changed by either, the next one is held: both sessions need you in the Inbox, and a strip on their pages lets you release or drop what waits (`dirigent holds` does the same).
 - **`dirigent show` also opens PDFs, CSV and TSV tables, and videos** beside the terminal.
